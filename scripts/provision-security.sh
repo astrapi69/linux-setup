@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 # Provision full security stack from this repo (Ubuntu/Debian focused).
 # Idempotent: safe to re-run. Requires root.
+# Modes: audit (read-only checks + report), harden (provision once), fix
+# (targeted fix only). See issue #5 for the mode semantics contract.
 
 # Parse args
 MODE="harden"
@@ -107,49 +109,52 @@ install_apt() {
   apt update -y
   apt install -y lynis rkhunter chkrootkit ufw fail2ban lsof iproute2 logrotate mailutils auditd audispd-plugins
 }
-log "Installing packages…"
-install_apt
 
-# --- baseline config
-log "Preparing log directory"
-install -d -m 0750 -o root -g adm "$LOG_DIR"
+# --- provisioning: only harden changes the system; audit is read-only
+if [[ "$MODE" == "harden" ]]; then
+  log "Installing packages…"
+  install_apt
 
-log "Writing /etc/default/linux-setup"
-cat >/etc/default/linux-setup <<EOF
+  # --- baseline config
+  log "Preparing log directory"
+  install -d -m 0750 -o root -g adm "$LOG_DIR"
+
+  log "Writing /etc/default/linux-setup"
+  cat >/etc/default/linux-setup <<EOF
 LS_REPO="${REPO_ROOT}"
 LOG_DIR="${LOG_DIR}"
 EOF
-chmod 0644 /etc/default/linux-setup
+  chmod 0644 /etc/default/linux-setup
 
-# Fail2ban
-if [[ -f "${CFG_DIR}/fail2ban/jail.local" ]]; then
-  log "Installing Fail2ban jail.local"
-  install -D -m 0644 "${CFG_DIR}/fail2ban/jail.local" /etc/fail2ban/jail.d/linux-setup.local
-fi
+  # Fail2ban
+  if [[ -f "${CFG_DIR}/fail2ban/jail.local" ]]; then
+    log "Installing Fail2ban jail.local"
+    install -D -m 0644 "${CFG_DIR}/fail2ban/jail.local" /etc/fail2ban/jail.d/linux-setup.local
+  fi
 
-# auditd
-if [[ -f "${CFG_DIR}/audit.rules" ]]; then
-  log "Installing audit rules"
-  install -D -m 0640 "${CFG_DIR}/audit.rules" /etc/audit/rules.d/linux-setup.rules
-fi
+  # auditd
+  if [[ -f "${CFG_DIR}/audit.rules" ]]; then
+    log "Installing audit rules"
+    install -D -m 0640 "${CFG_DIR}/audit.rules" /etc/audit/rules.d/linux-setup.rules
+  fi
 
-# --- UFW
-log "Configuring UFW"
-ufw --force enable || true
-ufw allow OpenSSH || true
-ufw default deny incoming
-ufw default allow outgoing
+  # --- UFW
+  log "Configuring UFW"
+  ufw --force enable || true
+  ufw allow OpenSSH || true
+  ufw default deny incoming
+  ufw default allow outgoing
 
-# Record UFW status
-json_set "findings.ufw.status" "enabled"
-json_set "findings.ufw.openssh_allowed" "true"
+  # Record UFW status
+  json_set "findings.ufw.status" "enabled"
+  json_set "findings.ufw.openssh_allowed" "true"
 
-# --- systemd units
-SERVICE_DST="/etc/systemd/system/security-check.service"
-TIMER_DST="/etc/systemd/system/security-check.timer"
+  # --- systemd units
+  SERVICE_DST="/etc/systemd/system/security-check.service"
+  TIMER_DST="/etc/systemd/system/security-check.timer"
 
-log "Installing systemd units"
-cat >"${SERVICE_DST}" <<'EOF'
+  log "Installing systemd units"
+  cat >"${SERVICE_DST}" <<'EOF'
 [Unit]
 Description=Linux-Setup Security Report
 Wants=network-online.target
@@ -164,7 +169,7 @@ StandardError=append:${LOG_DIR}/security_check_%Y-%m-%d.log
 User=root
 EOF
 
-cat >"${TIMER_DST}" <<'EOF'
+  cat >"${TIMER_DST}" <<'EOF'
 [Unit]
 Description=Daily security verification
 [Timer]
@@ -175,63 +180,51 @@ RandomizedDelaySec=10m
 WantedBy=timers.target
 EOF
 
-systemctl daemon-reload
-systemctl enable --now security-check.timer
+  systemctl daemon-reload
+  systemctl enable --now security-check.timer
 
-# --- services
-log "Enabling services"
-systemctl enable --now auditd fail2ban
+  # --- services
+  log "Enabling services"
+  systemctl enable --now auditd fail2ban
 
-# --- baselines
-log "Updating rkhunter signatures"
-rkhunter --update || true
-rkhunter --propupd || true
+  # --- baselines
+  log "Updating rkhunter signatures"
+  rkhunter --update || true
+  rkhunter --propupd || true
 
-log "Quick chkrootkit run (non-fatal)"
-chkrootkit || true
-
-# --- Lynis audit
-log "Running Lynis audit"
-lynis audit system --quick || true
-
-# --- Parse Lynis findings
-LYNIS_LOG="/var/log/lynis.log"
-if [[ -f "$LYNIS_LOG" ]]; then
-  # Extract warnings
-  while IFS= read -r line; do
-    if [[ $line == \!* ]]; then
-      id=$(echo "$line" | grep -oE '\[([A-Z0-9-]+)\]' | tr -d '[]')
-      title=$(echo "$line" | sed 's/^\! *//' | sed "s/ \[$id\].*//")
-      json_append "findings" "{\"id\":\"lynis.$id\",\"title\":\"$title\",\"severity\":\"high\",\"status\":\"unfixed\",\"source\":\"lynis\"}"
-    fi
-  done < <(grep '^\!' "$LYNIS_LOG")
-
-  # Extract suggestions (top 10)
-  while IFS= read -r line; do
-    if [[ $line == \** ]]; then
-      id=$(echo "$line" | grep -oE '\[([A-Z0-9-]+)\]' | tr -d '[]')
-      title=$(echo "$line" | sed 's/^\* *//' | sed "s/ \[$id\].*//")
-      json_append "findings" "{\"id\":\"lynis.$id\",\"title\":\"$title\",\"severity\":\"medium\",\"status\":\"unfixed\",\"source\":\"lynis\"}"
-    fi
-  done < <(grep '^\*' "$LYNIS_LOG" | head -n 10)
+  log "Quick chkrootkit run (non-fatal)"
+  chkrootkit || true
 fi
 
-# Only run full provisioning in 'harden' or 'audit' mode
+# --- Lynis audit (read-only; audit and harden modes)
 if [[ "$MODE" != "fix" ]]; then
-  # --- packages
-  install_apt
-
-  # --- baseline config
-  # ... (all your current setup steps)
-
-  # --- Lynis audit
+  log "Running Lynis audit"
   lynis audit system --quick || true
 
   # --- Parse Lynis findings
-  # ... (your parsing logic)
+  LYNIS_LOG="/var/log/lynis.log"
+  if [[ -f "$LYNIS_LOG" ]]; then
+    # Extract warnings
+    while IFS= read -r line; do
+      if [[ $line == \!* ]]; then
+        id=$(echo "$line" | grep -oE '\[([A-Z0-9-]+)\]' | tr -d '[]')
+        title=$(echo "$line" | sed 's/^\! *//' | sed "s/ \[$id\].*//")
+        json_append "findings" "{\"id\":\"lynis.$id\",\"title\":\"$title\",\"severity\":\"high\",\"status\":\"unfixed\",\"source\":\"lynis\"}"
+      fi
+    done < <(grep '^\!' "$LYNIS_LOG")
+
+    # Extract suggestions (top 10)
+    while IFS= read -r line; do
+      if [[ $line == \** ]]; then
+        id=$(echo "$line" | grep -oE '\[([A-Z0-9-]+)\]' | tr -d '[]')
+        title=$(echo "$line" | sed 's/^\* *//' | sed "s/ \[$id\].*//")
+        json_append "findings" "{\"id\":\"lynis.$id\",\"title\":\"$title\",\"severity\":\"medium\",\"status\":\"unfixed\",\"source\":\"lynis\"}"
+      fi
+    done < <(grep '^\*' "$LYNIS_LOG" | head -n 10)
+  fi
 fi
 
-# --- Fix handler (optional mode) -----------------------------------------------
+# --- Fix handler (targeted; no provisioning in fix mode) ----------------------
 if [[ "$MODE" == "fix" && -n "$TARGET" ]]; then
   case "$TARGET" in
     lynis.KRNL-5830)
@@ -258,7 +251,6 @@ if [[ "$MODE" == "fix" && -n "$TARGET" ]]; then
       json_add "fix_error" "unknown target"
       ;;
   esac
-  exit 0
 fi
 
 # --- Generate user-friendly Markdown report
