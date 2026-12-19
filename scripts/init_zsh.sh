@@ -1,3 +1,7 @@
+# shellcheck shell=bash
+# This file is sourced by zsh (see scripts/install.sh), never executed
+# directly, so it has no shebang. The directive above lets shellcheck lint
+# it with bash grammar (SC2148).
 # scripts/init_zsh.sh — zsh-safe profile sourcing for linux-setup
 # DO NOT use set -u / -e here; this runs in interactive shells.
 
