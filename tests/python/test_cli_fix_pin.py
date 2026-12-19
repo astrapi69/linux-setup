@@ -1,9 +1,8 @@
-"""Pin test for issue #8: CLI fix subcommand ignores fix_id.
+"""Fix test for issue #8: CLI fix subcommand passes fix_id through.
 
-RL-002 commit 1: pins today's (defective) behaviour — run_provision("fix",
-profile="") never appends --fix, so fix_id never reaches the script.
-This test asserts the defective behaviour and is GREEN on today's code.
-The fix commit flips it to assert the correct behaviour.
+RL-002 commit 2: flips the pin assertion to the correct behaviour —
+run_provision("fix", profile=fix_id) appends --fix, so fix_id reaches
+provision-security.sh. GREEN after the fix commit.
 """
 
 import sys
@@ -22,13 +21,12 @@ def _isolate_dirs(tmp_path, monkeypatch):
     monkeypatch.setattr(backend, "STATE_DIR", str(tmp_path / "state"))
 
 
-def test_pin_cli_fix_ignores_fix_id(tmp_path, monkeypatch):
-    """Today: fix_id is ignored, argv to the script is just ['fix']."""
+def test_cli_fix_passes_fix_id(tmp_path, monkeypatch):
+    """Fixed: fix_id reaches provision-security.sh as --fix <fix_id>."""
     _isolate_dirs(tmp_path, monkeypatch)
     argv_file = tmp_path / "argv.txt"
     monkeypatch.setenv("LS_TEST_ARGV_FILE", str(argv_file))
 
-    # Point run_provision at a stub script that logs argv and exits 0.
     import linux_setup_backend as backend
 
     fake_backend = tmp_path / "backend" / "linux_setup_backend.py"
@@ -47,12 +45,12 @@ def test_pin_cli_fix_ignores_fix_id(tmp_path, monkeypatch):
     monkeypatch.setattr(backend, "__file__", str(fake_backend))
 
     monkeypatch.setattr(sys, "argv", ["linux-setup-cli", "fix", "ssh.password_auth_enabled"])
-    with __import__("contextlib").nullcontext():
-        try:
-            linux_setup_cli.main()
-        except SystemExit as exc:
-            assert exc.code == 0
+    try:
+        linux_setup_cli.main()
+    except SystemExit as exc:
+        assert exc.code == 0
 
     argv = argv_file.read_text(encoding="utf-8").splitlines()
-    # PIN: today's defective behaviour — fix_id never reaches the script.
-    assert argv == ["fix"], f"expected just ['fix'], got {argv}"
+    # FIXED: fix_id reaches the script as --fix <fix_id>.
+    assert "--fix" in argv, f"expected --fix in argv, got {argv}"
+    assert "ssh.password_auth_enabled" in argv
