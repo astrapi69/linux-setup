@@ -1,9 +1,9 @@
 #!/usr/bin/env bats
-# Pin tests for the mode semantics of provision-security.sh (issue B3).
-# Commit 1 of the RL-002 pair pins TODAY'S (defective) behavior and is
-# green; the fix commit flips these assertions to the expected behavior.
-# Stubbed PATH on the disposable CI runner: no real package manager,
-# firewall or systemd is touched.
+# Mode semantics tests for provision-security.sh (issue #5).
+# Flipped from the pin commit by the fix commit (RL-002): audit is
+# read-only, harden provisions exactly once, fix applies only the
+# targeted fix. Stubbed PATH on the disposable CI runner; no real package
+# manager, firewall or systemd is touched.
 
 setup() {
   REPO_ROOT="$(cd "$BATS_TEST_DIRNAME/../.." && pwd)"
@@ -27,30 +27,39 @@ run_provision() {
   run sudo env PATH="$STUB:$PATH" bash "$REPO_ROOT/scripts/provision-security.sh" "$@"
 }
 
-@test "pin: audit mode currently enables UFW (defect)" {
+@test "audit mode does not enable the firewall" {
   run_provision audit
   [ "$status" -eq 0 ]
   run grep -c "^ufw --force enable" "$CALLS"
-  [ "$output" = "1" ]
+  [ "$output" = "0" ]
 }
 
-@test "pin: audit mode currently installs packages twice (defect)" {
+@test "audit mode installs no packages" {
   run_provision audit
   [ "$status" -eq 0 ]
   run grep -c "^apt install" "$CALLS"
-  [ "$output" = "2" ]
+  [ "$output" = "0" ]
 }
 
-@test "pin: harden mode currently installs packages twice (defect)" {
+@test "audit mode runs the read-only lynis audit once" {
+  run_provision audit
+  [ "$status" -eq 0 ]
+  run grep -c "^lynis audit" "$CALLS"
+  [ "$output" = "1" ]
+}
+
+@test "harden mode installs packages exactly once" {
   run_provision harden
   [ "$status" -eq 0 ]
   run grep -c "^apt install" "$CALLS"
-  [ "$output" = "2" ]
+  [ "$output" = "1" ]
 }
 
-@test "pin: fix mode currently provisions before fixing (defect)" {
+@test "fix mode applies the targeted fix without provisioning" {
   run_provision fix --fix firewall.disabled
   [ "$status" -eq 0 ]
   run grep -c "^apt install" "$CALLS"
+  [ "$output" = "0" ]
+  run grep -c "^ufw --force enable" "$CALLS"
   [ "$output" = "1" ]
 }
