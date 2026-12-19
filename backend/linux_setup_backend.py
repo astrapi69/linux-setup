@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-import json, os, glob, subprocess, datetime, shlex, pwd, pathlib
+import json, os, glob, subprocess, datetime, pathlib
 
 LOG_BASE   = "/var/log/linux-setup"
 REPORT_DIR = "/var/lib/linux-setup/reports"   # backend-owned
