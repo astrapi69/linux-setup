@@ -1,10 +1,8 @@
-"""Pin test for issue #6: D-Bus daemon does not implement Fix although the introspection contract declares it.
+"""Fix test for issue #6: D-Bus daemon implements Fix.
 
-RL-002 commit 1: pins today's (defective) behaviour — LinuxSetupService
-implements Version, Audit, Harden, GetLatest but not Fix, while the
-introspection XML declares Fix. This test asserts the missing method and
-is GREEN on today's code. The fix commit implements Fix and flips the
-test. PoC of defect: run 50467513462 (test_b1).
+RL-002 commit 2: flips the pin assertion — Fix is now implemented on
+LinuxSetupService and delegates to run_provision("fix", profile=fix_id).
+GREEN after the fix commit.
 """
 
 import sys
@@ -16,12 +14,11 @@ sys.path.insert(0, str(REPO_ROOT / "backend"))
 import linux_setupd  # noqa: E402
 
 
-def test_pin_daemon_lacks_fix_method():
-    """Today: Fix is declared in the XML contract but not implemented."""
+def test_daemon_implements_fix_method():
+    """Fixed: Fix is declared in the XML contract and implemented."""
     implemented = {
         name
         for name in vars(linux_setupd.LinuxSetupService)
         if not name.startswith("_")
     }
-    # PIN: Fix is not implemented.
-    assert "Fix" not in implemented, "Fix should not be implemented yet"
+    assert "Fix" in implemented, "Fix should be implemented"
