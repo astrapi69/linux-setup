@@ -17,6 +17,10 @@ PySide6 = ">=6.8"
 dbus-next = ">=0.2.3"
 qasync = ">=0.27.1"
 
+[tool.poetry.group.dev.dependencies]
+# Test tooling (maintainer approved 2026-12-19, AG-103)
+pytest = ">=8.0,<9"
+
 [tool.poetry.scripts]
 linux-setup-gui = "gui.app:main"
 
