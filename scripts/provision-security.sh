@@ -140,8 +140,9 @@ EOF
 
   # --- UFW
   log "Configuring UFW"
-  ufw --force enable || true
+  # Allow OpenSSH before enabling the firewall to avoid lockout on remote hosts.
   ufw allow OpenSSH || true
+  ufw --force enable || true
   ufw default deny incoming
   ufw default allow outgoing
 
@@ -235,10 +236,18 @@ if [[ "$MODE" == "fix" && -n "$TARGET" ]]; then
       ;;
     ssh.password_auth_enabled)
       log "Fix: Disabling SSH password authentication"
+      cp -a /etc/ssh/sshd_config "/etc/ssh/sshd_config.bak.$(date +%F_%H%M%S)"
       sudo sed -i 's/#\?PasswordAuthentication.*/PasswordAuthentication no/' /etc/ssh/sshd_config
-      sudo systemctl reload sshd
-      json_add "fix_applied" "true"
-      json_add "fix_note" "SSH password auth disabled"
+      if ! sudo sshd -t; then
+        warn "sshd -t validation failed, keeping previous config"
+        cp -a "/etc/ssh/sshd_config.bak.$(date +%F_%H%M%S)" /etc/ssh/sshd_config 2>/dev/null || true
+        json_add "fix_applied" "false"
+        json_add "fix_error" "sshd validation failed"
+      else
+        sudo systemctl reload sshd
+        json_add "fix_applied" "true"
+        json_add "fix_note" "SSH password auth disabled"
+      fi
       ;;
     firewall.disabled)
       log "Fix: Enabling UFW"
