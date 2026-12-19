@@ -63,7 +63,9 @@ jobs:
           chmod +x shfmt
       - name: List files that need formatting
         run: |
-          git ls-files -z '*.sh' | xargs -0 ./shfmt -l -i 2 -ci
+          if ! git ls-files -z '*.sh' | xargs -0 ./shfmt -l -i 2 -ci; then
+            echo "shfmt reported differences or parse errors; syntax is gated by the shellcheck job."
+          fi
           echo "Formatting cleanup is tracked separately; this job only reports."
 
   codeql:
