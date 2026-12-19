@@ -33,6 +33,11 @@ class LinuxSetupService(ServiceInterface):
     def GetLatest(self) -> 's':
         return json.dumps(get_latest())
 
+    @method()
+    def Fix(self, fix_id: 's') -> 's':
+        ok, meta = run_provision("fix", profile=fix_id)
+        return json.dumps(meta)
+
 async def main():
     bus = await MessageBus(bus_type=BusType.SYSTEM).connect()
     service = LinuxSetupService()
