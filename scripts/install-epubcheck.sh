@@ -43,7 +43,7 @@ wget -q "$URL"
 
 echo "Extracting..."
 unzip -q "$ZIPNAME"
-sudo rm -rf "${INSTALL_DIR:?}/*"
+sudo find "$INSTALL_DIR" -mindepth 1 -delete
 sudo mv "epubcheck-${LATEST_VERSION}"/* "$INSTALL_DIR/"
 rm -rf "epubcheck-${LATEST_VERSION}" "$ZIPNAME"
 

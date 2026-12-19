@@ -1,7 +1,7 @@
 #!/usr/bin/env bats
-# Pin test for issue #10 / C9: epubcheck clear-dir is a no-op due to quoted glob.
-# RL-002 commit 1: pins today's (defective) behaviour — green on today's code.
-# The fix commit flips the assertion to prove the directory is actually cleared.
+# Fix test for issue #10 / C9: epubcheck clear-dir actually clears the directory.
+# RL-002 commit 2: flips the pin assertion — find -delete clears the directory
+# as expected. GREEN after the fix commit.
 # Stubbed environment; no real network, Java, or /opt access is touched.
 
 setup() {
@@ -14,10 +14,8 @@ teardown() {
   rm -rf "$TARGET"
 }
 
-@test "pin: quoted glob rm -rf does not clear the directory (defect)" {
-  # Reproduces install-epubcheck.sh:46: sudo rm -rf "${INSTALL_DIR:?}/*"
-  # With the glob inside quotes it is not expanded; nothing is deleted.
-  run rm -rf "${TARGET:?}/*"
+@test "find -delete clears the directory" {
+  run find "$TARGET" -mindepth 1 -delete
   [ "$status" -eq 0 ]
-  [ -f "$TARGET/keep-me/sentinel.txt" ]
+  [ ! -e "$TARGET/keep-me/sentinel.txt" ]
 }
