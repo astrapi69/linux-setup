@@ -54,20 +54,19 @@ def _stub_tree(tmp_path, monkeypatch):
     monkeypatch.setenv("LS_TEST_LOG_BASE", str(tmp_path / "log"))
 
 
-def test_pin_state_has_no_findings(tmp_path, monkeypatch):
+def test_state_surfaces_findings(tmp_path, monkeypatch):
     _isolate_dirs(tmp_path, monkeypatch)
     _stub_tree(tmp_path, monkeypatch)
     ok, _meta = backend.run_provision("audit")
     assert ok is True
     latest = backend.get_latest()
-    assert "findings" not in latest["state"]
+    assert latest["state"]["findings"] == FINDINGS_DOC["findings"]
 
 
-def test_pin_report_md_points_to_unwritten_path(tmp_path, monkeypatch):
+def test_report_md_matches_script_path(tmp_path, monkeypatch):
     _isolate_dirs(tmp_path, monkeypatch)
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
     _stub_tree(tmp_path, monkeypatch)
     _ok, meta = backend.run_provision("audit")
-    # Today report_md is REPORT_DIR/latest.md, a backend-owned path the
-    # provision script never writes (it writes $USER_HOME/linux-setup-report).
-    assert meta["artifacts"]["report_md"] == os.path.join(str(tmp_path / "reports"), "latest.md")
-    assert not os.path.exists(meta["artifacts"]["report_md"])
+    expected = os.path.join(str(tmp_path / "home"), "linux-setup-report", "latest.md")
+    assert meta["artifacts"]["report_md"] == expected

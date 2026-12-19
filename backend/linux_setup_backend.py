@@ -17,6 +17,19 @@ def _last_json():
     files = sorted(glob.glob(os.path.join(LOG_BASE, "provision-security_*.json")))
     return files[-1] if files else None
 
+def _report_path():
+    """Mirror the report path provision-security.sh computes for $USER_HOME."""
+    sudo_user = os.environ.get("SUDO_USER")
+    if sudo_user and os.path.expanduser("~") == "/root":
+        try:
+            user_home = pwd.getpwnam(sudo_user).pw_dir
+        except KeyError:
+            user_home = "/root"
+    else:
+        user_home = os.path.expanduser("~")
+    return os.path.join(user_home, "linux-setup-report", "latest.md")
+
+
 def run_provision(mode: str, profile: str = "", quick: bool=False):
     """
     Calls scripts/provision-security.sh with proper flags.
@@ -26,7 +39,7 @@ def run_provision(mode: str, profile: str = "", quick: bool=False):
     ts = datetime.datetime.now().strftime("%Y-%m-%d_%H%M%S")
     log_file  = os.path.join(LOG_BASE, f"provision-security_{ts}.log")
     json_file = os.path.join(LOG_BASE, f"provision-security_{ts}.json")
-    report_md = os.path.join(REPORT_DIR, "latest.md")
+    report_md = _report_path()
 
     script = pathlib.Path(__file__).resolve().parents[1] / "scripts" / "provision-security.sh"
     if not script.exists():
@@ -69,6 +82,20 @@ def run_provision(mode: str, profile: str = "", quick: bool=False):
         last = _last_json()
         if last:
             meta["artifacts"]["json"] = last
+
+    # Surface the run's findings so the GUI dashboard can show them.
+    findings: list = []
+    json_path = meta["artifacts"]["json"]
+    if json_path and os.path.exists(json_path):
+        try:
+            with open(json_path, encoding="utf-8") as jf:
+                run_json = json.load(jf)
+            findings = run_json.get("findings", [])
+            if not isinstance(findings, list):
+                findings = []
+        except Exception:
+            findings = []
+    meta["findings"] = findings
 
     # Summarize success/failure
     meta["returncode"] = proc.returncode
