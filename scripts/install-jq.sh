@@ -91,4 +91,73 @@ case "$OS" in
     ;;
 
   manjaro|arch)
-    i
+    if command -v pamac >/dev/null 2>&1; then
+      info "Arch-based system (pamac). Refreshing database..."
+      pamac update --force-refresh || true
+      for component in "${TO_INSTALL[@]}"; do
+        info "Installing $component (${descriptions[$component]})..."
+        pamac install --no-confirm "$component"
+      done
+    else
+      info "Arch-based system (pacman). Syncing..."
+      sudo pacman -Sy --noconfirm
+      for component in "${TO_INSTALL[@]}"; do
+        info "Installing $component (${descriptions[$component]})..."
+        sudo pacman -S --needed --noconfirm "$component"
+      done
+    fi
+    ;;
+
+  fedora|centos|redhat)
+    info "RPM-based system detected. Updating package database..."
+    sudo dnf -y makecache || sudo yum -y makecache || true
+    for component in "${TO_INSTALL[@]}"; do
+      info "Installing $component (${descriptions[$component]})..."
+      sudo dnf install -y "$component" || sudo yum install -y "$component"
+    done
+    ;;
+
+  opensuse)
+    info "openSUSE detected. Refreshing..."
+    sudo zypper refresh
+    for component in "${TO_INSTALL[@]}"; do
+      info "Installing $component (${descriptions[$component]})..."
+      sudo zypper install -y "$component"
+    done
+    ;;
+
+  alpine)
+    info "Alpine Linux detected. Updating..."
+    sudo apk update
+    for component in "${TO_INSTALL[@]}"; do
+      info "Installing $component (${descriptions[$component]})..."
+      sudo apk add "$component"
+    done
+    ;;
+
+  macos)
+    if command -v brew >/dev/null 2>&1; then
+      for component in "${TO_INSTALL[@]}"; do
+        info "Installing $component via Homebrew..."
+        brew install "$component"
+      done
+    else
+      error "Homebrew is required on macOS. Install it from https://brew.sh first."
+      exit 1
+    fi
+    ;;
+
+  *)
+    error "Unsupported OS: $OS"
+    exit 1
+    ;;
+esac
+
+# Verify installation
+if ! check_installed "jq"; then
+  error "jq installation failed or package not found after install."
+  exit 1
+fi
+info "jq package is installed."
+
+info "jq installation script completed on $OS."
