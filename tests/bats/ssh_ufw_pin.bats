@@ -1,0 +1,46 @@
+#!/usr/bin/env bats
+# Fix tests for issue #9: SSH/UFW lockout risk in provision-security.sh.
+# RL-002 commit 2: flips the pin assertions to the correct behaviour —
+# allow OpenSSH before enabling UFW, and validate sshd before reload.
+# Stubbed PATH on the disposable CI runner; no real package manager,
+# firewall or systemd is touched.
+
+setup() {
+  REPO_ROOT="$(cd "$BATS_TEST_DIRNAME/../.." && pwd)"
+  STUB="$(mktemp -d)"
+  CALLS="$STUB/calls.log"
+  : > "$CALLS"
+  local cmd
+  for cmd in apt apt-get ufw systemctl rkhunter chkrootkit lynis sed sshd; do
+    printf '#!/usr/bin/env bash\necho "%s $*" >> "%s"\nexit 0\n' "$cmd" "$CALLS" > "$STUB/$cmd"
+    chmod +x "$STUB/$cmd"
+  done
+  printf '#!/usr/bin/env bash\nexec "$@"\n' > "$STUB/sudo"
+  chmod +x "$STUB/sudo"
+}
+
+teardown() {
+  rm -rf "$STUB"
+}
+
+run_provision() {
+  run sudo env PATH="$STUB:$PATH" bash "$REPO_ROOT/scripts/provision-security.sh" "$@"
+}
+
+@test "harden allows OpenSSH before enabling UFW" {
+  run_provision harden
+  [ "$status" -eq 0 ]
+  local enable_line allow_line
+  enable_line="$(grep -n "^ufw --force enable" "$CALLS" | head -1 | cut -d: -f1)"
+  allow_line="$(grep -n "^ufw allow OpenSSH" "$CALLS" | head -1 | cut -d: -f1)"
+  [ -n "$enable_line" ]
+  [ -n "$allow_line" ]
+  [ "$allow_line" -lt "$enable_line" ]
+}
+
+@test "SSH fix validates sshd_config before reload" {
+  run_provision fix --fix ssh.password_auth_enabled
+  [ "$status" -eq 0 ]
+  run grep -c "^sshd -t" "$CALLS"
+  [ "$output" != "0" ]
+}
