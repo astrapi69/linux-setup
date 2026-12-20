@@ -1,5 +1,6 @@
 # gui/main_window.py
 import asyncio
+import html
 import json
 import os
 import subprocess
@@ -81,7 +82,7 @@ class MainWindow(QtWidgets.QWidget):
         layout = QtWidgets.QVBoxLayout(frame)
 
         # Title + severity
-        title = QtWidgets.QLabel(f"<b>{finding['title']}</b>")
+        title = QtWidgets.QLabel(f"<b>{html.escape(finding['title'])}</b>")
         severity = finding.get("severity", "info").lower()
         color = {"high": "red", "medium": "orange", "low": "green"}.get(severity, "gray")
         title.setStyleSheet(f"color: {color}; font-size: 14px;")
@@ -101,7 +102,7 @@ class MainWindow(QtWidgets.QWidget):
         # Links (optional)
         links = finding.get("links", [])
         if links:
-            link_label = QtWidgets.QLabel(f"<a href='{links[0]}'>Learn more</a>")
+            link_label = QtWidgets.QLabel(f"<a href='{html.escape(links[0], quote=True)}'>Learn more</a>")
             link_label.setOpenExternalLinks(True)
             layout.addWidget(link_label)
 
