@@ -56,26 +56,21 @@ teardown() {
   [ "$status" -eq 0 ]
 }
 
-# --- C2: install-auditd.sh uses augenrules, not systemctl restart -----
+# --- C2: install-auditd.sh uses augenrules --load ---------------------
 @test "install-auditd.sh uses augenrules --load instead of systemctl restart auditd" {
   run grep -q "augenrules --load" "$REPO_ROOT/scripts/install-auditd.sh"
   [ "$status" -eq 0 ]
-  run ! grep -q "systemctl restart auditd" "$REPO_ROOT/scripts/install-auditd.sh"
-  [ "$status" -eq 0 ]
+  ! grep -q "systemctl restart auditd" "$REPO_ROOT/scripts/install-auditd.sh"
 }
 
 # --- A4: ensure_yay.sh uses mktemp, not /tmp/yay ----------------------
 @test "ensure_yay.sh uses mktemp -d instead of /tmp/yay" {
-  run grep -q "mktemp -d" "$REPO_ROOT/scripts/ensure_yay.sh"
-  [ "$status" -eq 0 ]
-  run ! grep -q "/tmp/yay" "$REPO_ROOT/scripts/ensure_yay.sh"
-  [ "$status" -eq 0 ]
+  grep -q "mktemp -d" "$REPO_ROOT/scripts/ensure_yay.sh"
+  ! grep -q "/tmp/yay" "$REPO_ROOT/scripts/ensure_yay.sh"
 }
 
 # --- A4: install-epubcheck.sh uses mktemp -d instead of /tmp ----------
 @test "install-epubcheck.sh uses mktemp -d instead of cd /tmp" {
-  run grep -q "mktemp -d" "$REPO_ROOT/scripts/install-epubcheck.sh"
-  [ "$status" -eq 0 ]
-  run ! grep -q "cd /tmp" "$REPO_ROOT/scripts/install-epubcheck.sh"
-  [ "$status" -eq 0 ]
+  grep -q "mktemp -d" "$REPO_ROOT/scripts/install-epubcheck.sh"
+  ! grep -q "cd /tmp" "$REPO_ROOT/scripts/install-epubcheck.sh"
 }

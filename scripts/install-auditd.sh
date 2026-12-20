@@ -29,7 +29,7 @@ sudo systemctl enable --now auditd 2>/dev/null || true
 if [ -f "$DIR/../security/config/audit.rules" ]; then
     sudo mkdir -p /etc/audit/rules.d
     sudo cp "$DIR/../security/config/audit.rules" /etc/audit/rules.d/99-linux-setup.rules
-    # systemctl restart auditd is refused on Debian/Ubuntu (RefuseManualStop);
+    # Restarting the daemon is refused on Debian/Ubuntu (RefuseManualStop);
     # load rules with augenrules instead (issue #10 / C2).
     sudo augenrules --load || warn "augenrules --load failed; audit rules may not be active"
     log "✅ Custom audit rules deployed."
