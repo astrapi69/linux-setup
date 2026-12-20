@@ -44,10 +44,10 @@ if [[ -f /etc/os-release ]]; then
         ID="redhat"
     elif grep -qi 'opensuse' /etc/os-release; then
         ID="opensuse"
-    elif grep -qi 'debian' /etc/os-release; then
-        ID="debian"
     elif grep -qi 'ubuntu' /etc/os-release; then
         ID="ubuntu"
+    elif grep -qi 'debian' /etc/os-release; then
+        ID="debian"
     fi
 fi
 
