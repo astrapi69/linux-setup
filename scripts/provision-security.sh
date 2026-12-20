@@ -155,7 +155,7 @@ EOF
   TIMER_DST="/etc/systemd/system/security-check.timer"
 
   log "Installing systemd units"
-  cat >"${SERVICE_DST}" <<'EOF'
+  cat >"${SERVICE_DST}" <<EOF
 [Unit]
 Description=Linux-Setup Security Report
 Wants=network-online.target
