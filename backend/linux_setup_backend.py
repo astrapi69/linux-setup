@@ -72,7 +72,7 @@ def run_provision(mode: str, profile: str = "", quick: bool=False):
         "profile": profile or "default",
         "quick": quick,
         "ts": _ts(),
-        "artifacts": {"log": log_file, "json": None, "report_md": report_md}
+        "artifacts": {"log": log_file, "json": None, "report_md": None}
     }
 
     # Prefer the json we intended; otherwise find latest
@@ -108,6 +108,47 @@ def run_provision(mode: str, profile: str = "", quick: bool=False):
             json.dump(meta, f, indent=2)
     except Exception as e:
         meta["state_write_error"] = str(e)
+
+    # Write the promised report_md so the GUI/dashboard can serve it.
+    # REPORT_DIR is defined at module level but was never used; provision-
+    # security.sh writes its own report under $USER_HOME, but the canonical
+    # location promised by the backend is REPORT_DIR/latest.md.
+    _ensure_dirs()
+    report_md_path = os.path.join(REPORT_DIR, "latest.md")
+    try:
+        ok_str = "ok" if meta["ok"] else f"failed (rc={meta['returncode']})"
+        lines = [
+            "# Linux-Setup Security Report",
+            "",
+            f"**Generated:** {meta['ts']}",
+            f"**Mode:** {meta['mode']}",
+            f"**Profile:** {meta['profile']}",
+            f"**Quick:** {meta['quick']}",
+            f"**Status:** {ok_str}",
+            "",
+            "## Artifacts",
+            "",
+            f"- Log: {meta['artifacts']['log']}",
+            f"- JSON: {meta['artifacts']['json'] or 'n/a'}",
+            f"- Report (this file): {report_md_path}",
+            "",
+            "## Findings",
+            "",
+        ]
+        if meta["findings"]:
+            for finding in meta["findings"]:
+                lines.append(
+                    f"- **[{finding.get('severity','?').upper()}]** "
+                    f"{finding.get('title','?')} (`{finding.get('id','?')}`)"
+                )
+        else:
+            lines.append("- No findings recorded.")
+        lines.append("")
+        with open(report_md_path, "w", encoding="utf-8") as rf:
+            rf.write("\n".join(lines))
+        meta["artifacts"]["report_md"] = report_md_path
+    except Exception as e:
+        meta["report_md_write_error"] = str(e)
 
     return meta["ok"], meta
 
