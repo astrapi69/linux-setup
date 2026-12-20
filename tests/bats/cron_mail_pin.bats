@@ -1,13 +1,17 @@
 #!/usr/bin/env bats
 # Pin test for issue #21 / A6: chkrootkit cron sends results to external placeholder email.
-# RL-002 commit 1: pins today's (defective) behaviour — the script hardcodes
-# notice@email.org as recipient. Green on today's code (that is the pin).
-# The fix commit flips the assertion to assert the address is no longer hardcoded.
+# RL-002 commit 2 (fix): asserts the address is no longer hardcoded;
+# mail recipient is configurable via CHKROOTKIT_MAIL_TO / security.env.
+# Green after fix: notice@email.org is gone, script uses configurable variable.
 
 setup() {
   SCRIPT="$BATS_TEST_DIRNAME/../../etc/cron.daily/chkrootkit.sh"
 }
 
-@test "chkrootkit cron mails to external placeholder notice@email.org (defect)" {
-  grep -q "notice@email.org" "$SCRIPT"
+@test "chkrootkit cron does not hardcode external notice@email.org (fix)" {
+  ! grep -q "notice@email.org" "$SCRIPT"
+}
+
+@test "chkrootkit cron uses configurable mail recipient (CHKROOTKIT_MAIL_TO)" {
+  grep -q "CHKROOTKIT_MAIL_TO" "$SCRIPT"
 }
