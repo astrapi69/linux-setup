@@ -33,7 +33,11 @@ fi
 
 # Prepare install dir
 sudo mkdir -p "$INSTALL_DIR"
-cd /tmp
+
+# Work in a private temp dir (predictable /tmp paths are a symlink/race
+# risk; see issue #10 / A4).
+TMPDIR="$(mktemp -d)"
+cd "$TMPDIR"
 
 ZIPNAME="epubcheck-${LATEST_VERSION}.zip"
 URL="https://github.com/w3c/epubcheck/releases/download/v${LATEST_VERSION}/${ZIPNAME}"
@@ -45,7 +49,7 @@ echo "Extracting..."
 unzip -q "$ZIPNAME"
 sudo find "$INSTALL_DIR" -mindepth 1 -delete
 sudo mv "epubcheck-${LATEST_VERSION}"/* "$INSTALL_DIR/"
-rm -rf "epubcheck-${LATEST_VERSION}" "$ZIPNAME"
+rm -rf "$TMPDIR"
 
 # Wrapper
 sudo tee "$BIN_LINK" >/dev/null <<EOF

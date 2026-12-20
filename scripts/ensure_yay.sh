@@ -26,8 +26,10 @@ log "Installing yay (AUR helper)..."
 # Install dependencies
 sudo pacman -S --needed --noconfirm base-devel git
 
-# Clone and build yay
-git clone https://aur.archlinux.org/yay.git /tmp/yay
-(cd /tmp/yay && makepkg -si --noconfirm)
+# Clone and build yay in a private temp dir (predictable /tmp paths are a
+# symlink/race risk; see issue #10 / A4).
+YAY_DIR="$(mktemp -d)"
+git clone https://aur.archlinux.org/yay.git "$YAY_DIR"
+(cd "$YAY_DIR" && makepkg -si --noconfirm)
 
 log "✅ yay installed successfully."
