@@ -68,5 +68,8 @@ def test_report_md_matches_script_path(tmp_path, monkeypatch):
     monkeypatch.setenv("HOME", str(tmp_path / "home"))
     _stub_tree(tmp_path, monkeypatch)
     _ok, meta = backend.run_provision("audit")
-    expected = os.path.join(str(tmp_path / "home"), "linux-setup-report", "latest.md")
+    # RL-002 commit 2 (fix): report_md is now written under REPORT_DIR,
+    # not just the script's user-home path. The file must exist.
+    expected = os.path.join(str(tmp_path / "reports"), "latest.md")
     assert meta["artifacts"]["report_md"] == expected
+    assert os.path.exists(expected)
