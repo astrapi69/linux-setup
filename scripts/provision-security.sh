@@ -155,7 +155,7 @@ EOF
   TIMER_DST="/etc/systemd/system/security-check.timer"
 
   log "Installing systemd units"
-  cat >"${SERVICE_DST}" <<EOF
+  cat >"${SERVICE_DST}" <<'EOF'
 [Unit]
 Description=Linux-Setup Security Report
 Wants=network-online.target
@@ -163,12 +163,15 @@ After=network-online.target
 [Service]
 Type=oneshot
 EnvironmentFile=/etc/default/linux-setup
-WorkingDirectory=${LS_REPO}/scripts
-ExecStart=/usr/bin/env bash ${LS_REPO}/scripts/verify-security.sh
-StandardOutput=append:${LOG_DIR}/security_check_%Y-%m-%d.log
-StandardError=append:${LOG_DIR}/security_check_%Y-%m-%d.log
+WorkingDirectory=__LS_REPO__/scripts
+ExecStart=/usr/bin/env bash __LS_REPO__/scripts/verify-security.sh
+StandardOutput=append:__LOG_DIR__/security_check_%Y-%m-%d.log
+StandardError=append:__LOG_DIR__/security_check_%Y-%m-%d.log
 User=root
 EOF
+  # systemd does not expand env vars in unit files, so substitute the
+  # absolute paths now (issue #10 / C3).
+  sed -i "s|__LS_REPO__|${LS_REPO}|g; s|__LOG_DIR__|${LOG_DIR}|g" "${SERVICE_DST}"
 
   cat >"${TIMER_DST}" <<'EOF'
 [Unit]
