@@ -63,7 +63,7 @@ def run_provision(mode: str, profile: str = "", quick: bool=False):
     env["DEBIAN_FRONTEND"] = "noninteractive"
 
     with open(log_file, "wb") as lf:
-        proc = subprocess.run(cmd, stdout=lf, stderr=subprocess.STDOUT, env=env)
+        proc = subprocess.run(cmd, stdout=lf, stderr=subprocess.STDOUT, env=env, timeout=300)
 
     # If your script doesn’t accept --json/--report yet, we’ll find the last json written by the script
     # and copy/annotate it. For now we just try to read the new file if it exists; otherwise fallback.
