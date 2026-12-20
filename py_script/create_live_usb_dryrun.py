@@ -1,4 +1,3 @@
-import os
 import sys
 import subprocess
 from pathlib import Path
@@ -31,17 +30,44 @@ def normalize_device_name(name):
     return base
 
 
+def is_removable_usb(device):
+    """
+    Verify the target is a removable USB disk via lsblk TRAN/RM.
+    Refuses to proceed if the device cannot be confirmed as removable,
+    to avoid overwriting the system disk (issue #10 / A3).
+    """
+    result = subprocess.run(
+        ["lsblk", "-o", "NAME,TRAN,RM,MODEL", "-n", f"/dev/{device}"],
+        capture_output=True, text=True
+    )
+    if result.returncode != 0:
+        return False
+    for line in result.stdout.strip().splitlines():
+        parts = line.split()
+        if len(parts) >= 3:
+            tran, rm = parts[1], parts[2]
+            if tran == "usb" or rm == "1":
+                return True
+    return False
+
+
 def suggest_dd_command(iso_path, usb_device_raw):
     device = normalize_device_name(usb_device_raw)
-    dd_command = f"sudo dd if='{iso_path}' of='/dev/{device}' bs=4M status=progress && sync"
+
+    if not is_removable_usb(device):
+        print(f"❌ /dev/{device} does not appear to be a removable USB device. Aborting to avoid overwriting the system disk.")
+        sys.exit(1)
+
+    dd_command = ["sudo", "dd", "if=" + iso_path, "of=/dev/" + device, "bs=4M", "status=progress"]
 
     print("\n🧪 Suggested `dd` command (not executed yet):\n")
-    print(dd_command)
+    print(" ".join(dd_command) + " && sync")
 
     confirm = input("\n❓ Do you want to proceed and run this command? [y/N]: ").strip().lower()
     if confirm == 'y':
         print("\n🚀 Running `dd`... This may take several minutes.")
-        os.system(dd_command)
+        subprocess.run(dd_command, check=True)
+        subprocess.run(["sync"], check=True)
     else:
         print("❌ Aborted by user. No changes made.")
 
