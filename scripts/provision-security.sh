@@ -197,8 +197,8 @@ EOF
   chkrootkit || true
 fi
 
-# --- Lynis audit (read-only; audit and harden modes)
-if [[ "$MODE" != "fix" ]]; then
+# --- Lynis audit (read-only; audit and harden modes only)
+if [[ "$MODE" == "audit" || "$MODE" == "harden" ]]; then
   log "Running Lynis audit"
   lynis audit system --quick || true
 
