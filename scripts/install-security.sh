@@ -30,11 +30,11 @@ pm_install rkhunter chkrootkit lsof net-tools btop glances nethogs
 # Step 3: Install and enable the automated security report timer
 log "Setting up automated security reporting..."
 
-# Ensure target directory exists
-sudo install -d /usr/local/bin
-
-# Copy the report script and systemd units
-sudo install -m 0755 "$DIR/../security/security_check.sh" /usr/local/bin/security_check.sh
+# Copy the verify scripts to the root-owned location the canonical unit
+# executes (issues #63, #69), plus the systemd units
+sudo install -d -m 0755 /usr/local/lib/linux-setup/scripts
+sudo install -m 0755 "$DIR/verify-security.sh" /usr/local/lib/linux-setup/scripts/verify-security.sh
+sudo install -m 0644 "$DIR/common.sh" /usr/local/lib/linux-setup/scripts/common.sh
 sudo install -m 0644 "$DIR/../security/systemd/security-check.service" /etc/systemd/system/
 sudo install -m 0644 "$DIR/../security/systemd/security-check.timer"   /etc/systemd/system/
 
@@ -47,7 +47,7 @@ sudo systemctl enable --now security-check.timer
 
 log "✅ Security Stack installation completed."
 log "📅 First automated report scheduled for: $(sudo systemctl list-timers security-check.timer --no-pager | tail -n +2 | awk '{print $2}')"
-log "🧪 Manual test: sudo /usr/local/bin/security_check.sh"
+log "🧪 Manual test: sudo bash /usr/local/lib/linux-setup/scripts/verify-security.sh"
 
 # Optional: Install mailutils for email reports
 read -p "Install mailutils for email reports? (y/N): " -n 1 -r

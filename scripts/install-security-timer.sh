@@ -23,9 +23,11 @@ chmod 0644 /etc/default/linux-setup
 install -D -m 0644 "$REPO_ROOT/security/systemd/security-check.service" /etc/systemd/system/security-check.service
 install -D -m 0644 "$REPO_ROOT/security/systemd/security-check.timer"   /etc/systemd/system/security-check.timer
 
-# The service ExecStart points to /usr/local/bin/security_check.sh;
-# install it there so the timer can actually run (issue #10 / C6).
-install -D -m 0755 "$REPO_ROOT/security/security_check.sh" /usr/local/bin/security_check.sh
+# Canonical timer design (issue #69): install the verify scripts to the
+# root-owned location the unit executes (#63).
+install -d -m 0755 -o root -g root /usr/local/lib/linux-setup/scripts
+install -m 0755 -o root -g root "$REPO_ROOT/scripts/verify-security.sh" /usr/local/lib/linux-setup/scripts/verify-security.sh
+install -m 0644 -o root -g root "$REPO_ROOT/scripts/common.sh" /usr/local/lib/linux-setup/scripts/common.sh
 
 # /etc/linux-setup/security.env is never installed by anything; provide it
 # so the security check script can read EMAIL and other config (issue #10 / C6).
