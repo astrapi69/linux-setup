@@ -93,6 +93,18 @@ SEC_DIR="${REPO_ROOT}/security"
 CFG_DIR="${SEC_DIR}/config"
 SYS_DIR="${SEC_DIR}/systemd"
 
+# --- profile (issues #71, #73): defaults, then the profile file overrides
+ENABLE_FALCO=true
+ENABLE_AIDE=true
+UFW_DEFAULT_OUTGOING=allow
+PROFILE_FILE="${SEC_DIR}/profiles/${PROFILE}.conf"
+if [[ ! -f "$PROFILE_FILE" ]]; then
+  die "Unknown profile: $PROFILE (available: desktop, server, minimal)"
+fi
+# shellcheck source=/dev/null
+source "$PROFILE_FILE"
+log "Profile: $PROFILE (falco=$ENABLE_FALCO aide=$ENABLE_AIDE outgoing=$UFW_DEFAULT_OUTGOING)"
+
 # --- OS detection
 PM=""
 if command -v apt >/dev/null 2>&1; then PM="apt"; fi
@@ -138,6 +150,7 @@ EOF
   cat >/etc/default/linux-setup <<EOF
 LS_REPO="${REPO_ROOT}"
 LOG_DIR="${LOG_DIR}"
+LS_PROFILE="${PROFILE}"
 EOF
   chmod 0644 /etc/default/linux-setup
 
@@ -178,20 +191,24 @@ EOF
 
   # Falco runtime detection (issue #68): deploy local rules first, then
   # install and enable via the dedicated installer. Without this, harden
-  # left runtime behavioral detection absent.
-  if [[ -f "${CFG_DIR}/falco_rules_local.yaml" ]]; then
-    log "Installing Falco local rules"
-    install -D -m 0644 "${CFG_DIR}/falco_rules_local.yaml" /etc/falco/falco_rules.local.yaml
-  fi
-  log "Installing and enabling Falco"
-  if ! bash "${SCRIPT_DIR}/install-falco.sh"; then
-    warn "Falco installation failed; runtime detection may be absent"
+  # left runtime behavioral detection absent. Skipped in minimal profile.
+  if [[ "$ENABLE_FALCO" == "true" ]]; then
+    if [[ -f "${CFG_DIR}/falco_rules_local.yaml" ]]; then
+      log "Installing Falco local rules"
+      install -D -m 0644 "${CFG_DIR}/falco_rules_local.yaml" /etc/falco/falco_rules.local.yaml
+    fi
+    log "Installing and enabling Falco"
+    if ! bash "${SCRIPT_DIR}/install-falco.sh"; then
+      warn "Falco installation failed; runtime detection may be absent"
+    fi
   fi
 
-  # AIDE file integrity monitoring (issue #75)
-  log "Installing AIDE file integrity monitoring"
-  if ! bash "${SCRIPT_DIR}/install-aide.sh"; then
-    warn "AIDE installation failed; file integrity monitoring may be absent"
+  # AIDE file integrity monitoring (issue #75). Skipped in minimal profile.
+  if [[ "$ENABLE_AIDE" == "true" ]]; then
+    log "Installing AIDE file integrity monitoring"
+    if ! bash "${SCRIPT_DIR}/install-aide.sh"; then
+      warn "AIDE installation failed; file integrity monitoring may be absent"
+    fi
   fi
 
   # --- UFW
@@ -200,7 +217,16 @@ EOF
   ufw allow OpenSSH || true
   ufw --force enable || true
   ufw default deny incoming
-  ufw default allow outgoing
+  if [[ "$UFW_DEFAULT_OUTGOING" == "deny" ]]; then
+    # Egress filtering (issue #73): allow DNS, HTTP/HTTPS, NTP only.
+    ufw default deny outgoing
+    ufw allow out 53
+    ufw allow out 80/tcp
+    ufw allow out 443/tcp
+    ufw allow out 123/udp
+  else
+    ufw default allow outgoing
+  fi
 
   # Record UFW status as findings entries in the shared array schema.
   # (Previously findings.ufw.* made .findings an object, which broke
