@@ -96,6 +96,26 @@ report_md() {
   ! grep -q "verify-processes" "$CALLS"
 }
 
+@test "harden mode completes with process findings merged" {
+  run_provision harden
+  [ "$status" -eq 0 ]
+  local j
+  j="$(latest_json)"
+  run jq -r '[.findings[] | select(.source == "processes")] | length' "$j"
+  [ "$output" -ge 1 ]
+}
+
+@test "harden mode findings is an array, not an object (UFW entries included)" {
+  run_provision harden
+  [ "$status" -eq 0 ]
+  local j
+  j="$(latest_json)"
+  run jq -r '.findings | type' "$j"
+  [ "$output" = "array" ]
+  run jq -r '[.findings[] | select(.source == "ufw")] | length' "$j"
+  [ "$output" -ge 1 ]
+}
+
 @test "process findings keep the shared schema fields" {
   run_provision audit
   local j
