@@ -127,7 +127,7 @@ class MainWindow(QtWidgets.QWidget):
 
         # Fix button
         btn_fix = QtWidgets.QPushButton("Apply Fix")
-        btn_fix.clicked.connect(lambda _, fid=finding["id"]: asyncio.create_task(self.apply_fix(fid)))
+        btn_fix.clicked.connect(lambda _, fid=finding["id"]: self._confirm_fix(fid))
 
         layout.addWidget(title)
         layout.addWidget(desc)
@@ -142,8 +142,9 @@ class MainWindow(QtWidgets.QWidget):
 
         return frame
 
-    async def apply_fix(self, fix_id: str):
-        # Explicit consent before a root-level change (issues #86, #113).
+    def _confirm_fix(self, fix_id: str):
+        # Sync context: modal dialogs must not run inside async tasks
+        # (qasync reentrancy crash, issue #122).
         confirm = QtWidgets.QMessageBox.question(
             self,
             "Confirm fix",
@@ -152,13 +153,17 @@ class MainWindow(QtWidgets.QWidget):
         if confirm != QtWidgets.QMessageBox.StandardButton.Yes:
             self.status_label.setText("Cancelled — nothing was changed.")
             return
+        asyncio.create_task(self._apply_fix(fix_id))
+
+    async def _apply_fix(self, fix_id: str):
         try:
             result = await self.client.fix(fix_id)
-            self._show_applied_report(result)
-            self.status_label.setText(f"✅ Applied fix: {fix_id}")
-            asyncio.create_task(self.load_latest())  # refresh
         except Exception as e:
             self.display_error(f"Fix failed: {e}")
+            return
+        self.status_label.setText(f"✅ Applied fix: {fix_id}")
+        QtCore.QTimer.singleShot(0, lambda: self._show_applied_report(result))
+        asyncio.create_task(self.load_latest())  # refresh
 
     def _default_profile(self):
         # Use the configured default profile (issue #78, settings #88).
@@ -230,7 +235,10 @@ class MainWindow(QtWidgets.QWidget):
         if data.get("error"):
             self.display_error(f"Could not list backups: {data['error']}")
             return
-        backups = data.get("backups", [])
+        # Hand over to sync context for the modal dialogs (issue #122).
+        QtCore.QTimer.singleShot(0, lambda: self._choose_backup(data.get("backups", [])))
+
+    def _choose_backup(self, backups):
         if not backups:
             QtWidgets.QMessageBox.information(self, "Backups", "No config backups yet.")
             return
@@ -263,15 +271,18 @@ class MainWindow(QtWidgets.QWidget):
         if confirm != QtWidgets.QMessageBox.StandardButton.Yes:
             self.status_label.setText("Cancelled — nothing was changed.")
             return
+        asyncio.create_task(self._restore_backup(item, target))
+
+    async def _restore_backup(self, item, target):
         try:
             result = await self.client.restore_backup(f"/var/backups/linux-setup/{item}", target)
         except Exception as e:
-            self.status_label.setText(f"❌ Restore failed: {e}")
+            self.display_error(f"Restore failed: {e}")
             return
         if result.get("ok"):
             self.status_label.setText(f"✅ Restored {item} -> {target}")
         else:
-            self.status_label.setText(f"❌ Restore failed: {result.get('output', '')[:120]}")
+            self.display_error(f"Restore failed: {result.get('output', '')[:200]}")
 
     async def apply_all_safe(self):
         # Preview -> explicit consent -> apply -> outcome report (issue #86).
@@ -285,6 +296,10 @@ class MainWindow(QtWidgets.QWidget):
         if plan.get("error"):
             self.display_error(f"Preview failed: {plan['error']}\n{plan.get('stderr', '')}")
             return
+        # Hand over to sync context for the modal consent dialog (issue #122).
+        QtCore.QTimer.singleShot(0, lambda: self._confirm_harden(plan, profile))
+
+    def _confirm_harden(self, plan, profile):
         box = QtWidgets.QMessageBox(self)
         box.setWindowTitle("Confirm system changes")
         box.setText("Review the planned changes. Nothing has been applied yet.")
@@ -297,16 +312,19 @@ class MainWindow(QtWidgets.QWidget):
         if box.exec() != QtWidgets.QMessageBox.StandardButton.Ok:
             self.status_label.setText("Cancelled — nothing was changed.")
             return
+        asyncio.create_task(self._apply_harden(profile))
+
+    async def _apply_harden(self, profile):
         self._begin_action("Applying (authentication may be required)")
         try:
             meta = await self.client.harden(profile=profile)
         except Exception as e:
             self.display_error(f"Harden failed: {e}")
             return
-        self._show_applied_report(meta)
         findings = meta.get("findings", [])
         self.display_findings(findings)
         self.status_label.setText(f"✅ Harden finished: {len(findings)} findings")
+        QtCore.QTimer.singleShot(0, lambda: self._show_applied_report(meta))
 
     def _show_applied_report(self, meta):
         report = QtWidgets.QMessageBox(self)

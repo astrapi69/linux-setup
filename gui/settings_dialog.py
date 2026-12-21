@@ -11,7 +11,7 @@ import json
 import sys
 from pathlib import Path
 
-from PySide6 import QtWidgets
+from PySide6 import QtWidgets, QtCore
 
 # backend/ is not a package; make its settings module importable.
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "backend"))
@@ -39,7 +39,7 @@ class SettingsDialog(QtWidgets.QDialog):
             QtWidgets.QDialogButtonBox.StandardButton.Save
             | QtWidgets.QDialogButtonBox.StandardButton.Cancel
         )
-        buttons.accepted.connect(lambda: asyncio.create_task(self.save()))
+        buttons.accepted.connect(self.save)
         buttons.rejected.connect(self.reject)
         layout.addWidget(buttons)
 
@@ -118,7 +118,9 @@ class SettingsDialog(QtWidgets.QDialog):
             "listeners.expected": settings_logic.parse_allowlist(self.w_listeners.toPlainText()),
         }
 
-    async def save(self):
+    def save(self):
+        # Sync context: the modal consent dialog must not run inside an
+        # async task (qasync reentrancy crash, issue #122).
         # User-level: save directly (no root involved).
         self.user.set("profile.default", self.w_profile.currentText())
         self.user.set("gui.refresh_interval_sec", self.w_refresh.value())
@@ -130,24 +132,32 @@ class SettingsDialog(QtWidgets.QDialog):
         # System-level: consent with old -> new, then polkit-guarded writes.
         new_system = self._collect_system()
         changes = settings_logic.changed_keys(self.system_values, new_system)
-        if changes:
-            summary = "\n".join(
-                f"{k}: {json.dumps(old)} -> {json.dumps(new)}" for k, old, new in changes
-            )
-            box = QtWidgets.QMessageBox(self)
-            box.setWindowTitle("Confirm system settings changes")
-            box.setText("These system settings will change (authentication required):")
-            box.setDetailedText(summary)
-            box.setStandardButtons(
-                QtWidgets.QMessageBox.StandardButton.Ok
-                | QtWidgets.QMessageBox.StandardButton.Cancel
-            )
-            if box.exec() != QtWidgets.QMessageBox.StandardButton.Ok:
+        if not changes:
+            self.accept()
+            return
+        summary = "\n".join(
+            f"{k}: {json.dumps(old)} -> {json.dumps(new)}" for k, old, new in changes
+        )
+        box = QtWidgets.QMessageBox(self)
+        box.setWindowTitle("Confirm system settings changes")
+        box.setText("These system settings will change (authentication required):")
+        box.setDetailedText(summary)
+        box.setStandardButtons(
+            QtWidgets.QMessageBox.StandardButton.Ok
+            | QtWidgets.QMessageBox.StandardButton.Cancel
+        )
+        if box.exec() != QtWidgets.QMessageBox.StandardButton.Ok:
+            return
+        asyncio.create_task(self._apply_system(changes))
+
+    async def _apply_system(self, changes):
+        for key, _old, new in changes:
+            try:
+                self.system_values = await self.client.set_settings(key, new)
+            except Exception as e:
+                QtCore.QTimer.singleShot(0, lambda k=key, err=e: self._settings_error(k, err))
                 return
-            for key, _old, new in changes:
-                try:
-                    self.system_values = await self.client.set_settings(key, new)
-                except Exception as e:
-                    QtWidgets.QMessageBox.warning(self, "Settings", f"Failed to set {key}: {e}")
-                    return
         self.accept()
+
+    def _settings_error(self, key, err):
+        QtWidgets.QMessageBox.warning(self, "Settings", f"Failed to set {key}: {err}")
