@@ -12,7 +12,7 @@ TARGET=""
 
 while [[ $# -gt 0 ]]; do
   case $1 in
-    audit|harden|fix) MODE="$1" ;;
+    audit|harden|fix|plan) MODE="$1" ;;
     --profile) PROFILE="$2"; shift ;;
     --quick) QUICK=true ;;
     --fix) TARGET="$2"; shift ;;  # for "fix --fix id"
@@ -42,16 +42,21 @@ else
 fi
 
 SUMMARY_MD="$USER_HOME/linux-setup-report/latest.md"
-mkdir -p "$LOG_DIR" "$(dirname "$SUMMARY_MD")"
 
-# Ensure the user can read the report directory/file
-chown -R "${SUDO_USER:-root}":"${SUDO_USER:-root}" "$(dirname "$SUMMARY_MD")" || true
+# plan mode is read-only and runs without root: no log dirs, no report
+# writes, no output tee (issue #86).
+if [[ "$MODE" != "plan" ]]; then
+  mkdir -p "$LOG_DIR" "$(dirname "$SUMMARY_MD")"
 
-# Record all output (stdout + stderr) to both console and log file
-exec > >(tee -a "$LOG_FILE") 2>&1
+  # Ensure the user can read the report directory/file
+  chown -R "${SUDO_USER:-root}":"${SUDO_USER:-root}" "$(dirname "$SUMMARY_MD")" || true
 
-# Initialize JSON
-echo '{}' > "$JSON_FILE"
+  # Record all output (stdout + stderr) to both console and log file
+  exec > >(tee -a "$LOG_FILE") 2>&1
+
+  # Initialize JSON
+  echo '{}' > "$JSON_FILE"
+fi
 
 # Helper: set JSON key (supports dotted paths via jq)
 json_set() {
@@ -83,8 +88,10 @@ log()  { printf '\033[1;34m== %s\033[0m\n' "$*"; }
 warn() { printf '\033[1;33m!! %s\033[0m\n' "$*" >&2; }
 die()  { printf '\033[1;31m!! %s\033[0m\n' "$*" >&2; exit 1; }
 
-# --- root check
-[[ ${EUID:-$(id -u)} -eq 0 ]] || die "Run as root: sudo bash $0"
+# --- root check (plan mode is read-only and needs no root)
+if [[ "$MODE" != "plan" ]]; then
+  [[ ${EUID:-$(id -u)} -eq 0 ]] || die "Run as root: sudo bash $0"
+fi
 
 # --- repo paths
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
@@ -104,6 +111,94 @@ fi
 # shellcheck source=/dev/null
 source "$PROFILE_FILE"
 log "Profile: $PROFILE (falco=$ENABLE_FALCO aide=$ENABLE_AIDE outgoing=$UFW_DEFAULT_OUTGOING)"
+
+# --- plan mode (issue #86): read-only preview of what harden would do.
+# Emits a JSON action plan for the GUI/CLI consent flow; changes nothing.
+if [[ "$MODE" == "plan" ]]; then
+  PLAN_OUT="${LS_PLAN_OUT:-${HOME}/tmp/linux_setup_plan.json}"
+  mkdir -p -- "$(dirname -- "$PLAN_OUT")"
+  PLAN_TMP="$(mktemp -d)"
+  plan_cleanup() { rm -rf -- "$PLAN_TMP"; }
+  trap plan_cleanup EXIT
+  ACTIONS="$PLAN_TMP/actions.tsv"
+  : > "$ACTIONS"
+  plan_add() { printf '%s\t%s\t%s\t%s\n' "$1" "$2" "$3" "$4" >> "$ACTIONS"; }
+
+  PLAN_PKGS=(lynis rkhunter chkrootkit ufw fail2ban lsof iproute2 logrotate mailutils auditd audispd-plugins unattended-upgrades apt-listchanges apparmor apparmor-utils)
+  if [[ "$ENABLE_FALCO" == "true" ]]; then PLAN_PKGS+=(falco); fi
+  if [[ "$ENABLE_AIDE" == "true" ]]; then PLAN_PKGS+=(aide); fi
+  for p in "${PLAN_PKGS[@]}"; do
+    if ! pkg_installed "$p"; then plan_add package "$p" install ""; fi
+  done
+
+  plan_config() {
+    local src="$1" dst="$2"
+    [[ -f "$src" ]] || return 0
+    if [[ ! -f "$dst" ]]; then
+      plan_add config "$dst" create "$src"
+    elif cmp -s "$src" "$dst"; then
+      plan_add config "$dst" unchanged "$src"
+    else
+      plan_add config "$dst" update "$src"
+    fi
+  }
+  plan_config "${CFG_DIR}/fail2ban/jail.local" /etc/fail2ban/jail.d/linux-setup.local
+  plan_config "${CFG_DIR}/audit.rules" /etc/audit/rules.d/linux-setup.rules
+  plan_config "${CFG_DIR}/sysctl-hardening.conf" /etc/sysctl.d/99-linux-setup.conf
+  plan_config "${CFG_DIR}/ssh/00-linux-setup.conf" /etc/ssh/sshd_config.d/00-linux-setup.conf
+  if [[ "$ENABLE_FALCO" == "true" ]]; then
+    plan_config "${CFG_DIR}/falco_rules_local.yaml" /etc/falco/falco_rules.local.yaml
+    plan_add service falco enable "install-falco.sh selects the unit"
+  fi
+  if [[ "$ENABLE_AIDE" == "true" ]]; then
+    plan_config "${CFG_DIR}/aide.conf" /etc/aide/aide.conf
+    plan_add database aide-baseline initialize "baseline database if missing"
+  fi
+
+  for s in auditd fail2ban apparmor; do
+    if systemctl is-active --quiet "$s" 2>/dev/null; then
+      plan_add service "$s" already-active ""
+    else
+      plan_add service "$s" enable ""
+    fi
+  done
+  plan_add timer security-check.timer install-enable "daily 07:00, root-owned scripts"
+
+  plan_add firewall ufw apply "allow OpenSSH (before enabling)"
+  plan_add firewall ufw apply "enable"
+  plan_add firewall ufw apply "default deny incoming"
+  if [[ "$UFW_DEFAULT_OUTGOING" == "deny" ]]; then
+    plan_add firewall ufw apply "default deny outgoing"
+    plan_add firewall ufw apply "allow out 53"
+    plan_add firewall ufw apply "allow out 80/tcp"
+    plan_add firewall ufw apply "allow out 443/tcp"
+    plan_add firewall ufw apply "allow out 123/udp"
+  else
+    plan_add firewall ufw apply "default allow outgoing"
+  fi
+
+  python3 - "$PLAN_OUT" "$ACTIONS" "$PROFILE" <<'PY'
+import json, sys
+
+out_path, actions_path, profile = sys.argv[1], sys.argv[2], sys.argv[3]
+actions = []
+with open(actions_path, encoding="utf-8") as f:
+    for line in f:
+        parts = line.rstrip("\n").split("\t")
+        if len(parts) != 4:
+            continue
+        t, target, action, detail = parts
+        entry = {"type": t, "target": target, "action": action}
+        if detail:
+            entry["detail"] = detail
+        actions.append(entry)
+doc = {"mode": "plan", "profile": profile, "actions": actions}
+with open(out_path, "w", encoding="utf-8") as f:
+    json.dump(doc, f, ensure_ascii=False, indent=2)
+PY
+  log "Plan written to $PLAN_OUT ($(wc -l < "$ACTIONS") actions)"
+  exit 0
+fi
 
 # --- OS detection
 PM=""
