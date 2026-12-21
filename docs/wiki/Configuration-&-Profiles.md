@@ -40,6 +40,6 @@ CLI: `linux-setup config list|get|set` manages the user-level store.
 ## Backups
 
 Before any config change the previous file is copied to
-`/var/backups/linux-setup/` — see [🔄 Rollback & Recovery](Rollback-&-Recovery).
+`/var/backups/linux-setup/` — see [🔄 Rollback & Recovery](Rollback-&-Recovery.md).
 
-➡️ Next: [📅 Scheduling & Automation](Scheduling-&-Automation)
+➡️ Next: [📅 Scheduling & Automation](Scheduling-&-Automation.md)

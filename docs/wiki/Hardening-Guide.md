@@ -1,27 +1,50 @@
 # 🛡️ Hardening Guide — Baseline Protections
 
+What `sudo bash scripts/provision-security.sh harden [--profile desktop|server|minimal]`
+installs and configures (idempotent, apt-based; every config change is
+backed up first — see [Rollback & Recovery](Rollback-&-Recovery.md)):
+
 ## 🔥 Firewall (UFW)
-- Default: deny incoming, allow outgoing
-- Allows: OpenSSH (port 22)
+- Default: deny incoming; OpenSSH allowed **before** enabling (no lockout)
+- Outgoing per profile: `desktop`/`minimal` allow; `server` **deny** + allowlist (DNS, HTTP/HTTPS, NTP)
 - Logs: `/var/log/ufw.log`
 
 ## 🧱 Fail2ban
-- Monitors `/var/log/auth.log`
-- Jail: `/etc/fail2ban/jail.d/linux-setup.local`
+- Jail: `/etc/fail2ban/jail.d/linux-setup.local` (from `security/config/fail2ban/jail.local`)
 - Ban policy: default bantime 1h / maxretry 5; sshd jail bantime 24h / maxretry 3
 
 ## 🔍 Auditd
-- Rule source: `security/config/audit.rules`
+- Rules: `security/config/audit.rules` → `/etc/audit/rules.d/linux-setup.rules`
 - Report: `aureport --summary`
 
-## 🧪 Malware Checks
-- Tools: `chkrootkit`, `rkhunter`, `lynis`
-- Daily run via `security-check.timer`
-- Logs: `/var/log/linux-setup/security_check_*.log`
+## 🧮 Kernel / sysctl baseline (dev-sec os-hardening)
+- `security/config/sysctl-hardening.conf` → `/etc/sysctl.d/99-linux-setup.conf`, applied with `sysctl --system`
+- dmesg/kptr restrict, ASLR, ptrace scope, rp_filter, redirects, syncookies, protected links, …
 
-## 🦅 Falco Runtime Security
-- Detects abnormal syscalls in containers/processes
-- Rule base: `/etc/falco/falco_rules.local.yaml`
-- Validate: `falco --validate`
+## 🔑 SSH baseline (dev-sec ssh-hardening)
+- Drop-in: `security/config/ssh/00-linux-setup.conf` → `/etc/ssh/sshd_config.d/00-linux-setup.conf`
+- PermitRootLogin no, PasswordAuthentication no, MaxAuthTries 3, modern Ciphers/MACs/Kex
+- Validated with `sshd -t` before reload; removed again on validation failure
 
-➡️ **Next:** [🔍 Audit & Reporting](Audit-&-Reporting)
+## 📦 Automatic security updates
+- `unattended-upgrades` + `apt-listchanges` installed and enabled via `/etc/apt/apt.conf.d/20auto-upgrades`
+
+## 🛡️ AppArmor
+- `apparmor` + `apparmor-utils` installed, service enabled; verify flags disabled/complain-mode
+
+## 🦅 Falco Runtime Security (desktop/server profiles)
+- Installed via `install-falco.sh` (official repo / AUR), unit auto-selected (prefers `falco-modern-bpf`)
+- Local rules: `security/config/falco_rules_local.yaml` → `/etc/falco/falco_rules.local.yaml`
+
+## 📁 AIDE file integrity (desktop/server profiles)
+- Tuned `security/config/aide.conf` → `/etc/aide/aide.conf`, baseline initialized
+- Weekly check: `aide-check.timer` (Sun 04:00) runs the root-owned `check-aide.sh`
+
+## 🧪 Malware / audit tooling
+- `chkrootkit`, `rkhunter` (signatures updated), `lynis`
+- Daily verification via the canonical `security-check.timer` (07:00)
+
+## 🗂️ Profiles
+See [Configuration & Profiles](Configuration-&-Profiles.md). `minimal` skips Falco/AIDE.
+
+➡️ **Next:** [🔍 Audit & Reporting](Audit-&-Reporting.md)

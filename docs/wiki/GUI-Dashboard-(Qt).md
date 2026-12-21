@@ -1,77 +1,62 @@
-### 🖥️ GUI-Dashboard
-
-> *Complements your new `gui/app.py` & `main_window.py`.*
-
-```markdown
 # 🖥️ GUI Dashboard (Qt) — Visual Security Control
 
-## 📦 Setup
-```bash
-python3 -m venv ~/.venvs/linux-setup-gui
-source ~/.venvs/linux-setup-gui/bin/activate
-pip install PySide6 dbus-next qasync
-```
+The GUI runs **without root privileges**. All system changes go through
+the D-Bus daemon (`org.astrapi.LinuxSetup1`) with polkit authentication
+and the consent flow below.
 
-▶️ Launch
----------
+## 📦 Setup & Launch
 
 ```bash
-python gui/app.py
-```
-
-### Features
-
-* 🔍 List audit findings
-    
-* 🛠️ Apply fixes (async)
-    
-* 📄 Open `latest.md` report
-    
-* 🕓 Auto-refresh on audit complete
-    
-
-The GUI communicates with the backend via **D-Bus** (`org.astrapi.LinuxSetup1`).
-
-## 🧰 Installation via Poetry
-
-The GUI is now packaged as a Poetry app.  
-You can install and launch it directly:
-
-```bash
-# Install with GUI extras
 poetry install --with gui
-
-# Launch the dashboard
 poetry run linux-setup-gui
-````
+```
 
-> The `linux-setup-gui` script is automatically added from `pyproject.toml`
-> (`[tool.poetry.scripts]` entry).
+(Alternative venv: `pip install PySide6 dbus-next qasync`, then `python gui/app.py`.)
 
-````
+## 🧭 Buttons
 
-Note: **PySide6** requires Python `<3.14`, so you should have Python 3.9 – 3.12.
+| Button | Action |
+|--------|--------|
+| Run Quick Audit | Read-only audit (uses your default profile from Settings) |
+| Check Processes | Process snapshot check, findings shown as cards |
+| AIDE Check | File integrity check (can take a while) |
+| Compliance Scan | OpenSCAP CIS scan (if installed) |
+| Backups | Backup browser: select → confirm → restore (validated for sshd) |
+| Apply All Safe Fixes | Harden with the full consent flow (below) |
+| Open Full Report | Opens `~/linux-setup-report/latest.md` |
+| Settings | Settings dialog (General / System tabs) |
 
-
-➡️ See also [⚙️ Configuration & Profiles](Configuration-&-Profiles)
-
----
+Findings from every source render as severity-colored cards; each card
+offers a targeted **Apply Fix** (with confirmation).
 
 ## 🔐 Consent flow (issue #86)
 
-The GUI runs **without root privileges**. Before any root-level change:
-
-1. **Preview** — the daemon's read-only `Preview` method returns a plan
-   (packages, config writes with create/update/unchanged, services,
-   firewall rules per profile).
-2. **Report + consent** — the GUI shows the plan ("what will be done")
-   and requires an explicit click on *Apply changes*. Nothing is
-   applied before that.
-3. **Authentication** — polkit (`auth_admin_keep`) authorizes the caller.
+1. **Preview** — read-only `Preview` returns the plan (packages, config
+   writes with create/update/unchanged, services, firewall per profile).
+2. **Report + consent** — the plan is shown; nothing is applied before an
+   explicit click on *Apply changes*.
+3. **Authentication** — polkit (`org.astrapi.linux-setup.manage`,
+   `auth_admin_keep`) authorizes the caller.
 4. **Plan binding** — the daemon remembers the previewed plan hash per
-   caller; `Harden` refuses to apply if the plan changed since consent.
-5. **Outcome report** — after the run the GUI shows what was applied,
-   the status and the findings.
+   caller; `Harden` refuses if the plan changed since consent.
+5. **Outcome report** — after the run: what was applied, status, findings.
 
-CLI equivalent: `linux-setup plan [--json]`, and `harden`/`fix` ask for
-confirmation on interactive terminals (`--yes` skips for automation).
+Root-change consent cannot be disabled in Settings.
+
+## ⚙️ Settings (issue #88)
+
+- **General** (user-level, `~/.config/linux-setup/settings.json`): default
+  profile, refresh interval, auto-open report, notifications, preview
+  before read-only actions.
+- **System** (via daemon, `/etc/linux-setup/settings.json`): automatic
+  updates, timer schedule, mail recipient, process allowlist, expected
+  listeners. Changes show **old → new**, need confirmation + polkit.
+
+## 🔌 D-Bus interface (overview)
+
+Read-only (no polkit): `Version`, `Preview`, `ProcessCheck`, `AideCheck`,
+`ComplianceScan`, `ListBackups`, `GetLatest`, `GetSettings`.
+Guarded (polkit): `Audit`, `Harden` (plan-bound), `Fix`, `RestoreBackup`,
+`SetSettings`. Contract: `backend/dbus-interfaces/org.astrapi.LinuxSetup1.xml`.
+
+> **PySide6** needs a working Qt platform plugin (xcb on X11/Wayland).

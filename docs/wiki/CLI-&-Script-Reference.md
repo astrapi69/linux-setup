@@ -1,43 +1,67 @@
-
-### 🧰 `CLI-&-Script-Reference.md`
-
-> _For power users automating or debugging._
-
-```markdown
 # 🧰 CLI & Script Reference — Command Overview
 
-| Script | Function | Type |
-|--------|-----------|------|
-| `provision-security.sh` | Full system hardening (idempotent) | Core |
-| `verify-security-json.sh` | Audit only → JSON output | Verification |
-| `install-security.sh` | Install required packages | Setup |
-| `linux-setup-ui.sh` | Text-based menu (TUI) | Interface |
-| `install-falco.sh` | Falco runtime setup | Optional |
+## Unified CLI (`linux-setup`, Poetry entry point)
 
-## Modes
+| Subcommand | Function |
+|------------|----------|
+| `audit [--profile P] [--quick]` | Read-only checks + Lynis + process snapshot + report |
+| `plan [--profile P] [--json]` | Read-only preview of what harden would do (no root) |
+| `harden [--profile P] [--yes]` | Provision the baseline; interactive consent unless `--yes`/non-TTY |
+| `fix <id> [--yes]` | Targeted fix (e.g. `ssh.password_auth_enabled`, `firewall.disabled`) |
+| `processes [--json]` | Process snapshot check (suspicious executables, listeners, …) |
+| `compliance [--profile ID] [--json]` | OpenSCAP CIS/STIG scan (opt-in) |
+| `rollback list` / `rollback restore BACKUP TARGET` | Config backups |
+| `config list/get/set` | User-level settings |
+| `latest` | Last run state (JSON) |
+
+## Core scripts (`scripts/`)
+
+| Script | Function |
+|--------|----------|
+| `provision-security.sh` | Modes: `audit`, `harden`, `fix`, `plan` (idempotent) |
+| `verify-security.sh` / `verify-security-json.sh` | Human-readable / JSON verification |
+| `verify-processes.sh` | Process snapshot analysis (allowlist support) |
+| `check-aide.sh` | AIDE check → findings JSON |
+| `compliance-scan.sh` | oscap eval → findings JSON (`--parse-only` for existing results) |
+| `rollback.sh` | `--list` / `--restore` (sshd validated before reload) |
+| `install-security.sh` / `install-security-timer.sh` | Stack / canonical timer installers |
+| `install-falco.sh`, `install-aide.sh`, `install-openscap.sh`, `install-usbguard.sh` | Component installers (openscap/usbguard opt-in) |
+| `linux-setup-ui.sh` | TUI menu |
+
+## Provision modes
+
 ```bash
-sudo bash scripts/provision-security.sh audit --profile desktop --quick
+bash scripts/provision-security.sh plan --profile server     # preview, no root
+sudo bash scripts/provision-security.sh audit --quick        # read-only
 sudo bash scripts/provision-security.sh harden --profile server
+sudo bash scripts/provision-security.sh fix --fix firewall.disabled
 ```
 
-> ⚠️ `audit` currently runs the full hardening provisioning (packages, UFW, timers) as well as the read-only Lynis audit. Use `harden` for explicit hardening. A truly read-only audit mode is tracked in issue #5.
+`audit` is truly read-only (checks + Lynis + process snapshot + report);
+`harden` provisions; `fix` applies only the targeted fix.
 
-JSON Output
------------
+## JSON outputs
 
-Located in `/var/log/linux-setup/provision-security_*.json`
+| Report | Path |
+|--------|------|
+| Provision run | `/var/log/linux-setup/provision-security_*.json` |
+| Verification | `~/tmp/linux_setup_security_report.json` |
+| Process check | `~/tmp/linux_setup_processes_report.json` |
+| AIDE check | `~/tmp/linux_setup_aide_report.json` |
+| Compliance | `~/tmp/linux_setup_compliance_report.json` |
+| Backend state | `/var/lib/linux-setup/state/latest.json` |
 
-➡️ For GUI usage, see [🖥️ GUI Dashboard (Qt)](docs/wiki/GUI-Dashboard-(Qt))
-
----
+All findings share the schema `id`, `title`, `severity`, `status`, `source`
+(sources: lynis, processes, ufw, sysctl, ssh, updates, apparmor, usbguard, aide, openscap).
 
 ## Consent on the CLI (issue #86)
 
-- `linux-setup plan [--profile P] [--json]` — read-only preview, no root.
-- `linux-setup harden` / `fix <id>` — on interactive terminals the plan
-  is shown and confirmation requested before applying; `--yes` skips
-  the prompt for automation. Non-interactive runs proceed without
-  prompting. After the run an outcome report is printed before the JSON.
+- `plan` is the read-only preview.
+- `harden`/`fix` on interactive terminals show the plan and ask confirmation
+  before applying; `--yes` skips for automation, non-TTY runs proceed.
+- After the run an outcome report is printed before the JSON meta.
+
+➡️ For GUI usage, see [🖥️ GUI Dashboard (Qt)](GUI-Dashboard-(Qt).md)
 
 ---
 
@@ -52,8 +76,9 @@ Every capability is reachable from CLI, GUI and TUI:
 | Harden | `harden [--yes]` | Apply All Safe Fixes (consent) | apply / install |
 | Targeted fix | `fix <id> [--yes]` | Apply Fix per finding (consent) | apply |
 | Process check | `processes [--json]` | Check Processes | processes |
-| Compliance scan | `compliance [--json]` | findings via reports | compliance |
-| Rollback | `rollback list / restore` | backups via CLI (browser: follow-up) | rollback (list) |
+| AIDE check | via `check-aide.sh` | AIDE Check | — (weekly timer) |
+| Compliance scan | `compliance [--json]` | Compliance Scan | compliance |
+| Rollback | `rollback list / restore` | Backups browser (consent) | rollback (list) |
 | Settings | `config list/get/set` | Settings dialog | — |
 | Latest report | `latest` | loads on start | summary |
 
