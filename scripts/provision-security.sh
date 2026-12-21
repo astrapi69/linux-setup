@@ -22,6 +22,11 @@ done
 
 set -euo pipefail
 
+# Shared helpers (backup_config etc., issue #70). Sourced before the
+# script's own log/warn/die definitions below so those take precedence.
+# shellcheck source=./common.sh
+source "$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)/common.sh"
+
 LOG_DIR="/var/log/linux-setup"
 TS="$(date +%F_%H%M%S)"
 LOG_FILE="$LOG_DIR/provision-security_${TS}.log"
