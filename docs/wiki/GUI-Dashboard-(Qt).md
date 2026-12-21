@@ -60,3 +60,16 @@ Guarded (polkit): `Audit`, `Harden` (plan-bound), `Fix`, `RestoreBackup`,
 `SetSettings`. Contract: `backend/dbus-interfaces/org.astrapi.LinuxSetup1.xml`.
 
 > **PySide6** needs a working Qt platform plugin (xcb on X11/Wayland).
+
+## 🛠️ Troubleshooting: GUI cannot connect
+
+If the GUI reports it cannot connect to `org.astrapi.LinuxSetup1`, the
+daemon is not running. It is installed and started by `harden`
+(issue #108). Manual start (root, dbus-next required):
+
+```bash
+sudo /usr/local/lib/linux-setup/venv/bin/python \
+  /usr/local/lib/linux-setup/backend/linux_setupd.py
+```
+
+Check: `systemctl status linux-setupd.service`.
