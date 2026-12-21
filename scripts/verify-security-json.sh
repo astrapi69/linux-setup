@@ -190,6 +190,7 @@ echo
 echo "== Checking AIDE file integrity =="
 AIDE_DB="${LS_AIDE_DB:-/var/lib/aide/aide.db}"
 AIDE_REPORT="${LS_AIDE_REPORT:-${HOME}/tmp/linux_setup_aide_report.json}"
+COMPLIANCE_REPORT="${LS_COMPLIANCE_REPORT:-${HOME}/tmp/linux_setup_compliance_report.json}"
 aide_missing_db=0
 if command -v aide >/dev/null 2>&1; then
   if [[ ! -f "$AIDE_DB" ]]; then
@@ -275,6 +276,7 @@ write_list "$TMPDIR/apparmor_findings.txt" "${apparmor_findings[@]}"
 printf '%s' "$falco_rules_validation" > "$TMPDIR/falco_val.txt"
 printf '%s' "$aide_missing_db" > "$TMPDIR/aide_missing_db.txt"
 printf '%s' "$AIDE_REPORT" > "$TMPDIR/aide_report_path.txt"
+printf '%s' "$COMPLIANCE_REPORT" > "$TMPDIR/compliance_report_path.txt"
 printf '%s' "$install_cmd"            > "$TMPDIR/install_cmd.txt"
 write_list "$TMPDIR/enable_cmds.txt"  "${enable_cmds[@]}"
 write_list "$TMPDIR/start_cmds.txt"   "${start_cmds[@]}"
@@ -317,6 +319,18 @@ if aide_report_path and os.path.exists(aide_report_path):
         aide_report_findings = aide_doc.get("findings", [])
         if isinstance(aide_report_findings, list):
             aide_findings.extend(aide_report_findings)
+    except Exception:
+        pass
+
+compliance_findings = []
+compliance_report_path = read_str("compliance_report_path.txt")
+if compliance_report_path and os.path.exists(compliance_report_path):
+    try:
+        with open(compliance_report_path, encoding="utf-8") as cf:
+            compliance_doc = json.load(cf)
+        compliance_report_findings = compliance_doc.get("findings", [])
+        if isinstance(compliance_report_findings, list):
+            compliance_findings.extend(compliance_report_findings)
     except Exception:
         pass
 
@@ -370,7 +384,7 @@ doc = {
     for line in read_list("updates_deviations.txt")
     for parts in [line.split("\t")]
     if len(parts) == 3
-  ] + aide_findings + [
+  ] + aide_findings + compliance_findings + [
     {
       "id": parts[0],
       "title": parts[2],
