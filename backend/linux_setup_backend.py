@@ -81,12 +81,17 @@ def run_process_check():
     allowlist = repo / "security" / "config" / "process-allowlist"
     if allowlist.exists():
         cmd += ["--allowlist", str(allowlist)]
+    proc = None
     try:
-        subprocess.run(cmd, capture_output=True, text=True, timeout=120)
+        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=120)
         with open(report_path, encoding="utf-8") as f:
             return json.load(f)
     except Exception as e:
-        return {"error": str(e), "findings": []}
+        error = {"error": str(e), "findings": []}
+        if proc is not None:
+            error["returncode"] = proc.returncode
+            error["stderr"] = (proc.stderr or "")[-500:]
+        return error
     finally:
         try:
             os.unlink(report_path)
@@ -103,12 +108,17 @@ def _run_report_script(script_name, extra_args=()):
     fd, report_path = tempfile.mkstemp(suffix=".json", prefix="linux-setup-report-")
     os.close(fd)
     cmd = ["bash", str(script), "--json-out", report_path, *extra_args]
+    proc = None
     try:
-        subprocess.run(cmd, capture_output=True, text=True, timeout=600)
+        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=600)
         with open(report_path, encoding="utf-8") as f:
             return json.load(f)
     except Exception as e:
-        return {"error": str(e), "findings": []}
+        error = {"error": str(e), "findings": []}
+        if proc is not None:
+            error["returncode"] = proc.returncode
+            error["stderr"] = (proc.stderr or "")[-500:]
+        return error
     finally:
         try:
             os.unlink(report_path)

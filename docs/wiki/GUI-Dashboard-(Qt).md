@@ -73,3 +73,12 @@ sudo /usr/local/lib/linux-setup/venv/bin/python \
 ```
 
 Check: `systemctl status linux-setupd.service`.
+
+**After updating linux-setup**, restart the daemon so new D-Bus methods
+and code are live (a stale daemon answers UnknownMethod for new buttons):
+
+```bash
+sudo systemctl restart linux-setupd.service
+```
+
+`harden` does this automatically since issue #120.
