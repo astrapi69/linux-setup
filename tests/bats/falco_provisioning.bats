@@ -26,6 +26,9 @@ teardown() {
 
 run_harden() {
   run sudo env PATH="$STUB:$PATH" bash "$REPO_ROOT/scripts/provision-security.sh" harden
+  if [ "$status" -ne 0 ]; then
+    printf '%s\n' "$output" >&2
+  fi
 }
 
 @test "harden deploys the Falco local rules" {
