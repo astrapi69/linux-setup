@@ -274,11 +274,16 @@ if [[ "$MODE" == "fix" && -n "$TARGET" ]]; then
       ;;
     ssh.password_auth_enabled)
       log "Fix: Disabling SSH password authentication"
-      cp -a /etc/ssh/sshd_config "/etc/ssh/sshd_config.bak.$(date +%F_%H%M%S)"
+      SSHD_BAK="/etc/ssh/sshd_config.bak.$(date +%F_%H%M%S)"
+      cp -a /etc/ssh/sshd_config "$SSHD_BAK"
       sudo sed -i 's/#\?PasswordAuthentication.*/PasswordAuthentication no/' /etc/ssh/sshd_config
       if ! sudo sshd -t; then
         warn "sshd -t validation failed, keeping previous config"
-        cp -a "/etc/ssh/sshd_config.bak.$(date +%F_%H%M%S)" /etc/ssh/sshd_config 2>/dev/null || true
+        if [[ -f "$SSHD_BAK" ]]; then
+          cp -a "$SSHD_BAK" /etc/ssh/sshd_config
+        else
+          warn "Backup $SSHD_BAK missing; cannot restore previous sshd_config"
+        fi
         json_add "fix_applied" "false"
         json_add "fix_error" "sshd validation failed"
       else
