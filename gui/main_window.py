@@ -37,15 +37,18 @@ class MainWindow(QtWidgets.QWidget):
         self.btn_audit = QtWidgets.QPushButton("Run Quick Audit")
         self.btn_harden = QtWidgets.QPushButton("Apply All Safe Fixes")
         self.btn_open_report = QtWidgets.QPushButton("Open Full Report")
+        self.btn_settings = QtWidgets.QPushButton("Settings")
         btn_row.addWidget(self.btn_audit)
         btn_row.addWidget(self.btn_harden)
         btn_row.addWidget(self.btn_open_report)
+        btn_row.addWidget(self.btn_settings)
         self.main_layout.addLayout(btn_row)
 
         # Connect buttons
         self.btn_audit.clicked.connect(lambda: asyncio.create_task(self.run_audit()))
         self.btn_harden.clicked.connect(lambda: asyncio.create_task(self.apply_all_safe()))
         self.btn_open_report.clicked.connect(self.open_report)
+        self.btn_settings.clicked.connect(self.open_settings)
 
         # Load data
         asyncio.create_task(self.load_latest())
@@ -169,6 +172,11 @@ class MainWindow(QtWidgets.QWidget):
         self.status_label.setText("Running quick audit...")
         await self.client.audit(profile="desktop", quick=True)
         asyncio.create_task(self.load_latest())
+
+    def open_settings(self):
+        from .settings_dialog import SettingsDialog
+
+        SettingsDialog(self.client, self).exec()
 
     def open_report(self):
         # Mirror the report path provision-security.sh computes for $USER_HOME.
