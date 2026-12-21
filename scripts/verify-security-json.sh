@@ -9,12 +9,9 @@ set -euo pipefail
 #
 # Works on Manjaro/Arch (pacman) and Debian/Ubuntu (apt/dpkg).
 
-# ---------- Pretty output ----------
-COLOR_OK="\033[32m"; COLOR_WARN="\033[33m"; COLOR_ERR="\033[31m"; COLOR_DIM="\033[90m"; COLOR_OFF="\033[0m"
-ok()   { printf "${COLOR_OK}✔${COLOR_OFF} %s\n" "$*"; }
-warn() { printf "⚠ ${COLOR_WARN}%s${COLOR_OFF}\n" "$*"; }
-err()  { printf "✘ ${COLOR_ERR}%s${COLOR_OFF}\n" "$*"; }
-dim()  { printf "${COLOR_DIM}%s${COLOR_OFF}\n" "$*"; }
+SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=./common.sh
+source "${SCRIPT_DIR}/common.sh"
 
 # ---------- Args ----------
 JSON_OUT="${HOME}/tmp/linux_setup_security_report.json"
@@ -30,61 +27,6 @@ if ! command -v python3 >/dev/null 2>&1; then
   exit 3
 fi
 
-# ---------- Helpers ----------
-has()   { command -v "$1" >/dev/null 2>&1; }
-os_id() { . /etc/os-release 2>/dev/null || true; echo "${ID:-unknown}"; }
-
-pm_detect() {
-  if has pacman; then echo pacman; return; fi
-  if has apt-get && has dpkg; then echo apt; return; fi
-  echo unknown
-}
-
-pm="$(pm_detect)"
-distro="$(os_id)"
-
-pkg_installed() {
-  case "$pm" in
-    pacman) pacman -Qi "$1" >/dev/null 2>&1 ;;
-    apt)    dpkg -s "$1"    >/dev/null 2>&1 ;;
-    *)      return 1 ;;
-  esac
-}
-pkg_version() {
-  case "$pm" in
-    pacman) pacman -Qi "$1" 2>/dev/null | awk -F': *' '/^Version/{print $2; exit}' ;;
-    apt)    dpkg -s "$1"    2>/dev/null | awk -F': *' '/^Version/{print $2; exit}' ;;
-    *)      echo "" ;;
-  esac
-}
-suggest_install_line() {
-  case "$pm" in
-    pacman) echo "sudo pacman -S --needed $*" ;;
-    apt)    echo "sudo apt-get update && sudo apt-get install -y $*" ;;
-    *)      echo "# Unsupported package manager" ;;
-  esac
-}
-
-# ---------- Targets ----------
-declare -a PKGS_BASE=(lynis rkhunter chkrootkit ufw fail2ban lsof iproute2 logrotate mailutils falco)
-case "$pm" in
-  pacman) PKG_AUDIT=(audit) ;;
-  apt)    PKG_AUDIT=(auditd audispd-plugins) ;;
-  *)      PKG_AUDIT=() ;;
-esac
-PKGS=("${PKGS_BASE[@]}" "${PKG_AUDIT[@]}")
-
-SERVICES=(
-  falco.service
-  falco-bpf.service
-  falco-modern-bpf.service
-  auditd.service
-  fail2ban.service
-  security-check.timer
-)
-
-BINARIES=(falco lynis rkhunter chkrootkit ufw fail2ban-client auditctl ss lsof mail)
-
 # ---------- Accumulators ----------
 ok_pkgs=()
 missing_pkgs=()
@@ -97,12 +39,12 @@ falco_rules_validation="skipped"
 
 # ---------- Header ----------
 echo "== linux-setup security verification =="
-echo "OS: $distro   PM: $pm"
+echo "OS: $(os_id)   PM: $(pm_detect)"
 echo
 
 # ---------- Packages ----------
 echo "== Checking packages =="
-if [[ "$pm" == "unknown" ]]; then
+if [[ "$(pm_detect)" == "unknown" ]]; then
   err "Unsupported distro (need pacman or apt)"
 else
   for p in "${PKGS[@]}"; do
@@ -125,8 +67,10 @@ echo
 
 # ---------- Binaries ----------
 echo "== Checking key binaries =="
+missing_bins=()
+ok_bins=()
 for b in "${BINARIES[@]}"; do
-  if has "$b"; then ok_bins+=("$b"); ok "$b found"; else missing_bins+=("$b"); warn "$b not found in PATH"; fi
+  if command -v "$b" >/dev/null 2>&1; then ok_bins+=("$b"); ok "$b found"; else missing_bins+=("$b"); warn "$b not found in PATH"; fi
 done
 echo
 
@@ -151,7 +95,7 @@ echo
 # ---------- Falco rules validation ----------
 echo "== Validating Falco local rules =="
 RULE="/etc/falco/falco_rules.local.yaml"
-if has falco; then
+if command -v falco >/dev/null 2>&1; then
   if [[ -f "$RULE" ]]; then
     if falco --validate "$RULE" >/dev/null 2>&1; then
       falco_rules_validation="ok"
@@ -200,8 +144,8 @@ trap cleanup EXIT
 
 write_list() { : >"$1"; shift || true; for item in "$@"; do printf '%s\n' "$item" >>"$1"; done; }
 
-printf '%s' "$distro" > "$TMPDIR/distro.txt"
-printf '%s' "$pm"     > "$TMPDIR/pm.txt"
+printf '%s' "$(os_id)" > "$TMPDIR/distro.txt"
+printf '%s' "$(pm_detect)"     > "$TMPDIR/pm.txt"
 
 write_list "$TMPDIR/ok_pkgs.txt"          "${ok_pkgs[@]}"
 write_list "$TMPDIR/missing_pkgs.txt"     "${missing_pkgs[@]}"
