@@ -2,7 +2,7 @@
 import asyncio
 import json
 from dbus_next.service import ServiceInterface, method
-from linux_setup_backend import run_provision, get_latest
+from linux_setup_backend import run_provision, get_latest, run_plan
 import auth
 
 SERVICE = "org.astrapi.LinuxSetup1"
@@ -18,6 +18,11 @@ class LinuxSetupService(ServiceInterface):
     @method()
     def Version(self) -> 's':
         return VERSION
+
+    @method()
+    async def Preview(self, profile: 's') -> 's':
+        # Read-only plan for the consent flow (issue #86): no polkit needed.
+        return json.dumps(run_plan(profile))
 
     @method()
     async def Audit(self, profile: 's', quick: 'b') -> 's':

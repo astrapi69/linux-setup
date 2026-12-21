@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-import json, os, glob, subprocess, datetime, pathlib
+import json, os, glob, subprocess, datetime, pathlib, tempfile
 
 LOG_BASE   = "/var/log/linux-setup"
 REPORT_DIR = "/var/lib/linux-setup/reports"   # backend-owned
@@ -28,6 +28,41 @@ def _report_path():
     else:
         user_home = os.path.expanduser("~")
     return os.path.join(user_home, "linux-setup-report", "latest.md")
+
+
+def run_plan(profile: str = "desktop"):
+    """Read-only preview of what harden would do (issue #86).
+
+    Runs provision-security.sh plan (no root needed) and returns the
+    parsed action plan. Never raises; errors come back as {"error": ...}.
+    """
+    script = pathlib.Path(__file__).resolve().parents[1] / "scripts" / "provision-security.sh"
+    if not script.exists():
+        return {"error": "provision-security.sh not found", "actions": []}
+    fd, plan_path = tempfile.mkstemp(suffix=".json", prefix="linux-setup-plan-")
+    os.close(fd)
+    env = os.environ.copy()
+    env["LS_PLAN_OUT"] = plan_path
+    try:
+        proc = subprocess.run(
+            ["bash", str(script), "plan", "--profile", profile],
+            env=env, capture_output=True, text=True, timeout=120,
+        )
+        if proc.returncode != 0:
+            return {
+                "error": f"plan failed (rc={proc.returncode})",
+                "stderr": (proc.stderr or "")[-500:],
+                "actions": [],
+            }
+        with open(plan_path, encoding="utf-8") as f:
+            return json.load(f)
+    except Exception as e:
+        return {"error": str(e), "actions": []}
+    finally:
+        try:
+            os.unlink(plan_path)
+        except OSError:
+            pass
 
 
 def run_provision(mode: str, profile: str = "", quick: bool=False):

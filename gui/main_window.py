@@ -6,6 +6,7 @@ import os
 import pwd
 import subprocess
 from PySide6 import QtWidgets, QtCore
+from . import consent
 from .backend_client import BackendClient
 
 
@@ -110,17 +111,59 @@ class MainWindow(QtWidgets.QWidget):
         return frame
 
     async def apply_fix(self, fix_id: str):
+        # Explicit consent before a root-level change (issue #86).
+        confirm = QtWidgets.QMessageBox.question(
+            self,
+            "Confirm fix",
+            f"Apply fix '{fix_id}' with root privileges?\n"
+            "A backup of affected config files is created automatically.",
+        )
+        if confirm != QtWidgets.QMessageBox.StandardButton.Yes:
+            self.status_label.setText("Cancelled — nothing was changed.")
+            return
         try:
             result = await self.client.fix(fix_id)
+            self._show_applied_report(result)
             self.status_label.setText(f"✅ Applied fix: {fix_id}")
             asyncio.create_task(self.load_latest())  # refresh
         except Exception as e:
             self.status_label.setText(f"❌ Fix failed: {e}")
 
     async def apply_all_safe(self):
-        self.status_label.setText("Applying all safe fixes...")
-        await self.client.harden(profile="desktop")
+        # Preview -> explicit consent -> apply -> outcome report (issue #86).
+        self.status_label.setText("Preparing preview...")
+        try:
+            plan = await self.client.preview(profile="desktop")
+        except Exception as e:
+            self.status_label.setText(f"❌ Preview failed: {e}")
+            return
+        box = QtWidgets.QMessageBox(self)
+        box.setWindowTitle("Confirm system changes")
+        box.setText("Review the planned changes. Nothing has been applied yet.")
+        box.setDetailedText(consent.format_plan(plan))
+        box.setStandardButtons(
+            QtWidgets.QMessageBox.StandardButton.Ok
+            | QtWidgets.QMessageBox.StandardButton.Cancel
+        )
+        box.button(QtWidgets.QMessageBox.StandardButton.Ok).setText("Apply changes")
+        if box.exec() != QtWidgets.QMessageBox.StandardButton.Ok:
+            self.status_label.setText("Cancelled — nothing was changed.")
+            return
+        self.status_label.setText("Applying (authentication may be required)...")
+        try:
+            meta = await self.client.harden(profile="desktop")
+        except Exception as e:
+            self.status_label.setText(f"❌ Harden failed: {e}")
+            return
+        self._show_applied_report(meta)
         asyncio.create_task(self.load_latest())
+
+    def _show_applied_report(self, meta):
+        report = QtWidgets.QMessageBox(self)
+        report.setWindowTitle("Applied changes — result")
+        report.setText("The run finished. Review the outcome below.")
+        report.setDetailedText(consent.format_applied(meta))
+        report.exec()
 
     async def run_audit(self):
         self.status_label.setText("Running quick audit...")

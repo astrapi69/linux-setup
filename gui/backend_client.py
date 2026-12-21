@@ -24,6 +24,10 @@ class BackendClient:
         reply = await self.iface.call_get_latest()
         return json.loads(reply)
 
+    async def preview(self, profile="desktop"):
+        reply = await self.iface.call_preview(profile)
+        return json.loads(reply)
+
     async def audit(self, profile="desktop", quick=True):
         reply = await self.iface.call_audit(profile, quick)
         return json.loads(reply)

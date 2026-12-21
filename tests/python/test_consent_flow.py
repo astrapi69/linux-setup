@@ -1,0 +1,161 @@
+"""Tests for issue #86 phase B: preview + consent flow.
+
+The daemon exposes a read-only Preview method; the GUI must show the plan
+and ask for explicit consent before applying root changes, then report
+the outcome. Qt-free formatting lives in gui/consent.py so it is testable
+without PySide6 (not installed in CI).
+"""
+
+import json
+import sys
+import xml.etree.ElementTree as ET
+from pathlib import Path
+
+REPO_ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(REPO_ROOT / "backend"))
+sys.path.insert(0, str(REPO_ROOT))
+
+import linux_setup_backend  # noqa: E402
+import linux_setupd  # noqa: E402
+from gui import consent  # noqa: E402
+
+PLAN = {
+    "mode": "plan",
+    "profile": "server",
+    "actions": [
+        {"type": "package", "target": "falco", "action": "install"},
+        {"type": "config", "target": "/etc/sysctl.d/99-linux-setup.conf",
+         "action": "create", "detail": "/repo/security/config/sysctl-hardening.conf"},
+        {"type": "firewall", "target": "ufw", "action": "apply",
+         "detail": "default deny outgoing"},
+    ],
+}
+
+
+def test_run_plan_invokes_plan_mode_and_returns_json(monkeypatch, tmp_path):
+    captured = {}
+
+    def fake_run(cmd, **kwargs):
+        captured["cmd"] = cmd
+        plan_path = kwargs["env"]["LS_PLAN_OUT"]
+        Path(plan_path).write_text(json.dumps(PLAN), encoding="utf-8")
+
+        class P:
+            returncode = 0
+            stderr = ""
+
+        return P()
+
+    monkeypatch.setattr(linux_setup_backend.subprocess, "run", fake_run)
+    result = linux_setup_backend.run_plan("server")
+    assert result == PLAN
+    assert "plan" in captured["cmd"]
+    assert "--profile" in captured["cmd"]
+    assert "server" in captured["cmd"]
+
+
+def test_run_plan_reports_errors_without_raising(monkeypatch):
+    def fake_run(cmd, **kwargs):
+        class P:
+            returncode = 1
+            stderr = "Unknown profile: nope"
+
+        return P()
+
+    monkeypatch.setattr(linux_setup_backend.subprocess, "run", fake_run)
+    result = linux_setup_backend.run_plan("nope")
+    assert "error" in result
+    assert result["actions"] == []
+
+
+def test_daemon_preview_delegates_to_run_plan(monkeypatch):
+    monkeypatch.setattr(linux_setupd, "run_plan", lambda profile: PLAN)
+    svc = linux_setupd.LinuxSetupService(bus=None)
+    import asyncio
+
+    async def run():
+        reply = await svc.Preview.__wrapped__(svc, "server")
+        assert json.loads(reply) == PLAN
+
+    asyncio.run(run())
+
+
+def test_preview_needs_no_polkit(monkeypatch):
+    """Preview is read-only: it must work even when authorization denies."""
+    import auth
+    from dbus_next.errors import DBusError
+
+    async def deny(bus, action_id=auth.ACTION_ID):
+        raise DBusError("org.freedesktop.DBus.Error.AccessDenied", "denied")
+
+    monkeypatch.setattr(auth, "require_authorization", deny)
+    monkeypatch.setattr(linux_setupd, "run_plan", lambda profile: PLAN)
+    svc = linux_setupd.LinuxSetupService(bus=None)
+    import asyncio
+
+    async def run():
+        reply = await svc.Preview.__wrapped__(svc, "desktop")
+        assert json.loads(reply)["mode"] == "plan"
+
+    asyncio.run(run())
+
+
+def test_contract_xml_declares_preview():
+    xml = REPO_ROOT / "backend" / "dbus-interfaces" / "org.astrapi.LinuxSetup1.xml"
+    root = ET.parse(xml).getroot()
+    methods = {
+        m.get("name"): m
+        for m in root.iter("method")
+    }
+    assert "Preview" in methods
+    args = [(a.get("direction"), a.get("type")) for a in methods["Preview"].findall("arg")]
+    assert ("in", "s") in args
+    assert ("out", "s") in args
+
+
+def test_backend_client_has_preview():
+    from gui.backend_client import BackendClient
+
+    assert hasattr(BackendClient, "preview")
+
+
+def test_format_plan_lists_changes_and_consent_notice():
+    text = consent.format_plan(PLAN)
+    assert "server" in text
+    assert "/etc/sysctl.d/99-linux-setup.conf" in text
+    assert "deny outgoing" in text
+    assert "falco" in text
+    assert "Nothing has been changed yet" in text
+
+
+def test_format_plan_surfaces_errors():
+    text = consent.format_plan({"error": "boom", "actions": []})
+    assert "boom" in text
+
+
+def test_format_applied_reports_status_and_findings():
+    meta = {
+        "mode": "harden",
+        "profile": "desktop",
+        "ok": True,
+        "returncode": 0,
+        "findings": [{"severity": "high", "title": "Something"}],
+        "artifacts": {"report_md": "/var/lib/linux-setup/reports/latest.md"},
+    }
+    text = consent.format_applied(meta)
+    assert "harden" in text
+    assert "ok" in text
+    assert "1" in text
+    assert "Something" in text
+    assert "latest.md" in text
+
+
+def test_gui_wires_preview_before_apply():
+    """Pin: the GUI must preview and ask consent before harden/fix."""
+    src = (REPO_ROOT / "gui" / "main_window.py").read_text(encoding="utf-8")
+    assert "client.preview" in src, "GUI must fetch a preview before applying"
+    assert "format_plan" in src
+    assert "format_applied" in src
+    assert "QMessageBox" in src
+    # harden call must come after the consent dialog, not before
+    assert src.index("client.preview") < src.index("client.harden")
