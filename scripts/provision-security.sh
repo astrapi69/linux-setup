@@ -146,9 +146,11 @@ EOF
   ufw default deny incoming
   ufw default allow outgoing
 
-  # Record UFW status
-  json_set "findings.ufw.status" "enabled"
-  json_set "findings.ufw.openssh_allowed" "true"
+  # Record UFW status as findings entries in the shared array schema.
+  # (Previously findings.ufw.* made .findings an object, which broke
+  # json_append and the backend's list contract — issue #58.)
+  json_append "findings" '{"id":"ufw.enabled","title":"UFW firewall enabled","severity":"info","status":"ok","source":"ufw"}'
+  json_append "findings" '{"id":"ufw.openssh_allowed","title":"OpenSSH allowed before enabling UFW","severity":"info","status":"ok","source":"ufw"}'
 
   # --- systemd units
   SERVICE_DST="/etc/systemd/system/security-check.service"
@@ -222,6 +224,34 @@ if [[ "$MODE" == "audit" || "$MODE" == "harden" ]]; then
         json_append "findings" "{\"id\":\"lynis.$id\",\"title\":\"$title\",\"severity\":\"medium\",\"status\":\"unfixed\",\"source\":\"lynis\"}"
       fi
     done < <(grep '^\*' "$LYNIS_LOG" | head -n 10)
+  fi
+fi
+
+# --- Process snapshot check (read-only; audit and harden modes only) — issue #58
+# Findings merge into the same JSON, so latest.md, the D-Bus backend and the
+# GUI dashboard pick them up without further changes.
+# LS_VERIFY_PROCESSES overrides the script path (test seam).
+if [[ "$MODE" == "audit" || "$MODE" == "harden" ]]; then
+  VERIFY_PROCESSES="${LS_VERIFY_PROCESSES:-${SCRIPT_DIR}/verify-processes.sh}"
+  if [[ -f "$VERIFY_PROCESSES" ]]; then
+    log "Running process snapshot check"
+    PROC_JSON="$(mktemp)"
+    proc_args=(--json-out "$PROC_JSON")
+    if [[ -f "${CFG_DIR}/process-allowlist" ]]; then
+      proc_args+=(--allowlist "${CFG_DIR}/process-allowlist")
+    fi
+    # Exit 1 means findings present; never abort provisioning on this check.
+    bash "$VERIFY_PROCESSES" "${proc_args[@]}" || true
+    if [[ -s "$PROC_JSON" ]] && jq -e '.findings | type == "array"' "$PROC_JSON" >/dev/null 2>&1; then
+      while IFS= read -r finding; do
+        json_append "findings" "$finding"
+      done < <(jq -c '.findings[]' "$PROC_JSON")
+    else
+      warn "Process check produced no valid JSON; skipping its findings"
+    fi
+    rm -f "$PROC_JSON"
+  else
+    warn "verify-processes.sh not found; skipping process check"
   fi
 fi
 

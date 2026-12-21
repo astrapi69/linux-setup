@@ -56,6 +56,19 @@ run_cmd() {
   fi
 }
 
+# Validate that a string contains only safe characters (no shell metacharacters).
+safe_string() {
+  local s="$1"
+  local pattern='^[a-zA-Z0-9/ .,_-]+$'
+  [[ "$s" =~ $pattern ]]
+}
+
+# Validate a systemd unit name (only alnum, dash, underscore, dot; optional .service suffix).
+safe_unit() {
+  local u="$1"
+  [[ "$u" =~ ^[a-zA-Z0-9_.-]+(\.service)?$ ]]
+}
+
 tail_file_box() {
   local title="$1" file="$2"
   if [[ -s "$file" ]]; then

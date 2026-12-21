@@ -5,12 +5,12 @@
 # scripts/init_zsh.sh — zsh-safe profile sourcing for linux-setup
 # DO NOT use set -u / -e here; this runs in interactive shells.
 
-# Nur unter zsh ausführen
+# Only run under zsh
 if [ -z "$ZSH_VERSION" ]; then
   return 0 2>/dev/null || exit 0
 fi
 
-# Lokal 'nounset' ausschalten, damit OMZ/Theme nicht crasht
+# Disable 'nounset' locally so OMZ/theme does not crash
 setopt LOCAL_OPTIONS
 unsetopt nounset
 
