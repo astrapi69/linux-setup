@@ -2,7 +2,7 @@
 
 A **modular, open-source Linux setup and hardening toolkit**, combining dotfiles, automation scripts, and now a full 
 **Security Dashboard (Qt GUI)** for proactive defense.  
-Works seamlessly on **Debian, Ubuntu, Arch, Manjaro**, and derivatives.
+Tested on **Ubuntu**. Debian, Arch, and Manjaro are expected to work (apt and pacman backends exist), but are not covered by CI. Fedora and openSUSE are not supported yet. See [Supported Distributions](docs/wiki/Supported-Distributions.md).
 
 > 🛡️ One command to secure your Linux system: provision, audit, and monitor automatically.
 
