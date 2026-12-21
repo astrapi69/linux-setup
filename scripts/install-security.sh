@@ -34,6 +34,7 @@ log "Setting up automated security reporting..."
 # executes (issues #63, #69), plus the systemd units
 sudo install -d -m 0755 /usr/local/lib/linux-setup/scripts
 sudo install -m 0755 "$DIR/verify-security.sh" /usr/local/lib/linux-setup/scripts/verify-security.sh
+sudo install -m 0755 "$DIR/verify-security-json.sh" /usr/local/lib/linux-setup/scripts/verify-security-json.sh
 sudo install -m 0644 "$DIR/common.sh" /usr/local/lib/linux-setup/scripts/common.sh
 sudo install -m 0644 "$DIR/../security/systemd/security-check.service" /etc/systemd/system/
 sudo install -m 0644 "$DIR/../security/systemd/security-check.timer"   /etc/systemd/system/
