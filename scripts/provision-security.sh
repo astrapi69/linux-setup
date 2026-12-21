@@ -153,6 +153,14 @@ EOF
   json_append "findings" '{"id":"ufw.openssh_allowed","title":"OpenSSH allowed before enabling UFW","severity":"info","status":"ok","source":"ufw"}'
 
   # --- systemd units
+  # Install the timer-executed scripts to a root-owned location (issue #63):
+  # the daily root timer must not run scripts from a user-writable checkout.
+  LS_LIB="/usr/local/lib/linux-setup/scripts"
+  log "Installing timer scripts to $LS_LIB (root-owned)"
+  install -d -m 0755 -o root -g root "$LS_LIB"
+  install -m 0755 -o root -g root "${SCRIPT_DIR}/verify-security.sh" "$LS_LIB/verify-security.sh"
+  install -m 0644 -o root -g root "${SCRIPT_DIR}/common.sh" "$LS_LIB/common.sh"
+
   SERVICE_DST="/etc/systemd/system/security-check.service"
   TIMER_DST="/etc/systemd/system/security-check.timer"
 
@@ -165,8 +173,8 @@ After=network-online.target
 [Service]
 Type=oneshot
 EnvironmentFile=/etc/default/linux-setup
-WorkingDirectory=${LS_REPO}/scripts
-ExecStart=/usr/bin/env bash ${LS_REPO}/scripts/verify-security.sh
+WorkingDirectory=/usr/local/lib/linux-setup/scripts
+ExecStart=/usr/bin/env bash /usr/local/lib/linux-setup/scripts/verify-security.sh
 StandardOutput=append:${LOG_DIR}/security_check_%Y-%m-%d.log
 StandardError=append:${LOG_DIR}/security_check_%Y-%m-%d.log
 User=root
