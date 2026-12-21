@@ -146,9 +146,11 @@ EOF
   ufw default deny incoming
   ufw default allow outgoing
 
-  # Record UFW status
-  json_set "findings.ufw.status" "enabled"
-  json_set "findings.ufw.openssh_allowed" "true"
+  # Record UFW status as findings entries in the shared array schema.
+  # (Previously findings.ufw.* made .findings an object, which broke
+  # json_append and the backend's list contract — issue #58.)
+  json_append "findings" '{"id":"ufw.enabled","title":"UFW firewall enabled","severity":"info","status":"ok","source":"ufw"}'
+  json_append "findings" '{"id":"ufw.openssh_allowed","title":"OpenSSH allowed before enabling UFW","severity":"info","status":"ok","source":"ufw"}'
 
   # --- systemd units
   SERVICE_DST="/etc/systemd/system/security-check.service"
