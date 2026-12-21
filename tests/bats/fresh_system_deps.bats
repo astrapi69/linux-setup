@@ -41,11 +41,13 @@ teardown() {
 }
 
 @test "audit without jq fails fast with a clear message" {
-  # PATH without jq but with apt-get stub: preflight tries install, jq
-  # still absent -> clear error before any config change.
-  local s
-  for s in jq; do rm -f "$STUB/$s"; done
-  run sudo env PATH="$STUB:/usr/bin:/bin" bash "$REPO_ROOT/scripts/provision-security.sh" audit
+  # Build a PATH that mirrors /usr/bin + /bin but without jq.
+  mkdir -p "$STUB/nojq-bin"
+  local f
+  for f in /usr/bin/* /bin/*; do
+    [ "$(basename "$f")" = "jq" ] || ln -s "$f" "$STUB/nojq-bin/" 2>/dev/null || true
+  done
+  run sudo env PATH="$STUB:$STUB/nojq-bin" bash "$REPO_ROOT/scripts/provision-security.sh" audit
   [ "$status" -ne 0 ]
   [[ "$output" == *"jq"* ]]
 }
