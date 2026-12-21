@@ -126,12 +126,11 @@ class MainWindow(QtWidgets.QWidget):
         return frame
 
     async def apply_fix(self, fix_id: str):
-        # Explicit consent before a root-level change (issue #86).
+        # Explicit consent before a root-level change (issues #86, #113).
         confirm = QtWidgets.QMessageBox.question(
             self,
             "Confirm fix",
-            f"Apply fix '{fix_id}' with root privileges?\n"
-            "A backup of affected config files is created automatically.",
+            consent.format_fix_plan(fix_id),
         )
         if confirm != QtWidgets.QMessageBox.StandardButton.Yes:
             self.status_label.setText("Cancelled — nothing was changed.")

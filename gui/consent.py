@@ -5,6 +5,36 @@ shows format_plan() BEFORE applying root changes and format_applied()
 after the run, so the user always sees what will happen / what happened.
 """
 
+# What each targeted fix changes (issue #113) — shown before consent.
+FIX_DESCRIPTIONS = {
+    "ssh.password_auth_enabled": (
+        "Disables SSH password authentication (PasswordAuthentication no) "
+        "in /etc/ssh/sshd_config. A backup is created first; the config is "
+        "validated with sshd -t before reload and restored on failure."
+    ),
+    "firewall.disabled": (
+        "Enables the UFW firewall (ufw --force enable). A backup of the "
+        "previous state is created first."
+    ),
+    "lynis.KRNL-5830": (
+        "Notes that a reboot is required to apply kernel security patches. "
+        "No configuration is changed."
+    ),
+}
+
+
+def format_fix_plan(fix_id):
+    """Consent text for a targeted fix (issue #113)."""
+    desc = FIX_DESCRIPTIONS.get(
+        fix_id,
+        "Applies the targeted fix reported by the audit. A backup of "
+        "affected config files is created before changes.",
+    )
+    return (
+        f"Fix: {fix_id}\n\n{desc}\n\n"
+        "Nothing has been changed yet. Confirm to apply (authentication required)."
+    )
+
 
 def format_plan(plan):
     """Human-readable preview of a plan dict from Preview/plan mode."""
