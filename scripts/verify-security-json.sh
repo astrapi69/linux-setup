@@ -224,6 +224,21 @@ else
 fi
 echo
 
+# ---------- USBGuard (issue #77, optional) ----------
+echo "== Checking USBGuard (optional) =="
+usbguard_findings=()
+if command -v usbguard >/dev/null 2>&1; then
+  if systemctl is-active --quiet usbguard; then
+    ok "USBGuard active"
+  else
+    usbguard_findings+=("$(printf 'usbguard.not_running\tmedium\tUSBGuard installed but not running')")
+    err "USBGuard installed but not running"
+  fi
+else
+  ok "USBGuard not installed (optional hardening)"
+fi
+echo
+
 # ---------- Summary ----------
 echo "== Summary =="
 ((${#ok_pkgs[@]}))          && ok   "Installed packages: ${ok_pkgs[*]}"
@@ -272,6 +287,7 @@ write_list "$TMPDIR/sysctl_deviations.txt" "${sysctl_deviations[@]}"
 write_list "$TMPDIR/ssh_deviations.txt" "${ssh_deviations[@]}"
 write_list "$TMPDIR/updates_deviations.txt" "${updates_deviations[@]}"
 write_list "$TMPDIR/apparmor_findings.txt" "${apparmor_findings[@]}"
+write_list "$TMPDIR/usbguard_findings.txt" "${usbguard_findings[@]}"
 
 printf '%s' "$falco_rules_validation" > "$TMPDIR/falco_val.txt"
 printf '%s' "$aide_missing_db" > "$TMPDIR/aide_missing_db.txt"
@@ -395,6 +411,17 @@ doc = {
     for line in read_list("apparmor_findings.txt")
     for parts in [line.split("\t")]
     if len(parts) == 3
+  ] + [
+    {
+      "id": parts[0],
+      "title": parts[2],
+      "severity": parts[1],
+      "status": "unfixed",
+      "source": "usbguard",
+    }
+    for line in read_list("usbguard_findings.txt")
+    for parts in [line.split("\t")]
+    if len(parts) == 3
   ],
   "commands": {
     "install_packages": (read_str("install_cmd.txt") or None),
@@ -416,7 +443,7 @@ fi
 
 # ---------- Exit code ----------
 rc=0
-if ((${#missing_pkgs[@]})) || ((${#services_stopped[@]})) || ((${#sysctl_deviations[@]})) || ((${#ssh_deviations[@]})) || ((${#updates_deviations[@]})) || ((aide_missing_db)) || ((${#apparmor_findings[@]})); then
+if ((${#missing_pkgs[@]})) || ((${#services_stopped[@]})) || ((${#sysctl_deviations[@]})) || ((${#ssh_deviations[@]})) || ((${#updates_deviations[@]})) || ((aide_missing_db)) || ((${#apparmor_findings[@]})) || ((${#usbguard_findings[@]})); then
   rc=1
 fi
 exit "$rc"
