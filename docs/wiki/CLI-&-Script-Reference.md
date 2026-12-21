@@ -28,3 +28,13 @@ JSON Output
 Located in `/var/log/linux-setup/provision-security_*.json`
 
 ➡️ For GUI usage, see [🖥️ GUI Dashboard (Qt)](docs/wiki/GUI-Dashboard-(Qt))
+
+---
+
+## Consent on the CLI (issue #86)
+
+- `linux-setup plan [--profile P] [--json]` — read-only preview, no root.
+- `linux-setup harden` / `fix <id>` — on interactive terminals the plan
+  is shown and confirmation requested before applying; `--yes` skips
+  the prompt for automation. Non-interactive runs proceed without
+  prompting. After the run an outcome report is printed before the JSON.
