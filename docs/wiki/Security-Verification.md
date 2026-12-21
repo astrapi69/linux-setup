@@ -1,0 +1,240 @@
+# 🔒 Security Verification, Falco Setup & TUI — *linux-setup* Guide
+
+This guide shows how to provision a secure baseline with **one command**, then manage and verify it via **TUI** or **CLI**.
+
+---
+
+## ⚡ One-Shot Provisioning (recommended)
+
+After cloning, run:
+
+```bash
+sudo bash scripts/provision-security.sh
+```
+
+What it does (idempotent):
+
+* Installs: `lynis rkhunter chkrootkit ufw fail2ban logrotate auditd` (Falco if available)
+* Writes `/etc/default/linux-setup` with:
+
+  * `LS_REPO` → path to your cloned repo
+  * `LOG_DIR` → default `/var/log/linux-setup`
+* Applies configs:
+
+  * `security/config/fail2ban/jail.local` → `/etc/fail2ban/jail.d/linux-setup.local`
+  * `security/config/audit.rules` → `/etc/audit/rules.d/linux-setup.rules`
+  * `security/config/falco_rules_local.yaml` → `/etc/falco/falco_rules.local.yaml` (if Falco present)
+* Enables UFW (deny incoming, allow outgoing; allow OpenSSH)
+* Installs & enables systemd units:
+
+  * `/etc/systemd/system/security-check.service`
+  * `/etc/systemd/system/security-check.timer` (daily @ 07:00)
+* Prefers `falco-modern-bpf` (disables legacy `falco-bpf`)
+* Triggers the initial security run → writes `${LOG_DIR}/security_check_YYYY-MM-DD.log`
+
+Status & logs:
+
+```bash
+systemctl status security-check.service
+systemctl list-timers | grep security-check
+ls -1t /var/log/linux-setup/security_check_*.log 2>/dev/null | head -n1 | xargs -r sudo tail -n 200
+```
+
+---
+
+## 🖥️ Linux-Setup TUI (interactive menu)
+
+The **TUI** wraps verification, installs, services, and logs in one menu.
+
+### Prerequisites
+
+```bash
+# Debian/Ubuntu
+sudo apt-get install -y whiptail jq
+
+# Manjaro/Arch
+sudo pacman -S --needed dialog jq   # 'dialog' is a fine fallback
+
+# Fedora/RHEL
+sudo dnf install -y newt jq         # 'newt' provides whiptail
+
+# openSUSE
+sudo zypper install -y dialog jq
+```
+
+### Start
+
+```bash
+bash scripts/linux-setup-ui.sh
+```
+
+### Menu actions
+
+* **Verify** — runs `verify-security-json.sh` → JSON report
+* **Summary** — compact ✅/⚠/❌ view from last JSON
+* **Apply** — suggests install/enable/start commands from the JSON
+* **Install** — full stack installer (auto-installs `jq` if missing)
+* **Single** — install one component (ufw, fail2ban, chkrootkit, rkhunter, lynis, falco, auditd, jq…)
+* **Services** — manage systemd units
+* **Logs** — quick viewers for Falco/Fail2ban/Auditd and the daily security report
+* **Falco-Val** — validate local Falco rules
+
+---
+
+## 🧪 Pre-Install Check (dry run)
+
+See what’s missing before installing:
+
+```bash
+bash scripts/verify-security-json.sh
+cat ~/tmp/linux_setup_security_report.json | jq .
+```
+
+The JSON report includes **ready-to-run commands** under `.commands` (install packages, enable/start services).
+
+---
+
+## ⚙️ Full Stack Installation (manual/CLI)
+
+```bash
+bash scripts/install-security.sh
+```
+
+Installs **Lynis**, **RKHunter/Chkrootkit**, **Falco** (if available), **auditd**, **UFW & Fail2ban**, **logrotate**, and configures the **daily** `security-check.timer` (07:00).
+
+---
+
+## 🔍 Verify Falco
+
+**Service state:**
+
+```bash
+systemctl status falco-modern-bpf.service falco-bpf.service falco.service --no-pager
+```
+
+✅ Exactly **one** driver should be running. `falco-modern-bpf` is preferred; `falco-bpf` is disabled.
+
+**Validate local rules:**
+
+```bash
+sudo falco --validate /etc/falco/falco_rules.local.yaml
+```
+
+**Quick rule signal (optional):**
+
+```bash
+echo '#!/bin/bash' > /tmp/test.sh && chmod +x /tmp/test.sh
+/tmp/test.sh
+journalctl -u falco-modern-bpf.service -S -5m --no-pager | grep "Executable-looking file" || true
+```
+
+---
+
+## 📊 Run a Security Report Manually
+
+```bash
+sudo systemctl start security-check.service
+ls -1t /var/log/linux-setup/security_check_*.log 2>/dev/null | head -n 1 | xargs -r cat
+```
+
+Includes:
+
+* Lynis highlights
+* RKHunter/Chkrootkit warnings
+* Open ports (`ss -tulpn`) and active network processes (`lsof`)
+* UFW status
+* Falco service health
+
+---
+
+## 🔄 Post-Install Verify
+
+```bash
+bash scripts/verify-security-json.sh
+cat ~/tmp/linux_setup_security_report.json | jq .
+```
+
+Expected:
+
+* All packages installed
+* All binaries present
+* All services running
+* `falco_rules_validation = "ok"`
+
+---
+
+## 🧩 One-Off Installers (CLI)
+
+```bash
+# Security
+bash scripts/install-ufw.sh
+bash scripts/install-fail2ban.sh
+bash scripts/install-chkrootkit.sh
+bash scripts/install-rootkit-rkhunter.sh
+bash scripts/install-lynis.sh
+bash scripts/install-falco.sh
+bash scripts/install-auditd.sh
+
+# Tooling
+bash scripts/install-jq.sh
+```
+
+---
+
+## 🧰 Non-Interactive Automation (CI/Provisioning)
+
+```bash
+# 1) Verify → JSON
+bash scripts/verify-security-json.sh --json-out /tmp/security_report.json
+
+# 2) Apply from JSON
+jq -r '.commands.install_packages // empty' /tmp/security_report.json | xargs -r -I{} bash -lc "{}"
+jq -r '.commands.enable_services[]? '        /tmp/security_report.json | xargs -r -I{} bash -lc "{}"
+jq -r '.commands.start_services[]? '         /tmp/security_report.json | xargs -r -I{} bash -lc "{}"
+
+# 3) Full stack (idempotent)
+bash scripts/install-security.sh
+```
+
+---
+
+## 🧭 Troubleshooting
+
+* **`status=203/EXEC` on service start**
+  Your unit pointed to a non-existent/non-executable script. In this setup:
+
+  ```
+  ExecStart=/usr/bin/env bash ${LS_REPO}/scripts/verify-security.sh
+  ```
+
+  Ensure `/etc/default/linux-setup` exists and `LS_REPO` is correct.
+
+* **zsh “no matches found” on log globs**
+  Use a safe pattern:
+
+  ```bash
+  LAST_LOG=$(ls -1t /var/log/linux-setup/security_check_*.log 2>/dev/null | head -n1)
+  [ -n "$LAST_LOG" ] && sudo tail -n 100 "$LAST_LOG"
+  ```
+
+* **Falco driver conflicts**
+  Never run two drivers. `falco-modern-bpf` is preferred; disable `falco-bpf`.
+
+---
+
+## 📁 Key Files & Paths
+
+| Purpose                 | Path                                         |
+| ----------------------- | -------------------------------------------- |
+| **Provisioning script** | `scripts/provision-security.sh`              |
+| **TUI launcher**        | `scripts/linux-setup-ui.sh`                  |
+| Falco rules (local)     | `/etc/falco/falco_rules.local.yaml`          |
+| Auditd rules            | `/etc/audit/rules.d/linux-setup.rules`       |
+| Fail2ban jail           | `/etc/fail2ban/jail.d/linux-setup.local`     |
+| **Security reports**    | `/var/log/linux-setup/security_check_*.log`  |
+| Systemd service         | `/etc/systemd/system/security-check.service` |
+| Systemd timer           | `/etc/systemd/system/security-check.timer`   |
+| JSON report (default)   | `~/tmp/linux_setup_security_report.json`     |
+
+With this workflow — **TUI or CLI** — you get a **reproducible, verifiable** Linux security baseline for dev boxes, homelabs, and production hosts. 🚀
+
