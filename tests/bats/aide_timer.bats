@@ -21,6 +21,7 @@ setup() {
 
 @test "install-aide installs check-aide.sh root-owned and enables the timer" {
   local s="$REPO_ROOT/scripts/install-aide.sh"
-  grep -q "/usr/local/lib/linux-setup/scripts/check-aide.sh" "$s"
+  grep -q 'LS_LIB/check-aide.sh' "$s"
+  grep -q "/usr/local/lib/linux-setup/scripts" "$s"
   grep -q "aide-check.timer" "$s"
 }

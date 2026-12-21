@@ -44,3 +44,14 @@ if command -v aide >/dev/null 2>&1 && [[ ! -f "$AIDE_DB" ]]; then
     warn "AIDE initialization failed; run 'sudo aide --init' manually"
   fi
 fi
+
+# Weekly check timer (issue #75): install check-aide.sh root-owned (#63
+# pattern) and enable the canonical weekly unit from security/systemd/.
+LS_LIB="/usr/local/lib/linux-setup/scripts"
+sudo install -d -m 0755 -o root -g root "$LS_LIB"
+sudo install -m 0755 -o root -g root "${SCRIPT_DIR}/check-aide.sh" "$LS_LIB/check-aide.sh"
+sudo install -D -m 0644 "${REPO_ROOT}/security/systemd/aide-check.service" /etc/systemd/system/aide-check.service
+sudo install -D -m 0644 "${REPO_ROOT}/security/systemd/aide-check.timer" /etc/systemd/system/aide-check.timer
+sudo systemctl daemon-reload
+sudo systemctl enable --now aide-check.timer
+log "✅ Weekly AIDE check timer enabled (Sun 04:00)"

@@ -55,7 +55,8 @@ def test_list_backups_parses_lines(monkeypatch):
     monkeypatch.setattr(backend.subprocess, "run", _fake_run_factory(captured, REPORT))
     result = backend.list_backups()
     assert result["backups"] == ["backup_a", "backup_b"]
-    assert any("rollback.sh" in str(c) and "--list" in c for c in captured["cmd"])
+    cmd = captured["cmd"]
+    assert "rollback.sh" in str(cmd) and "--list" in cmd
 
 
 def test_restore_backup_passes_args(monkeypatch):
@@ -63,10 +64,9 @@ def test_restore_backup_passes_args(monkeypatch):
     monkeypatch.setattr(backend.subprocess, "run", _fake_run_factory(captured, REPORT))
     result = backend.restore_backup("/var/backups/x", "/etc/x")
     assert result["ok"] is True
-    assert any(
-        "rollback.sh" in str(c) and "--restore" in c and "/var/backups/x" in c and "/etc/x" in c
-        for c in captured["cmd"]
-    )
+    cmd = captured["cmd"]
+    assert "rollback.sh" in str(cmd) and "--restore" in cmd
+    assert "/var/backups/x" in cmd and "/etc/x" in cmd
 
 
 def test_daemon_methods_delegate(monkeypatch):

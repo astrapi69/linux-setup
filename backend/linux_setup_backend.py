@@ -94,6 +94,70 @@ def run_process_check():
             pass
 
 
+def _run_report_script(script_name, extra_args=()):
+    """Run a read-only check script that writes a JSON report; return it."""
+    repo = pathlib.Path(__file__).resolve().parents[1]
+    script = repo / "scripts" / script_name
+    if not script.exists():
+        return {"error": f"{script_name} not found", "findings": []}
+    fd, report_path = tempfile.mkstemp(suffix=".json", prefix="linux-setup-report-")
+    os.close(fd)
+    cmd = ["bash", str(script), "--json-out", report_path, *extra_args]
+    try:
+        subprocess.run(cmd, capture_output=True, text=True, timeout=600)
+        with open(report_path, encoding="utf-8") as f:
+            return json.load(f)
+    except Exception as e:
+        return {"error": str(e), "findings": []}
+    finally:
+        try:
+            os.unlink(report_path)
+        except OSError:
+            pass
+
+
+def run_aide_check():
+    """Read-only AIDE integrity check (issues #75, #78)."""
+    return _run_report_script("check-aide.sh")
+
+
+def run_compliance_scan(profile="cis"):
+    """Read-only OpenSCAP compliance scan (issues #76, #78)."""
+    return _run_report_script("compliance-scan.sh", ["--profile", profile])
+
+
+def list_backups():
+    """List config backups (issue #78)."""
+    repo = pathlib.Path(__file__).resolve().parents[1]
+    script = repo / "scripts" / "rollback.sh"
+    try:
+        proc = subprocess.run(
+            ["bash", str(script), "--list"], capture_output=True, text=True, timeout=60
+        )
+        lines = [l for l in proc.stdout.splitlines() if l.strip()]
+        return {"backups": lines, "ok": proc.returncode == 0}
+    except Exception as e:
+        return {"error": str(e), "backups": []}
+
+
+def restore_backup(backup, target):
+    """Restore a config backup (issue #78). Root-level: daemon guards it."""
+    repo = pathlib.Path(__file__).resolve().parents[1]
+    script = repo / "scripts" / "rollback.sh"
+    try:
+        proc = subprocess.run(
+            ["bash", str(script), "--restore", backup, target],
+            capture_output=True, text=True, timeout=120,
+        )
+        return {
+            "ok": proc.returncode == 0,
+            "returncode": proc.returncode,
+            "output": (proc.stdout or "") + (proc.stderr or ""),
+        }
+    except Exception as e:
+        return {"ok": False, "error": str(e)}
+
+
 def run_provision(mode: str, profile: str = "", quick: bool=False):
     """
     Calls scripts/provision-security.sh with proper flags.
