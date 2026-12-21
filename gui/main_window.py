@@ -36,11 +36,17 @@ class MainWindow(QtWidgets.QWidget):
         btn_row = QtWidgets.QHBoxLayout()
         self.btn_audit = QtWidgets.QPushButton("Run Quick Audit")
         self.btn_processes = QtWidgets.QPushButton("Check Processes")
+        self.btn_aide = QtWidgets.QPushButton("AIDE Check")
+        self.btn_compliance = QtWidgets.QPushButton("Compliance Scan")
+        self.btn_backups = QtWidgets.QPushButton("Backups")
         self.btn_harden = QtWidgets.QPushButton("Apply All Safe Fixes")
         self.btn_open_report = QtWidgets.QPushButton("Open Full Report")
         self.btn_settings = QtWidgets.QPushButton("Settings")
         btn_row.addWidget(self.btn_audit)
         btn_row.addWidget(self.btn_processes)
+        btn_row.addWidget(self.btn_aide)
+        btn_row.addWidget(self.btn_compliance)
+        btn_row.addWidget(self.btn_backups)
         btn_row.addWidget(self.btn_harden)
         btn_row.addWidget(self.btn_open_report)
         btn_row.addWidget(self.btn_settings)
@@ -49,6 +55,9 @@ class MainWindow(QtWidgets.QWidget):
         # Connect buttons
         self.btn_audit.clicked.connect(lambda: asyncio.create_task(self.run_audit()))
         self.btn_processes.clicked.connect(lambda: asyncio.create_task(self.run_process_check()))
+        self.btn_aide.clicked.connect(lambda: asyncio.create_task(self.run_aide_check()))
+        self.btn_compliance.clicked.connect(lambda: asyncio.create_task(self.run_compliance_scan()))
+        self.btn_backups.clicked.connect(lambda: asyncio.create_task(self.open_backups()))
         self.btn_harden.clicked.connect(lambda: asyncio.create_task(self.apply_all_safe()))
         self.btn_open_report.clicked.connect(self.open_report)
         self.btn_settings.clicked.connect(self.open_settings)
@@ -160,6 +169,77 @@ class MainWindow(QtWidgets.QWidget):
         self.status_label.setText(
             f"✅ Process check: {report.get('checked', '?')} processes | {len(findings)} findings"
         )
+
+    async def run_aide_check(self):
+        self.status_label.setText("Running AIDE integrity check (can take a while)...")
+        try:
+            report = await self.client.aide_check()
+        except Exception as e:
+            self.status_label.setText(f"❌ AIDE check failed: {e}")
+            return
+        findings = report.get("findings", [])
+        self.display_findings(findings)
+        self.status_label.setText(f"✅ AIDE check: {len(findings)} findings")
+
+    async def run_compliance_scan(self):
+        self.status_label.setText("Running compliance scan (can take a while)...")
+        try:
+            report = await self.client.compliance_scan()
+        except Exception as e:
+            self.status_label.setText(f"❌ Compliance scan failed: {e}")
+            return
+        findings = report.get("findings", [])
+        self.display_findings(findings)
+        self.status_label.setText(f"✅ Compliance scan: {len(findings)} failed rules")
+
+    async def open_backups(self):
+        try:
+            data = await self.client.list_backups()
+        except Exception as e:
+            self.status_label.setText(f"❌ Could not list backups: {e}")
+            return
+        backups = data.get("backups", [])
+        if not backups:
+            QtWidgets.QMessageBox.information(self, "Backups", "No config backups yet.")
+            return
+        item, ok = QtWidgets.QInputDialog.getItem(
+            self, "Backups", "Select a backup to restore:", backups, 0, False
+        )
+        if not ok or not item:
+            return
+        # Derive the target from the backup name (<name>_<timestamp>).
+        base = item.rsplit("_", 2)[0]
+        targets = {
+            "sshd_config": "/etc/ssh/sshd_config",
+            "00-linux-setup.conf": "/etc/ssh/sshd_config.d/00-linux-setup.conf",
+            "99-linux-setup.conf": "/etc/sysctl.d/99-linux-setup.conf",
+            "linux-setup.local": "/etc/fail2ban/jail.d/linux-setup.local",
+            "linux-setup.rules": "/etc/audit/rules.d/linux-setup.rules",
+        }
+        target = targets.get(base)
+        if not target:
+            QtWidgets.QMessageBox.warning(
+                self, "Backups", f"No known restore target for {item}; use the CLI."
+            )
+            return
+        confirm = QtWidgets.QMessageBox.question(
+            self,
+            "Confirm restore",
+            f"Restore {item} -> {target} with root privileges?\n"
+            "sshd_config restores are validated before reload.",
+        )
+        if confirm != QtWidgets.QMessageBox.StandardButton.Yes:
+            self.status_label.setText("Cancelled — nothing was changed.")
+            return
+        try:
+            result = await self.client.restore_backup(f"/var/backups/linux-setup/{item}", target)
+        except Exception as e:
+            self.status_label.setText(f"❌ Restore failed: {e}")
+            return
+        if result.get("ok"):
+            self.status_label.setText(f"✅ Restored {item} -> {target}")
+        else:
+            self.status_label.setText(f"❌ Restore failed: {result.get('output', '')[:120]}")
 
     async def apply_all_safe(self):
         # Preview -> explicit consent -> apply -> outcome report (issue #86).

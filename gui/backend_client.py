@@ -32,6 +32,22 @@ class BackendClient:
         reply = await self.iface.call_process_check()
         return json.loads(reply)
 
+    async def aide_check(self):
+        reply = await self.iface.call_aide_check()
+        return json.loads(reply)
+
+    async def compliance_scan(self, profile="cis"):
+        reply = await self.iface.call_compliance_scan(profile)
+        return json.loads(reply)
+
+    async def list_backups(self):
+        reply = await self.iface.call_list_backups()
+        return json.loads(reply)
+
+    async def restore_backup(self, backup: str, target: str):
+        reply = await self.iface.call_restore_backup(backup, target)
+        return json.loads(reply)
+
     async def audit(self, profile="desktop", quick=True):
         reply = await self.iface.call_audit(profile, quick)
         return json.loads(reply)

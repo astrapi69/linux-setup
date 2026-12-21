@@ -1,0 +1,10 @@
+[Unit]
+Description=Linux-Setup AIDE integrity check
+After=local-fs.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/env bash /usr/local/lib/linux-setup/scripts/check-aide.sh
+User=root
+Nice=10
+IOSchedulingClass=idle

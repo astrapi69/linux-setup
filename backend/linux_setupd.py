@@ -4,7 +4,10 @@ import hashlib
 import json
 from dbus_next.errors import DBusError
 from dbus_next.service import ServiceInterface, method
-from linux_setup_backend import run_provision, get_latest, run_plan, run_process_check
+from linux_setup_backend import (
+    run_provision, get_latest, run_plan, run_process_check,
+    run_aide_check, run_compliance_scan, list_backups, restore_backup,
+)
 import auth
 import settings
 
@@ -41,6 +44,27 @@ class LinuxSetupService(ServiceInterface):
     async def ProcessCheck(self) -> 's':
         # Read-only process snapshot check (issues #58, #78): no polkit needed.
         return json.dumps(run_process_check())
+
+    @method()
+    async def AideCheck(self) -> 's':
+        # Read-only AIDE integrity check (issues #75, #78).
+        return json.dumps(run_aide_check())
+
+    @method()
+    async def ComplianceScan(self, profile: 's') -> 's':
+        # Read-only OpenSCAP compliance scan (issues #76, #78).
+        return json.dumps(run_compliance_scan(profile))
+
+    @method()
+    def ListBackups(self) -> 's':
+        # Read-only backup listing (issue #78).
+        return json.dumps(list_backups())
+
+    @method()
+    async def RestoreBackup(self, backup: 's', target: 's') -> 's':
+        # Root-level restore: polkit-guarded; GUI asks consent first (#86 flow).
+        await auth.require_authorization(self.bus)
+        return json.dumps(restore_backup(backup, target))
 
     @method()
     async def Audit(self, profile: 's', quick: 'b') -> 's':
