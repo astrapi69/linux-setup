@@ -1,0 +1,7 @@
+# process-allowlist — known-good exceptions for scripts/verify-processes.sh
+# One entry per line: exact executable path or process comm name.
+# Lines starting with '#' and blank lines are ignored.
+#
+# Examples:
+# /home/user/bin/my-tool
+# my-dev-server
