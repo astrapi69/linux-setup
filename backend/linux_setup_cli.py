@@ -1,13 +1,38 @@
 #!/usr/bin/env python3
-import argparse, json, sys
+import argparse, json, os, subprocess, sys
 from pathlib import Path
 
 # gui/ lives at the repo root; make it importable when run as a script.
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+REPO_ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(REPO_ROOT))
 
 from linux_setup_backend import run_provision, get_latest, run_plan
 from gui.consent import format_plan, format_applied
 import settings
+
+SCRIPTS_DIR = REPO_ROOT / "scripts"
+PROCESSES_REPORT = os.path.expanduser("~/tmp/linux_setup_processes_report.json")
+COMPLIANCE_REPORT = os.path.expanduser("~/tmp/linux_setup_compliance_report.json")
+
+
+def _print_report(path):
+    try:
+        with open(path, encoding="utf-8") as f:
+            print(f.read())
+    except OSError:
+        print(json.dumps({"findings": [], "info": "no report yet"}))
+
+
+def _summarize_report(path):
+    try:
+        with open(path, encoding="utf-8") as f:
+            doc = json.load(f)
+        findings = doc.get("findings", [])
+        print(f"Findings: {len(findings)}")
+        for f_ in findings[:20]:
+            print(f"  [{f_.get('severity', '?').upper()}] {f_.get('title', '?')}")
+    except (OSError, json.JSONDecodeError):
+        print("No report available yet.")
 
 
 def _confirm_before_apply(profile):
@@ -39,12 +64,50 @@ def main():
 
     sub.add_parser("latest")
 
+    pr = sub.add_parser("processes"); pr.add_argument("--json", action="store_true")
+    rb = sub.add_parser("rollback")
+    rb.add_argument("action", choices=["list", "restore"])
+    rb.add_argument("backup", nargs="?")
+    rb.add_argument("target", nargs="?")
+    co = sub.add_parser("compliance")
+    co.add_argument("--profile", default="cis"); co.add_argument("--json", action="store_true")
+
     c = sub.add_parser("config")
     c.add_argument("action", choices=["list", "get", "set"])
     c.add_argument("key", nargs="?")
     c.add_argument("value", nargs="?")
 
     args = p.parse_args()
+    if args.cmd == "processes":
+        cmd = ["bash", str(SCRIPTS_DIR / "verify-processes.sh")]
+        allowlist = REPO_ROOT / "security" / "config" / "process-allowlist"
+        if allowlist.exists():
+            cmd += ["--allowlist", str(allowlist)]
+        proc = subprocess.run(cmd)
+        if args.json:
+            _print_report(PROCESSES_REPORT)
+        else:
+            _summarize_report(PROCESSES_REPORT)
+        exit(proc.returncode)
+    if args.cmd == "rollback":
+        cmd = ["bash", str(SCRIPTS_DIR / "rollback.sh")]
+        if args.action == "list":
+            cmd += ["--list"]
+        else:
+            if not args.backup or not args.target:
+                print("rollback restore needs BACKUP and TARGET", file=sys.stderr)
+                exit(2)
+            cmd += ["--restore", args.backup, args.target]
+        proc = subprocess.run(cmd)
+        exit(proc.returncode)
+    if args.cmd == "compliance":
+        cmd = ["bash", str(SCRIPTS_DIR / "compliance-scan.sh"), "--profile", args.profile]
+        proc = subprocess.run(cmd)
+        if args.json:
+            _print_report(COMPLIANCE_REPORT)
+        else:
+            _summarize_report(COMPLIANCE_REPORT)
+        exit(proc.returncode)
     if args.cmd == "config":
         store = settings.user_store()
         if args.action == "list":
