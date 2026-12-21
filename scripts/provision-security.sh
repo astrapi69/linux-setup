@@ -329,6 +329,27 @@ EOF
   json_append "findings" '{"id":"ufw.enabled","title":"UFW firewall enabled","severity":"info","status":"ok","source":"ufw"}'
   json_append "findings" '{"id":"ufw.openssh_allowed","title":"OpenSSH allowed before enabling UFW","severity":"info","status":"ok","source":"ufw"}'
 
+  # --- D-Bus daemon deployment (issue #108): without polkit policy, bus
+  # conf and a running daemon the GUI security model is non-functional.
+  log "Deploying linux-setup D-Bus daemon"
+  LS_BASE="/usr/local/lib/linux-setup"
+  install -d -m 0755 -o root -g root "$LS_BASE/backend"
+  install -m 0644 -o root -g root "${REPO_ROOT}/backend/"*.py "$LS_BASE/backend/"
+  if [[ ! -x "$LS_BASE/venv/bin/python" ]]; then
+    python3 -m venv "$LS_BASE/venv" || warn "daemon venv creation failed"
+  fi
+  if [[ -x "$LS_BASE/venv/bin/pip" ]]; then
+    "$LS_BASE/venv/bin/pip" install --quiet dbus-next || warn "dbus-next install failed"
+  fi
+  install -D -m 0644 "${REPO_ROOT}/packaging/polkit/org.astrapi.linux-setup.policy" \
+    /usr/share/polkit-1/actions/org.astrapi.linux-setup.policy
+  install -D -m 0644 "${REPO_ROOT}/packaging/dbus/org.astrapi.LinuxSetup1.conf" \
+    /etc/dbus-1/system.d/org.astrapi.LinuxSetup1.conf
+  install -D -m 0644 "${SYS_DIR}/linux-setupd.service" /etc/systemd/system/linux-setupd.service
+  systemctl daemon-reload
+  systemctl enable --now linux-setupd.service
+  systemctl reload dbus 2>/dev/null || true
+
   # --- systemd units
   # Install the timer-executed scripts to a root-owned location (issue #63):
   # the daily root timer must not run scripts from a user-writable checkout.
