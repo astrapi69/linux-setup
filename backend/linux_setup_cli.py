@@ -1,27 +1,66 @@
 #!/usr/bin/env python3
-import argparse, json
-from linux_setup_backend import run_provision, get_latest
+import argparse, json, sys
+from pathlib import Path
+
+# gui/ lives at the repo root; make it importable when run as a script.
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from linux_setup_backend import run_provision, get_latest, run_plan
+from gui.consent import format_plan, format_applied
+
+
+def _confirm_before_apply(profile):
+    """Preview + explicit consent on interactive terminals (issue #86).
+
+    Non-interactive runs (pipes, CI) proceed without prompting; use
+    --yes to skip the prompt explicitly in automation.
+    """
+    if not sys.stdin.isatty():
+        return True
+    plan = run_plan(profile)
+    print(format_plan(plan))
+    print()
+    answer = input("Apply these changes with root privileges? [y/N] ")
+    if answer.strip().lower() not in ("y", "yes"):
+        print("Cancelled — nothing was changed.")
+        return False
+    return True
+
 
 def main():
     p = argparse.ArgumentParser()
     sub = p.add_subparsers(dest="cmd", required=True)
 
     a = sub.add_parser("audit");  a.add_argument("--profile", default="desktop"); a.add_argument("--quick", action="store_true")
-    h = sub.add_parser("harden"); h.add_argument("--profile", default="desktop")
-    f = sub.add_parser("fix");    f.add_argument("fix_id")
+    h = sub.add_parser("harden"); h.add_argument("--profile", default="desktop"); h.add_argument("--yes", action="store_true")
+    f = sub.add_parser("fix");    f.add_argument("fix_id"); f.add_argument("--yes", action="store_true")
+    pl = sub.add_parser("plan");  pl.add_argument("--profile", default="desktop"); pl.add_argument("--json", action="store_true")
 
     sub.add_parser("latest")
 
     args = p.parse_args()
+    if args.cmd == "plan":
+        plan = run_plan(args.profile)
+        if args.json:
+            print(json.dumps(plan, indent=2))
+        else:
+            print(format_plan(plan))
+        return
     if args.cmd == "audit":
         ok, meta = run_provision("audit", profile=args.profile, quick=args.quick)
     elif args.cmd == "harden":
+        if not args.yes and not _confirm_before_apply(args.profile):
+            return
         ok, meta = run_provision("harden", profile=args.profile)
     elif args.cmd == "fix":
+        if not args.yes and not _confirm_before_apply("desktop"):
+            return
         ok, meta = run_provision("fix", profile=args.fix_id, quick=False)
     else:
         print(json.dumps(get_latest(), indent=2)); return
 
+    print(format_applied(meta))
+    print()
     print(json.dumps(meta, indent=2))
     exit(0 if meta.get("ok") else 1)
 
