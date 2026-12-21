@@ -28,3 +28,33 @@ JSON Output
 Located in `/var/log/linux-setup/provision-security_*.json`
 
 ➡️ For GUI usage, see [🖥️ GUI Dashboard (Qt)](docs/wiki/GUI-Dashboard-(Qt))
+
+---
+
+## Consent on the CLI (issue #86)
+
+- `linux-setup plan [--profile P] [--json]` — read-only preview, no root.
+- `linux-setup harden` / `fix <id>` — on interactive terminals the plan
+  is shown and confirmation requested before applying; `--yes` skips
+  the prompt for automation. Non-interactive runs proceed without
+  prompting. After the run an outcome report is printed before the JSON.
+
+---
+
+## Capability matrix (issue #78)
+
+Every capability is reachable from CLI, GUI and TUI:
+
+| Capability | CLI (`linux-setup …`) | GUI | TUI |
+|------------|----------------------|-----|-----|
+| Audit | `audit [--quick]` | Run Quick Audit | verify |
+| Preview / plan | `plan [--json]` | shown before Apply | — (read-only, CLI) |
+| Harden | `harden [--yes]` | Apply All Safe Fixes (consent) | apply / install |
+| Targeted fix | `fix <id> [--yes]` | Apply Fix per finding (consent) | apply |
+| Process check | `processes [--json]` | Check Processes | processes |
+| Compliance scan | `compliance [--json]` | findings via reports | compliance |
+| Rollback | `rollback list / restore` | backups via CLI (browser: follow-up) | rollback (list) |
+| Settings | `config list/get/set` | Settings dialog | — |
+| Latest report | `latest` | loads on start | summary |
+
+Root changes always require preview + explicit consent + polkit (#86).

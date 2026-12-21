@@ -1,31 +1,90 @@
 #!/usr/bin/env python3
 import asyncio
+import hashlib
 import json
-from dbus_next.aio import MessageBus
+from dbus_next.errors import DBusError
 from dbus_next.service import ServiceInterface, method
-from dbus_next import BusType
-from linux_setup_backend import run_provision, get_latest
+from linux_setup_backend import (
+    run_provision, get_latest, run_plan, run_process_check,
+    run_aide_check, run_compliance_scan, list_backups, restore_backup,
+)
+import auth
+import settings
 
 SERVICE = "org.astrapi.LinuxSetup1"
 OBJ_PATH = "/org/astrapi/LinuxSetup1"
 IFACE = "org.astrapi.LinuxSetup1"
 VERSION = "0.1.0"
+PLAN_CHANGED = "org.astrapi.LinuxSetup1.Error.PlanChanged"
+
+def _plan_hash(plan):
+    return hashlib.sha256(json.dumps(plan, sort_keys=True).encode("utf-8")).hexdigest()
 
 class LinuxSetupService(ServiceInterface):
-    def __init__(self):
+    def __init__(self, bus=None):
         super().__init__(IFACE)
+        self.bus = bus
+        # Consent binding (issue #86): hash of the last previewed plan per caller.
+        self._preview_hashes = {}
 
     @method()
     def Version(self) -> 's':
         return VERSION
 
     @method()
-    def Audit(self, profile: 's', quick: 'b') -> 's':
+    async def Preview(self, profile: 's') -> 's':
+        # Read-only plan for the consent flow (issue #86): no polkit needed.
+        plan = run_plan(profile)
+        sender = auth.current_sender.get()
+        if sender is not None:
+            self._preview_hashes[sender] = _plan_hash(plan)
+        return json.dumps(plan)
+
+    @method()
+    async def ProcessCheck(self) -> 's':
+        # Read-only process snapshot check (issues #58, #78): no polkit needed.
+        return json.dumps(run_process_check())
+
+    @method()
+    async def AideCheck(self) -> 's':
+        # Read-only AIDE integrity check (issues #75, #78).
+        return json.dumps(run_aide_check())
+
+    @method()
+    async def ComplianceScan(self, profile: 's') -> 's':
+        # Read-only OpenSCAP compliance scan (issues #76, #78).
+        return json.dumps(run_compliance_scan(profile))
+
+    @method()
+    def ListBackups(self) -> 's':
+        # Read-only backup listing (issue #78).
+        return json.dumps(list_backups())
+
+    @method()
+    async def RestoreBackup(self, backup: 's', target: 's') -> 's':
+        # Root-level restore: polkit-guarded; GUI asks consent first (#86 flow).
+        await auth.require_authorization(self.bus)
+        return json.dumps(restore_backup(backup, target))
+
+    @method()
+    async def Audit(self, profile: 's', quick: 'b') -> 's':
+        await auth.require_authorization(self.bus)
         ok, meta = run_provision("audit", profile=profile, quick=bool(quick))
         return json.dumps(meta)
 
     @method()
-    def Harden(self, profile: 's') -> 's':
+    async def Harden(self, profile: 's') -> 's':
+        await auth.require_authorization(self.bus)
+        # Consent binding (issue #86): apply only the exact previewed plan.
+        sender = auth.current_sender.get()
+        expected = self._preview_hashes.get(sender) if sender else None
+        current_hash = _plan_hash(run_plan(profile))
+        if expected is None or expected != current_hash:
+            raise DBusError(
+                PLAN_CHANGED,
+                "No matching preview for this plan; request Preview and consent again",
+            )
+        self._preview_hashes.pop(sender, None)
         ok, meta = run_provision("harden", profile=profile)
         return json.dumps(meta)
 
@@ -34,13 +93,33 @@ class LinuxSetupService(ServiceInterface):
         return json.dumps(get_latest())
 
     @method()
-    def Fix(self, fix_id: 's') -> 's':
+    def GetSettings(self) -> 's':
+        # Read-only system-level settings (issue #88).
+        return json.dumps(settings.system_store().as_dict())
+
+    @method()
+    async def SetSettings(self, key: 's', value_json: 's') -> 's':
+        # System-level change: polkit-guarded; the GUI shows old -> new and
+        # asks consent before calling (issue #86 flow).
+        await auth.require_authorization(self.bus)
+        store = settings.system_store()
+        try:
+            value = json.loads(value_json)
+            store.set(key, value)
+        except (KeyError, ValueError) as e:
+            raise DBusError("org.freedesktop.DBus.Error.InvalidArgs", str(e))
+        store.save()
+        return json.dumps(store.as_dict())
+
+    @method()
+    async def Fix(self, fix_id: 's') -> 's':
+        await auth.require_authorization(self.bus)
         ok, meta = run_provision("fix", profile=fix_id)
         return json.dumps(meta)
 
 async def main():
-    bus = await MessageBus(bus_type=BusType.SYSTEM).connect()
-    service = LinuxSetupService()
+    bus = await auth.system_bus().connect()
+    service = LinuxSetupService(bus=bus)
     bus.export(OBJ_PATH, service)  # ✅ ONLY 2 ARGS
     await bus.request_name(SERVICE)
     print(f"✅ {SERVICE} ready on {OBJ_PATH}")

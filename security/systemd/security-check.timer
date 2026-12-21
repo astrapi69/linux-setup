@@ -1,10 +1,10 @@
 [Unit]
-Description=Weekly Security Report
-Requires=security-check.service
+Description=Daily security verification
 
 [Timer]
-OnCalendar=Sun 03:00
+OnCalendar=*-*-* 07:00:00
 Persistent=true
+RandomizedDelaySec=10m
 
 [Install]
 WantedBy=timers.target

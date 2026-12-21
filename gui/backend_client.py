@@ -24,6 +24,30 @@ class BackendClient:
         reply = await self.iface.call_get_latest()
         return json.loads(reply)
 
+    async def preview(self, profile="desktop"):
+        reply = await self.iface.call_preview(profile)
+        return json.loads(reply)
+
+    async def process_check(self):
+        reply = await self.iface.call_process_check()
+        return json.loads(reply)
+
+    async def aide_check(self):
+        reply = await self.iface.call_aide_check()
+        return json.loads(reply)
+
+    async def compliance_scan(self, profile="cis"):
+        reply = await self.iface.call_compliance_scan(profile)
+        return json.loads(reply)
+
+    async def list_backups(self):
+        reply = await self.iface.call_list_backups()
+        return json.loads(reply)
+
+    async def restore_backup(self, backup: str, target: str):
+        reply = await self.iface.call_restore_backup(backup, target)
+        return json.loads(reply)
+
     async def audit(self, profile="desktop", quick=True):
         reply = await self.iface.call_audit(profile, quick)
         return json.loads(reply)
@@ -34,4 +58,12 @@ class BackendClient:
 
     async def fix(self, fix_id: str):
         reply = await self.iface.call_fix(fix_id)
+        return json.loads(reply)
+
+    async def get_settings(self):
+        reply = await self.iface.call_get_settings()
+        return json.loads(reply)
+
+    async def set_settings(self, key: str, value):
+        reply = await self.iface.call_set_settings(key, json.dumps(value))
         return json.loads(reply)

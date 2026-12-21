@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-import json, os, glob, subprocess, datetime, pathlib
+import json, os, glob, subprocess, datetime, pathlib, tempfile
 
 LOG_BASE   = "/var/log/linux-setup"
 REPORT_DIR = "/var/lib/linux-setup/reports"   # backend-owned
@@ -28,6 +28,134 @@ def _report_path():
     else:
         user_home = os.path.expanduser("~")
     return os.path.join(user_home, "linux-setup-report", "latest.md")
+
+
+def run_plan(profile: str = "desktop"):
+    """Read-only preview of what harden would do (issue #86).
+
+    Runs provision-security.sh plan (no root needed) and returns the
+    parsed action plan. Never raises; errors come back as {"error": ...}.
+    """
+    script = pathlib.Path(__file__).resolve().parents[1] / "scripts" / "provision-security.sh"
+    if not script.exists():
+        return {"error": "provision-security.sh not found", "actions": []}
+    fd, plan_path = tempfile.mkstemp(suffix=".json", prefix="linux-setup-plan-")
+    os.close(fd)
+    env = os.environ.copy()
+    env["LS_PLAN_OUT"] = plan_path
+    try:
+        proc = subprocess.run(
+            ["bash", str(script), "plan", "--profile", profile],
+            env=env, capture_output=True, text=True, timeout=120,
+        )
+        if proc.returncode != 0:
+            return {
+                "error": f"plan failed (rc={proc.returncode})",
+                "stderr": (proc.stderr or "")[-500:],
+                "actions": [],
+            }
+        with open(plan_path, encoding="utf-8") as f:
+            return json.load(f)
+    except Exception as e:
+        return {"error": str(e), "actions": []}
+    finally:
+        try:
+            os.unlink(plan_path)
+        except OSError:
+            pass
+
+
+def run_process_check():
+    """Read-only process snapshot check (issues #58, #78).
+
+    Runs verify-processes.sh and returns the parsed findings report.
+    Never raises; errors come back as {"error": ...}.
+    """
+    repo = pathlib.Path(__file__).resolve().parents[1]
+    script = repo / "scripts" / "verify-processes.sh"
+    if not script.exists():
+        return {"error": "verify-processes.sh not found", "findings": []}
+    fd, report_path = tempfile.mkstemp(suffix=".json", prefix="linux-setup-proc-")
+    os.close(fd)
+    cmd = ["bash", str(script), "--json-out", report_path]
+    allowlist = repo / "security" / "config" / "process-allowlist"
+    if allowlist.exists():
+        cmd += ["--allowlist", str(allowlist)]
+    try:
+        subprocess.run(cmd, capture_output=True, text=True, timeout=120)
+        with open(report_path, encoding="utf-8") as f:
+            return json.load(f)
+    except Exception as e:
+        return {"error": str(e), "findings": []}
+    finally:
+        try:
+            os.unlink(report_path)
+        except OSError:
+            pass
+
+
+def _run_report_script(script_name, extra_args=()):
+    """Run a read-only check script that writes a JSON report; return it."""
+    repo = pathlib.Path(__file__).resolve().parents[1]
+    script = repo / "scripts" / script_name
+    if not script.exists():
+        return {"error": f"{script_name} not found", "findings": []}
+    fd, report_path = tempfile.mkstemp(suffix=".json", prefix="linux-setup-report-")
+    os.close(fd)
+    cmd = ["bash", str(script), "--json-out", report_path, *extra_args]
+    try:
+        subprocess.run(cmd, capture_output=True, text=True, timeout=600)
+        with open(report_path, encoding="utf-8") as f:
+            return json.load(f)
+    except Exception as e:
+        return {"error": str(e), "findings": []}
+    finally:
+        try:
+            os.unlink(report_path)
+        except OSError:
+            pass
+
+
+def run_aide_check():
+    """Read-only AIDE integrity check (issues #75, #78)."""
+    return _run_report_script("check-aide.sh")
+
+
+def run_compliance_scan(profile="cis"):
+    """Read-only OpenSCAP compliance scan (issues #76, #78)."""
+    return _run_report_script("compliance-scan.sh", ["--profile", profile])
+
+
+def list_backups():
+    """List config backups (issue #78)."""
+    repo = pathlib.Path(__file__).resolve().parents[1]
+    script = repo / "scripts" / "rollback.sh"
+    try:
+        proc = subprocess.run(
+            ["bash", str(script), "--list"], capture_output=True, text=True, timeout=60
+        )
+        lines = [l for l in proc.stdout.splitlines() if l.strip()]
+        return {"backups": lines, "ok": proc.returncode == 0}
+    except Exception as e:
+        return {"error": str(e), "backups": []}
+
+
+def restore_backup(backup, target):
+    """Restore a config backup (issue #78). Root-level: daemon guards it."""
+    repo = pathlib.Path(__file__).resolve().parents[1]
+    script = repo / "scripts" / "rollback.sh"
+    try:
+        proc = subprocess.run(
+            ["bash", str(script), "--restore", backup, target],
+            capture_output=True, text=True, timeout=120,
+        )
+        return {
+            "ok": proc.returncode == 0,
+            "returncode": proc.returncode,
+            "output": (proc.stdout or "") + (proc.stderr or ""),
+        }
+    except Exception as e:
+        return {"ok": False, "error": str(e)}
 
 
 def run_provision(mode: str, profile: str = "", quick: bool=False):

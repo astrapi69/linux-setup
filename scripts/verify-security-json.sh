@@ -115,6 +115,130 @@ else
 fi
 echo
 
+# ---------- Sysctl baseline (issue #65) ----------
+echo "== Checking sysctl baseline =="
+SYSCTL_CONF="${LS_SYSCTL_CONF:-/etc/sysctl.d/99-linux-setup.conf}"
+if [[ ! -f "$SYSCTL_CONF" ]]; then
+  SYSCTL_CONF="${SCRIPT_DIR}/../security/config/sysctl-hardening.conf"
+fi
+sysctl_deviations=()
+if [[ -f "$SYSCTL_CONF" ]] && command -v sysctl >/dev/null 2>&1; then
+  while read -r key expected; do
+    [[ -n "$key" ]] || continue
+    actual="$(sysctl -n "$key" 2>/dev/null || echo missing)"
+    if [[ "$actual" != "$expected" ]]; then
+      sysctl_deviations+=("$(printf '%s\t%s\t%s' "$key" "$actual" "$expected")")
+      err "sysctl $key=$actual (expected $expected)"
+    fi
+  done < <(awk -F'=' '/^[a-z]/ {gsub(/[ \t]/,"",$1); gsub(/[ \t]/,"",$2); print $1, $2}' "$SYSCTL_CONF")
+  if ((${#sysctl_deviations[@]} == 0)); then
+    ok "sysctl baseline matches ($SYSCTL_CONF)"
+  fi
+else
+  warn "sysctl baseline not checkable (no config or sysctl binary)"
+fi
+echo
+
+# ---------- SSH baseline (issue #66) ----------
+echo "== Checking SSH baseline =="
+ssh_deviations=()
+if command -v sshd >/dev/null 2>&1; then
+  SSHD_EFFECTIVE="$(sshd -T 2>/dev/null || true)"
+  if [[ -n "$SSHD_EFFECTIVE" ]]; then
+    for pair in "permitrootlogin no" "passwordauthentication no" "maxauthtries 3" "x11forwarding no"; do
+      key="${pair%% *}"
+      expected="${pair##* }"
+      actual="$(printf '%s\n' "$SSHD_EFFECTIVE" | awk -v k="$key" '$1 == k {print $2; exit}')"
+      [[ -n "$actual" ]] || actual="missing"
+      if [[ "$actual" != "$expected" ]]; then
+        ssh_deviations+=("$(printf '%s\t%s\t%s' "$key" "$actual" "$expected")")
+        err "sshd $key=$actual (expected $expected)"
+      fi
+    done
+    if ((${#ssh_deviations[@]} == 0)); then
+      ok "SSH baseline matches (sshd -T)"
+    fi
+  else
+    warn "sshd -T produced no output; skipping SSH baseline check"
+  fi
+else
+  warn "sshd not found; skipping SSH baseline check"
+fi
+echo
+
+# ---------- Automatic security updates (issue #67) ----------
+echo "== Checking automatic security updates =="
+updates_deviations=()
+if command -v apt-config >/dev/null 2>&1; then
+  for key in "APT::Periodic::Update-Package-Lists" "APT::Periodic::Unattended-Upgrade"; do
+    val="$(apt-config dump "$key" 2>/dev/null | sed -n 's/.*"\(.*\)".*/\1/p')"
+    [[ -n "$val" ]] || val="unset"
+    if [[ "$val" != "1" ]]; then
+      updates_deviations+=("$(printf '%s\t%s\t1' "$key" "$val")")
+      err "$key=$val (expected 1)"
+    fi
+  done
+  if ((${#updates_deviations[@]} == 0)); then
+    ok "Automatic security updates enabled"
+  fi
+else
+  warn "apt-config not found; skipping automatic-updates check (non-apt system)"
+fi
+echo
+
+# ---------- AIDE file integrity (issue #75) ----------
+echo "== Checking AIDE file integrity =="
+AIDE_DB="${LS_AIDE_DB:-/var/lib/aide/aide.db}"
+AIDE_REPORT="${LS_AIDE_REPORT:-${HOME}/tmp/linux_setup_aide_report.json}"
+COMPLIANCE_REPORT="${LS_COMPLIANCE_REPORT:-${HOME}/tmp/linux_setup_compliance_report.json}"
+aide_missing_db=0
+if command -v aide >/dev/null 2>&1; then
+  if [[ ! -f "$AIDE_DB" ]]; then
+    aide_missing_db=1
+    err "AIDE database not initialized ($AIDE_DB); run scripts/install-aide.sh"
+  else
+    ok "AIDE database present ($AIDE_DB)"
+  fi
+else
+  warn "aide not installed; skipping file integrity check"
+fi
+echo
+
+# ---------- AppArmor (issue #72) ----------
+echo "== Checking AppArmor =="
+apparmor_findings=()
+if command -v aa-status >/dev/null 2>&1; then
+  if aa-status --enabled >/dev/null 2>&1; then
+    ok "AppArmor enabled"
+    complain_count="$(aa-status --complaining 2>/dev/null | grep -c . || true)"
+    if [[ "$complain_count" -gt 0 ]]; then
+      apparmor_findings+=("$(printf 'apparmor.complain_profiles\tmedium\t%s profiles in complain mode' "$complain_count")")
+      err "AppArmor: $complain_count profiles in complain mode"
+    fi
+  else
+    apparmor_findings+=("$(printf 'apparmor.disabled\thigh\tAppArmor is not enabled')")
+    err "AppArmor is not enabled"
+  fi
+else
+  warn "aa-status not found; skipping AppArmor check"
+fi
+echo
+
+# ---------- USBGuard (issue #77, optional) ----------
+echo "== Checking USBGuard (optional) =="
+usbguard_findings=()
+if command -v usbguard >/dev/null 2>&1; then
+  if systemctl is-active --quiet usbguard; then
+    ok "USBGuard active"
+  else
+    usbguard_findings+=("$(printf 'usbguard.not_running\tmedium\tUSBGuard installed but not running')")
+    err "USBGuard installed but not running"
+  fi
+else
+  ok "USBGuard not installed (optional hardening)"
+fi
+echo
+
 # ---------- Summary ----------
 echo "== Summary =="
 ((${#ok_pkgs[@]}))          && ok   "Installed packages: ${ok_pkgs[*]}"
@@ -142,7 +266,12 @@ TMPDIR="$(mktemp -d)"
 cleanup() { rm -rf -- "$TMPDIR"; }
 trap cleanup EXIT
 
-write_list() { : >"$1"; shift || true; for item in "$@"; do printf '%s\n' "$item" >>"$1"; done; }
+write_list() {
+  local file="$1"
+  shift || true
+  : >"$file"
+  for item in "$@"; do printf '%s\n' "$item" >>"$file"; done
+}
 
 printf '%s' "$(os_id)" > "$TMPDIR/distro.txt"
 printf '%s' "$(pm_detect)"     > "$TMPDIR/pm.txt"
@@ -154,8 +283,16 @@ write_list "$TMPDIR/missing_bins.txt"     "${missing_bins[@]}"
 write_list "$TMPDIR/services_running.txt" "${services_running[@]}"
 write_list "$TMPDIR/services_stopped.txt" "${services_stopped[@]}"
 write_list "$TMPDIR/services_none.txt"    "${services_notfound[@]}"
+write_list "$TMPDIR/sysctl_deviations.txt" "${sysctl_deviations[@]}"
+write_list "$TMPDIR/ssh_deviations.txt" "${ssh_deviations[@]}"
+write_list "$TMPDIR/updates_deviations.txt" "${updates_deviations[@]}"
+write_list "$TMPDIR/apparmor_findings.txt" "${apparmor_findings[@]}"
+write_list "$TMPDIR/usbguard_findings.txt" "${usbguard_findings[@]}"
 
 printf '%s' "$falco_rules_validation" > "$TMPDIR/falco_val.txt"
+printf '%s' "$aide_missing_db" > "$TMPDIR/aide_missing_db.txt"
+printf '%s' "$AIDE_REPORT" > "$TMPDIR/aide_report_path.txt"
+printf '%s' "$COMPLIANCE_REPORT" > "$TMPDIR/compliance_report_path.txt"
 printf '%s' "$install_cmd"            > "$TMPDIR/install_cmd.txt"
 write_list "$TMPDIR/enable_cmds.txt"  "${enable_cmds[@]}"
 write_list "$TMPDIR/start_cmds.txt"   "${start_cmds[@]}"
@@ -181,6 +318,38 @@ def read_list(name):
     with open(p, 'r', encoding='utf-8', errors='replace') as f:
         return [line.rstrip('\n') for line in f if line.rstrip('\n') != ""]
 
+aide_findings = []
+if read_str("aide_missing_db.txt") == "1":
+    aide_findings.append({
+        "id": "aide.not_initialized",
+        "title": "AIDE database not initialized",
+        "severity": "medium",
+        "status": "unfixed",
+        "source": "aide",
+    })
+aide_report_path = read_str("aide_report_path.txt")
+if aide_report_path and os.path.exists(aide_report_path):
+    try:
+        with open(aide_report_path, encoding="utf-8") as af:
+            aide_doc = json.load(af)
+        aide_report_findings = aide_doc.get("findings", [])
+        if isinstance(aide_report_findings, list):
+            aide_findings.extend(aide_report_findings)
+    except Exception:
+        pass
+
+compliance_findings = []
+compliance_report_path = read_str("compliance_report_path.txt")
+if compliance_report_path and os.path.exists(compliance_report_path):
+    try:
+        with open(compliance_report_path, encoding="utf-8") as cf:
+            compliance_doc = json.load(cf)
+        compliance_report_findings = compliance_doc.get("findings", [])
+        if isinstance(compliance_report_findings, list):
+            compliance_findings.extend(compliance_report_findings)
+    except Exception:
+        pass
+
 doc = {
   "os":               read_str("distro.txt"),
   "package_manager":  read_str("pm.txt"),
@@ -198,6 +367,62 @@ doc = {
     "not_installed": read_list("services_none.txt"),
   },
   "falco_rules_validation": read_str("falco_val.txt") or "skipped",
+  "findings": [
+    {
+      "id": f"sysctl.{parts[0]}",
+      "title": f"sysctl {parts[0]}={parts[1]} (expected {parts[2]})",
+      "severity": "medium",
+      "status": "unfixed",
+      "source": "sysctl",
+    }
+    for line in read_list("sysctl_deviations.txt")
+    for parts in [line.split("\t")]
+    if len(parts) == 3
+  ] + [
+    {
+      "id": f"ssh.{parts[0]}",
+      "title": f"sshd {parts[0]}={parts[1]} (expected {parts[2]})",
+      "severity": "high" if parts[0] in ("permitrootlogin", "passwordauthentication") else "medium",
+      "status": "unfixed",
+      "source": "ssh",
+    }
+    for line in read_list("ssh_deviations.txt")
+    for parts in [line.split("\t")]
+    if len(parts) == 3
+  ] + [
+    {
+      "id": f"updates.{parts[0]}",
+      "title": f"{parts[0]}={parts[1]} (expected {parts[2]})",
+      "severity": "medium",
+      "status": "unfixed",
+      "source": "updates",
+    }
+    for line in read_list("updates_deviations.txt")
+    for parts in [line.split("\t")]
+    if len(parts) == 3
+  ] + aide_findings + compliance_findings + [
+    {
+      "id": parts[0],
+      "title": parts[2],
+      "severity": parts[1],
+      "status": "unfixed",
+      "source": "apparmor",
+    }
+    for line in read_list("apparmor_findings.txt")
+    for parts in [line.split("\t")]
+    if len(parts) == 3
+  ] + [
+    {
+      "id": parts[0],
+      "title": parts[2],
+      "severity": parts[1],
+      "status": "unfixed",
+      "source": "usbguard",
+    }
+    for line in read_list("usbguard_findings.txt")
+    for parts in [line.split("\t")]
+    if len(parts) == 3
+  ],
   "commands": {
     "install_packages": (read_str("install_cmd.txt") or None),
     "enable_services":  read_list("enable_cmds.txt"),
@@ -218,7 +443,7 @@ fi
 
 # ---------- Exit code ----------
 rc=0
-if ((${#missing_pkgs[@]})) || ((${#services_stopped[@]})); then
+if ((${#missing_pkgs[@]})) || ((${#services_stopped[@]})) || ((${#sysctl_deviations[@]})) || ((${#ssh_deviations[@]})) || ((${#updates_deviations[@]})) || ((aide_missing_db)) || ((${#apparmor_findings[@]})) || ((${#usbguard_findings[@]})); then
   rc=1
 fi
 exit "$rc"

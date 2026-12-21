@@ -1,0 +1,95 @@
+#!/usr/bin/env bats
+# Tests for issue #86 (phase A): read-only plan mode in provision-security.sh.
+# The plan is the preview report the GUI/CLI shows before asking consent.
+# TDD: written before the implementation. Runs WITHOUT root.
+
+setup() {
+  REPO_ROOT="$(cd "$BATS_TEST_DIRNAME/../.." && pwd)"
+  FIXTURE="$(mktemp -d)"
+  PLAN="$FIXTURE/plan.json"
+}
+
+teardown() {
+  rm -rf "$FIXTURE"
+}
+
+run_plan() {
+  run env LS_PLAN_OUT="$PLAN" bash "$REPO_ROOT/scripts/provision-security.sh" plan "$@"
+}
+
+@test "plan mode runs without root and emits valid JSON" {
+  run_plan
+  [ "$status" -eq 0 ]
+  jq -e '.mode == "plan" and (.actions | type == "array")' "$PLAN"
+}
+
+@test "plan records the selected profile" {
+  run_plan --profile server
+  [ "$status" -eq 0 ]
+  run jq -r '.profile' "$PLAN"
+  [ "$output" = "server" ]
+}
+
+@test "plan lists config actions with create/update/unchanged" {
+  run_plan
+  [ "$status" -eq 0 ]
+  run jq -r '[.actions[] | select(.type == "config")] | length' "$PLAN"
+  [ "$output" -ge 4 ]
+  run jq -r '.actions[] | select(.type == "config") | .action' "$PLAN"
+  [[ "$output" == *"create"* ]]
+}
+
+@test "plan lists package install actions only for missing packages" {
+  run_plan
+  [ "$status" -eq 0 ]
+  # every listed package must actually be missing on this system
+  local p
+  while IFS= read -r p; do
+    [ -n "$p" ] || continue
+    if command -v dpkg >/dev/null 2>&1; then
+      run dpkg -s "$p"
+      [ "$status" -ne 0 ]
+    fi
+  done < <(jq -r '.actions[] | select(.type == "package") | .target' "$PLAN")
+}
+
+@test "server plan includes egress deny and allowlist actions" {
+  run_plan --profile server
+  [ "$status" -eq 0 ]
+  run jq -r '[.actions[] | select(.type == "firewall" and (.detail | contains("deny outgoing")))] | length' "$PLAN"
+  [ "$output" -ge 1 ]
+  run jq -r '[.actions[] | select(.type == "firewall" and (.detail | contains("allow out")))] | length' "$PLAN"
+  [ "$output" -ge 3 ]
+}
+
+@test "minimal plan excludes falco and aide actions" {
+  run_plan --profile minimal
+  [ "$status" -eq 0 ]
+  run jq -r '[.actions[] | select(.target | test("falco|aide"))] | length' "$PLAN"
+  [ "$output" = "0" ]
+}
+
+@test "plan changes nothing on the system" {
+  # Other harden tests may have created these files already; the invariant
+  # is that plan leaves the state exactly as it was.
+  local f
+  for f in /etc/sysctl.d/99-linux-setup.conf /etc/ssh/sshd_config.d/00-linux-setup.conf; do
+    if [[ -f "$f" ]]; then
+      cp -a "$f" "$FIXTURE/$(basename "$f").before"
+    fi
+  done
+  run_plan
+  [ "$status" -eq 0 ]
+  for f in /etc/sysctl.d/99-linux-setup.conf /etc/ssh/sshd_config.d/00-linux-setup.conf; do
+    if [[ -f "$FIXTURE/$(basename "$f").before" ]]; then
+      cmp "$FIXTURE/$(basename "$f").before" "$f"
+    else
+      [ ! -f "$f" ]
+    fi
+  done
+}
+
+@test "plan rejects unknown profiles" {
+  run_plan --profile nope
+  [ "$status" -ne 0 ]
+}

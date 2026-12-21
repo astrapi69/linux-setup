@@ -16,7 +16,7 @@ TESTS_BATS := $(REPO_ROOT)/tests/bats
 TESTS_PYTHON := $(REPO_ROOT)/tests/python
 
 .PHONY: help test test-bats test-python lint lint-shellcheck lint-shfmt lint-syntax \
-        audit harden fix verify verify-json verify-processes detect-os install-timer install-stack \
+        audit harden fix verify verify-json verify-processes rollback-list rollback detect-os install-timer install-stack \
         gui clean ci deps
 
 .DEFAULT_GOAL := help
@@ -102,6 +102,16 @@ verify-json: ## Führt verify-security-json.sh aus (JSON-Bericht)
 
 verify-processes: ## Prüft laufende Prozesse auf verdächtige Indikatoren (Issue #58)
 	bash $(SCRIPTS)/verify-processes.sh --allowlist $(CURDIR)/security/config/process-allowlist
+
+rollback-list: ## Listet Config-Backups auf (Issue #70)
+	sudo bash $(SCRIPTS)/rollback.sh --list
+
+rollback: ## Stellt ein Backup wieder her. Beispiel: make rollback BACKUP=/var/backups/linux-setup/sshd_config_... TARGET=/etc/ssh/sshd_config
+	@if [ -z "$(BACKUP)" ] || [ -z "$(TARGET)" ]; then \
+		echo "FEHLER: BACKUP und TARGET müssen angegeben werden."; \
+		exit 1; \
+	fi
+	sudo bash $(SCRIPTS)/rollback.sh --restore "$(BACKUP)" "$(TARGET)"
 
 detect-os: ## Erkennt das Betriebssystem
 	bash $(SCRIPTS)/detect_os.sh

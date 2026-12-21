@@ -1,27 +1,167 @@
 #!/usr/bin/env python3
-import argparse, json
-from linux_setup_backend import run_provision, get_latest
+import argparse, json, os, subprocess, sys
+from pathlib import Path
+
+# gui/ lives at the repo root; make it importable when run as a script.
+REPO_ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(REPO_ROOT))
+
+from linux_setup_backend import run_provision, get_latest, run_plan
+from gui.consent import format_plan, format_applied
+import settings
+
+SCRIPTS_DIR = REPO_ROOT / "scripts"
+PROCESSES_REPORT = os.path.expanduser("~/tmp/linux_setup_processes_report.json")
+COMPLIANCE_REPORT = os.path.expanduser("~/tmp/linux_setup_compliance_report.json")
+
+
+def _print_report(path):
+    try:
+        with open(path, encoding="utf-8") as f:
+            print(f.read())
+    except OSError:
+        print(json.dumps({"findings": [], "info": "no report yet"}))
+
+
+def _summarize_report(path):
+    try:
+        with open(path, encoding="utf-8") as f:
+            doc = json.load(f)
+        findings = doc.get("findings", [])
+        print(f"Findings: {len(findings)}")
+        for f_ in findings[:20]:
+            print(f"  [{f_.get('severity', '?').upper()}] {f_.get('title', '?')}")
+    except (OSError, json.JSONDecodeError):
+        print("No report available yet.")
+
+
+def _confirm_before_apply(profile):
+    """Preview + explicit consent on interactive terminals (issue #86).
+
+    Non-interactive runs (pipes, CI) proceed without prompting; use
+    --yes to skip the prompt explicitly in automation.
+    """
+    if not sys.stdin.isatty():
+        return True
+    plan = run_plan(profile)
+    print(format_plan(plan))
+    print()
+    answer = input("Apply these changes with root privileges? [y/N] ")
+    if answer.strip().lower() not in ("y", "yes"):
+        print("Cancelled — nothing was changed.")
+        return False
+    return True
+
 
 def main():
     p = argparse.ArgumentParser()
     sub = p.add_subparsers(dest="cmd", required=True)
 
     a = sub.add_parser("audit");  a.add_argument("--profile", default="desktop"); a.add_argument("--quick", action="store_true")
-    h = sub.add_parser("harden"); h.add_argument("--profile", default="desktop")
-    f = sub.add_parser("fix");    f.add_argument("fix_id")
+    h = sub.add_parser("harden"); h.add_argument("--profile", default="desktop"); h.add_argument("--yes", action="store_true")
+    f = sub.add_parser("fix");    f.add_argument("fix_id"); f.add_argument("--yes", action="store_true")
+    pl = sub.add_parser("plan");  pl.add_argument("--profile", default="desktop"); pl.add_argument("--json", action="store_true")
 
     sub.add_parser("latest")
 
+    pr = sub.add_parser("processes"); pr.add_argument("--json", action="store_true")
+    rb = sub.add_parser("rollback")
+    rb.add_argument("action", choices=["list", "restore"])
+    rb.add_argument("backup", nargs="?")
+    rb.add_argument("target", nargs="?")
+    co = sub.add_parser("compliance")
+    co.add_argument("--profile", default="cis"); co.add_argument("--json", action="store_true")
+
+    c = sub.add_parser("config")
+    c.add_argument("action", choices=["list", "get", "set"])
+    c.add_argument("key", nargs="?")
+    c.add_argument("value", nargs="?")
+
     args = p.parse_args()
+    if args.cmd == "processes":
+        cmd = ["bash", str(SCRIPTS_DIR / "verify-processes.sh")]
+        allowlist = REPO_ROOT / "security" / "config" / "process-allowlist"
+        if allowlist.exists():
+            cmd += ["--allowlist", str(allowlist)]
+        proc = subprocess.run(cmd)
+        if args.json:
+            _print_report(PROCESSES_REPORT)
+        else:
+            _summarize_report(PROCESSES_REPORT)
+        exit(proc.returncode)
+    if args.cmd == "rollback":
+        cmd = ["bash", str(SCRIPTS_DIR / "rollback.sh")]
+        if args.action == "list":
+            cmd += ["--list"]
+        else:
+            if not args.backup or not args.target:
+                print("rollback restore needs BACKUP and TARGET", file=sys.stderr)
+                exit(2)
+            cmd += ["--restore", args.backup, args.target]
+        proc = subprocess.run(cmd)
+        exit(proc.returncode)
+    if args.cmd == "compliance":
+        cmd = ["bash", str(SCRIPTS_DIR / "compliance-scan.sh"), "--profile", args.profile]
+        proc = subprocess.run(cmd)
+        if args.json:
+            _print_report(COMPLIANCE_REPORT)
+        else:
+            _summarize_report(COMPLIANCE_REPORT)
+        exit(proc.returncode)
+    if args.cmd == "config":
+        store = settings.user_store()
+        if args.action == "list":
+            for k, v in sorted(store.as_dict().items()):
+                print(f"{k} = {json.dumps(v)}")
+            return
+        if not args.key:
+            print("config get/set needs a key", file=sys.stderr)
+            exit(2)
+        if args.action == "get":
+            try:
+                print(json.dumps(store.get(args.key)))
+            except KeyError as e:
+                print(str(e), file=sys.stderr)
+                exit(2)
+            return
+        # set: parse the value as JSON, fall back to a plain string
+        if args.value is None:
+            print("config set needs a value", file=sys.stderr)
+            exit(2)
+        try:
+            value = json.loads(args.value)
+        except json.JSONDecodeError:
+            value = args.value
+        try:
+            store.set(args.key, value)
+        except (KeyError, ValueError) as e:
+            print(str(e), file=sys.stderr)
+            exit(2)
+        store.save()
+        print(f"{args.key} = {json.dumps(store.get(args.key))}")
+        return
+    if args.cmd == "plan":
+        plan = run_plan(args.profile)
+        if args.json:
+            print(json.dumps(plan, indent=2))
+        else:
+            print(format_plan(plan))
+        return
     if args.cmd == "audit":
         ok, meta = run_provision("audit", profile=args.profile, quick=args.quick)
     elif args.cmd == "harden":
+        if not args.yes and not _confirm_before_apply(args.profile):
+            return
         ok, meta = run_provision("harden", profile=args.profile)
     elif args.cmd == "fix":
+        if not args.yes and not _confirm_before_apply("desktop"):
+            return
         ok, meta = run_provision("fix", profile=args.fix_id, quick=False)
     else:
         print(json.dumps(get_latest(), indent=2)); return
 
+    print(format_applied(meta))
+    print()
     print(json.dumps(meta, indent=2))
     exit(0 if meta.get("ok") else 1)
 

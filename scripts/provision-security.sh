@@ -12,7 +12,7 @@ TARGET=""
 
 while [[ $# -gt 0 ]]; do
   case $1 in
-    audit|harden|fix) MODE="$1" ;;
+    audit|harden|fix|plan) MODE="$1" ;;
     --profile) PROFILE="$2"; shift ;;
     --quick) QUICK=true ;;
     --fix) TARGET="$2"; shift ;;  # for "fix --fix id"
@@ -21,6 +21,11 @@ while [[ $# -gt 0 ]]; do
 done
 
 set -euo pipefail
+
+# Shared helpers (backup_config etc., issue #70). Sourced before the
+# script's own log/warn/die definitions below so those take precedence.
+# shellcheck source=./common.sh
+source "$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)/common.sh"
 
 LOG_DIR="/var/log/linux-setup"
 TS="$(date +%F_%H%M%S)"
@@ -37,16 +42,21 @@ else
 fi
 
 SUMMARY_MD="$USER_HOME/linux-setup-report/latest.md"
-mkdir -p "$LOG_DIR" "$(dirname "$SUMMARY_MD")"
 
-# Ensure the user can read the report directory/file
-chown -R "${SUDO_USER:-root}":"${SUDO_USER:-root}" "$(dirname "$SUMMARY_MD")" || true
+# plan mode is read-only and runs without root: no log dirs, no report
+# writes, no output tee (issue #86).
+if [[ "$MODE" != "plan" ]]; then
+  mkdir -p "$LOG_DIR" "$(dirname "$SUMMARY_MD")"
 
-# Record all output (stdout + stderr) to both console and log file
-exec > >(tee -a "$LOG_FILE") 2>&1
+  # Ensure the user can read the report directory/file
+  chown -R "${SUDO_USER:-root}":"${SUDO_USER:-root}" "$(dirname "$SUMMARY_MD")" || true
 
-# Initialize JSON
-echo '{}' > "$JSON_FILE"
+  # Record all output (stdout + stderr) to both console and log file
+  exec > >(tee -a "$LOG_FILE") 2>&1
+
+  # Initialize JSON
+  echo '{}' > "$JSON_FILE"
+fi
 
 # Helper: set JSON key (supports dotted paths via jq)
 json_set() {
@@ -78,8 +88,10 @@ log()  { printf '\033[1;34m== %s\033[0m\n' "$*"; }
 warn() { printf '\033[1;33m!! %s\033[0m\n' "$*" >&2; }
 die()  { printf '\033[1;31m!! %s\033[0m\n' "$*" >&2; exit 1; }
 
-# --- root check
-[[ ${EUID:-$(id -u)} -eq 0 ]] || die "Run as root: sudo bash $0"
+# --- root check (plan mode is read-only and needs no root)
+if [[ "$MODE" != "plan" ]]; then
+  [[ ${EUID:-$(id -u)} -eq 0 ]] || die "Run as root: sudo bash $0"
+fi
 
 # --- repo paths
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
@@ -87,6 +99,106 @@ REPO_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
 SEC_DIR="${REPO_ROOT}/security"
 CFG_DIR="${SEC_DIR}/config"
 SYS_DIR="${SEC_DIR}/systemd"
+
+# --- profile (issues #71, #73): defaults, then the profile file overrides
+ENABLE_FALCO=true
+ENABLE_AIDE=true
+UFW_DEFAULT_OUTGOING=allow
+PROFILE_FILE="${SEC_DIR}/profiles/${PROFILE}.conf"
+if [[ ! -f "$PROFILE_FILE" ]]; then
+  die "Unknown profile: $PROFILE (available: desktop, server, minimal)"
+fi
+# shellcheck source=/dev/null
+source "$PROFILE_FILE"
+log "Profile: $PROFILE (falco=$ENABLE_FALCO aide=$ENABLE_AIDE outgoing=$UFW_DEFAULT_OUTGOING)"
+
+# --- plan mode (issue #86): read-only preview of what harden would do.
+# Emits a JSON action plan for the GUI/CLI consent flow; changes nothing.
+if [[ "$MODE" == "plan" ]]; then
+  PLAN_OUT="${LS_PLAN_OUT:-${HOME}/tmp/linux_setup_plan.json}"
+  mkdir -p -- "$(dirname -- "$PLAN_OUT")"
+  PLAN_TMP="$(mktemp -d)"
+  plan_cleanup() { rm -rf -- "$PLAN_TMP"; }
+  trap plan_cleanup EXIT
+  ACTIONS="$PLAN_TMP/actions.tsv"
+  : > "$ACTIONS"
+  plan_add() { printf '%s\t%s\t%s\t%s\n' "$1" "$2" "$3" "$4" >> "$ACTIONS"; }
+
+  PLAN_PKGS=(lynis rkhunter chkrootkit ufw fail2ban lsof iproute2 logrotate mailutils auditd audispd-plugins unattended-upgrades apt-listchanges apparmor apparmor-utils)
+  if [[ "$ENABLE_FALCO" == "true" ]]; then PLAN_PKGS+=(falco); fi
+  if [[ "$ENABLE_AIDE" == "true" ]]; then PLAN_PKGS+=(aide); fi
+  for p in "${PLAN_PKGS[@]}"; do
+    if ! pkg_installed "$p"; then plan_add package "$p" install ""; fi
+  done
+
+  plan_config() {
+    local src="$1" dst="$2"
+    [[ -f "$src" ]] || return 0
+    if [[ ! -f "$dst" ]]; then
+      plan_add config "$dst" create "$src"
+    elif cmp -s "$src" "$dst"; then
+      plan_add config "$dst" unchanged "$src"
+    else
+      plan_add config "$dst" update "$src"
+    fi
+  }
+  plan_config "${CFG_DIR}/fail2ban/jail.local" /etc/fail2ban/jail.d/linux-setup.local
+  plan_config "${CFG_DIR}/audit.rules" /etc/audit/rules.d/linux-setup.rules
+  plan_config "${CFG_DIR}/sysctl-hardening.conf" /etc/sysctl.d/99-linux-setup.conf
+  plan_config "${CFG_DIR}/ssh/00-linux-setup.conf" /etc/ssh/sshd_config.d/00-linux-setup.conf
+  if [[ "$ENABLE_FALCO" == "true" ]]; then
+    plan_config "${CFG_DIR}/falco_rules_local.yaml" /etc/falco/falco_rules.local.yaml
+    plan_add service falco enable "install-falco.sh selects the unit"
+  fi
+  if [[ "$ENABLE_AIDE" == "true" ]]; then
+    plan_config "${CFG_DIR}/aide.conf" /etc/aide/aide.conf
+    plan_add database aide-baseline initialize "baseline database if missing"
+  fi
+
+  for s in auditd fail2ban apparmor; do
+    if systemctl is-active --quiet "$s" 2>/dev/null; then
+      plan_add service "$s" already-active ""
+    else
+      plan_add service "$s" enable ""
+    fi
+  done
+  plan_add timer security-check.timer install-enable "daily 07:00, root-owned scripts"
+
+  plan_add firewall ufw apply "allow OpenSSH (before enabling)"
+  plan_add firewall ufw apply "enable"
+  plan_add firewall ufw apply "default deny incoming"
+  if [[ "$UFW_DEFAULT_OUTGOING" == "deny" ]]; then
+    plan_add firewall ufw apply "default deny outgoing"
+    plan_add firewall ufw apply "allow out 53"
+    plan_add firewall ufw apply "allow out 80/tcp"
+    plan_add firewall ufw apply "allow out 443/tcp"
+    plan_add firewall ufw apply "allow out 123/udp"
+  else
+    plan_add firewall ufw apply "default allow outgoing"
+  fi
+
+  python3 - "$PLAN_OUT" "$ACTIONS" "$PROFILE" <<'PY'
+import json, sys
+
+out_path, actions_path, profile = sys.argv[1], sys.argv[2], sys.argv[3]
+actions = []
+with open(actions_path, encoding="utf-8") as f:
+    for line in f:
+        parts = line.rstrip("\n").split("\t")
+        if len(parts) != 4:
+            continue
+        t, target, action, detail = parts
+        entry = {"type": t, "target": target, "action": action}
+        if detail:
+            entry["detail"] = detail
+        actions.append(entry)
+doc = {"mode": "plan", "profile": profile, "actions": actions}
+with open(out_path, "w", encoding="utf-8") as f:
+    json.dump(doc, f, ensure_ascii=False, indent=2)
+PY
+  log "Plan written to $PLAN_OUT ($(wc -l < "$ACTIONS") actions)"
+  exit 0
+fi
 
 # --- OS detection
 PM=""
@@ -107,13 +219,23 @@ json_set "mode" "$MODE"
 install_apt() {
   export DEBIAN_FRONTEND=noninteractive
   apt update -y
-  apt install -y lynis rkhunter chkrootkit ufw fail2ban lsof iproute2 logrotate mailutils auditd audispd-plugins
+  apt install -y lynis rkhunter chkrootkit ufw fail2ban lsof iproute2 logrotate mailutils auditd audispd-plugins unattended-upgrades apt-listchanges apparmor apparmor-utils
 }
 
 # --- provisioning: only harden changes the system; audit is read-only
 if [[ "$MODE" == "harden" ]]; then
   log "Installing packages…"
   install_apt
+
+  # Automatic security updates (issue #67): enable what dpkg-reconfigure
+  # would set, idempotently.
+  log "Enabling automatic security updates (unattended-upgrades)"
+  install -d -m 0755 /etc/apt/apt.conf.d
+  cat >/etc/apt/apt.conf.d/20auto-upgrades <<'EOF'
+APT::Periodic::Update-Package-Lists "1";
+APT::Periodic::Unattended-Upgrade "1";
+EOF
+  chmod 0644 /etc/apt/apt.conf.d/20auto-upgrades
 
   # --- baseline config
   log "Preparing log directory"
@@ -123,19 +245,65 @@ if [[ "$MODE" == "harden" ]]; then
   cat >/etc/default/linux-setup <<EOF
 LS_REPO="${REPO_ROOT}"
 LOG_DIR="${LOG_DIR}"
+LS_PROFILE="${PROFILE}"
 EOF
   chmod 0644 /etc/default/linux-setup
 
   # Fail2ban
   if [[ -f "${CFG_DIR}/fail2ban/jail.local" ]]; then
     log "Installing Fail2ban jail.local"
+    backup_config /etc/fail2ban/jail.d/linux-setup.local >/dev/null
     install -D -m 0644 "${CFG_DIR}/fail2ban/jail.local" /etc/fail2ban/jail.d/linux-setup.local
   fi
 
   # auditd
   if [[ -f "${CFG_DIR}/audit.rules" ]]; then
     log "Installing audit rules"
+    backup_config /etc/audit/rules.d/linux-setup.rules >/dev/null
     install -D -m 0640 "${CFG_DIR}/audit.rules" /etc/audit/rules.d/linux-setup.rules
+  fi
+
+  # sysctl baseline (issue #65; values follow dev-sec os-hardening, see #74)
+  if [[ -f "${CFG_DIR}/sysctl-hardening.conf" ]]; then
+    log "Installing sysctl hardening baseline"
+    backup_config /etc/sysctl.d/99-linux-setup.conf >/dev/null
+    install -D -m 0644 "${CFG_DIR}/sysctl-hardening.conf" /etc/sysctl.d/99-linux-setup.conf
+    sysctl --system || true
+  fi
+
+  # SSH baseline drop-in (issue #66; follows dev-sec ssh-hardening, see #74)
+  if [[ -f "${CFG_DIR}/ssh/00-linux-setup.conf" ]]; then
+    log "Installing SSH baseline drop-in"
+    backup_config /etc/ssh/sshd_config.d/00-linux-setup.conf >/dev/null
+    install -D -m 0644 "${CFG_DIR}/ssh/00-linux-setup.conf" /etc/ssh/sshd_config.d/00-linux-setup.conf
+    if sshd -t; then
+      systemctl reload sshd || true
+    else
+      warn "sshd -t failed with baseline drop-in; removing it again"
+      rm -f /etc/ssh/sshd_config.d/00-linux-setup.conf
+    fi
+  fi
+
+  # Falco runtime detection (issue #68): deploy local rules first, then
+  # install and enable via the dedicated installer. Without this, harden
+  # left runtime behavioral detection absent. Skipped in minimal profile.
+  if [[ "$ENABLE_FALCO" == "true" ]]; then
+    if [[ -f "${CFG_DIR}/falco_rules_local.yaml" ]]; then
+      log "Installing Falco local rules"
+      install -D -m 0644 "${CFG_DIR}/falco_rules_local.yaml" /etc/falco/falco_rules.local.yaml
+    fi
+    log "Installing and enabling Falco"
+    if ! bash "${SCRIPT_DIR}/install-falco.sh"; then
+      warn "Falco installation failed; runtime detection may be absent"
+    fi
+  fi
+
+  # AIDE file integrity monitoring (issue #75). Skipped in minimal profile.
+  if [[ "$ENABLE_AIDE" == "true" ]]; then
+    log "Installing AIDE file integrity monitoring"
+    if ! bash "${SCRIPT_DIR}/install-aide.sh"; then
+      warn "AIDE installation failed; file integrity monitoring may be absent"
+    fi
   fi
 
   # --- UFW
@@ -144,7 +312,16 @@ EOF
   ufw allow OpenSSH || true
   ufw --force enable || true
   ufw default deny incoming
-  ufw default allow outgoing
+  if [[ "$UFW_DEFAULT_OUTGOING" == "deny" ]]; then
+    # Egress filtering (issue #73): allow DNS, HTTP/HTTPS, NTP only.
+    ufw default deny outgoing
+    ufw allow out 53
+    ufw allow out 80/tcp
+    ufw allow out 443/tcp
+    ufw allow out 123/udp
+  else
+    ufw default allow outgoing
+  fi
 
   # Record UFW status as findings entries in the shared array schema.
   # (Previously findings.ufw.* made .findings an object, which broke
@@ -153,42 +330,29 @@ EOF
   json_append "findings" '{"id":"ufw.openssh_allowed","title":"OpenSSH allowed before enabling UFW","severity":"info","status":"ok","source":"ufw"}'
 
   # --- systemd units
+  # Install the timer-executed scripts to a root-owned location (issue #63):
+  # the daily root timer must not run scripts from a user-writable checkout.
+  LS_LIB="/usr/local/lib/linux-setup/scripts"
+  log "Installing timer scripts to $LS_LIB (root-owned)"
+  install -d -m 0755 -o root -g root "$LS_LIB"
+  install -m 0755 -o root -g root "${SCRIPT_DIR}/verify-security.sh" "$LS_LIB/verify-security.sh"
+  install -m 0644 -o root -g root "${SCRIPT_DIR}/common.sh" "$LS_LIB/common.sh"
+
   SERVICE_DST="/etc/systemd/system/security-check.service"
   TIMER_DST="/etc/systemd/system/security-check.timer"
 
+  # Single source of truth: security/systemd/ (issue #69). The same units
+  # are installed by install-security.sh and install-security-timer.sh.
   log "Installing systemd units"
-  cat >"${SERVICE_DST}" <<'EOF'
-[Unit]
-Description=Linux-Setup Security Report
-Wants=network-online.target
-After=network-online.target
-[Service]
-Type=oneshot
-EnvironmentFile=/etc/default/linux-setup
-WorkingDirectory=${LS_REPO}/scripts
-ExecStart=/usr/bin/env bash ${LS_REPO}/scripts/verify-security.sh
-StandardOutput=append:${LOG_DIR}/security_check_%Y-%m-%d.log
-StandardError=append:${LOG_DIR}/security_check_%Y-%m-%d.log
-User=root
-EOF
-
-  cat >"${TIMER_DST}" <<'EOF'
-[Unit]
-Description=Daily security verification
-[Timer]
-OnCalendar=*-*-* 07:00:00
-Persistent=true
-RandomizedDelaySec=10m
-[Install]
-WantedBy=timers.target
-EOF
+  install -D -m 0644 "${SYS_DIR}/security-check.service" "${SERVICE_DST}"
+  install -D -m 0644 "${SYS_DIR}/security-check.timer" "${TIMER_DST}"
 
   systemctl daemon-reload
   systemctl enable --now security-check.timer
 
   # --- services
   log "Enabling services"
-  systemctl enable --now auditd fail2ban
+  systemctl enable --now auditd fail2ban apparmor
 
   # --- baselines
   log "Updating rkhunter signatures"
@@ -266,11 +430,15 @@ if [[ "$MODE" == "fix" && -n "$TARGET" ]]; then
       ;;
     ssh.password_auth_enabled)
       log "Fix: Disabling SSH password authentication"
-      cp -a /etc/ssh/sshd_config "/etc/ssh/sshd_config.bak.$(date +%F_%H%M%S)"
+      SSHD_BAK="$(backup_config /etc/ssh/sshd_config)"
       sudo sed -i 's/#\?PasswordAuthentication.*/PasswordAuthentication no/' /etc/ssh/sshd_config
       if ! sudo sshd -t; then
         warn "sshd -t validation failed, keeping previous config"
-        cp -a "/etc/ssh/sshd_config.bak.$(date +%F_%H%M%S)" /etc/ssh/sshd_config 2>/dev/null || true
+        if [[ -f "$SSHD_BAK" ]]; then
+          cp -a "$SSHD_BAK" /etc/ssh/sshd_config
+        else
+          warn "Backup $SSHD_BAK missing; cannot restore previous sshd_config"
+        fi
         json_add "fix_applied" "false"
         json_add "fix_error" "sshd validation failed"
       else

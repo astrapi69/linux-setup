@@ -2,14 +2,44 @@
 
 ## Configuration
 
-- `/etc/default/linux-setup` — global vars (`LS_REPO`, `LOG_DIR`), written by the provisioner
+- `/etc/default/linux-setup` — global vars (`LS_REPO`, `LOG_DIR`, `LS_PROFILE`), written by the provisioner
 
 ## Profiles
 
-The provisioner accepts a `--profile` argument (default: `desktop`), but there are currently **no profile definition files** in the repository. The directory `security/profiles/` does not exist. Profile-specific behavior beyond the default string is tracked in issue #10.
+Profiles are defined in `security/profiles/<name>.conf` and applied by
+`provision-security.sh --profile <name>` (default: `desktop`):
+
+| Profile | Falco | AIDE | UFW outgoing |
+|---------|-------|------|--------------|
+| `desktop` (default) | ✅ | ✅ | allow (usability-first) |
+| `server` | ✅ | ✅ | **deny** + allowlist (DNS, HTTP/HTTPS, NTP) |
+| `minimal` | ❌ | ❌ | allow |
+
+All profiles keep the core hardening: UFW, fail2ban, auditd, sysctl and
+SSH baselines, automatic updates, and the audit tooling.
+
+Unknown profile names are rejected. The selected profile is recorded in
+the JSON report and in `/etc/default/linux-setup` (`LS_PROFILE`).
+
+## Settings
+
+The GUI has a **Settings** dialog (issue #88) with two tabs:
+
+- **General** (user-level, no root): default profile, refresh interval,
+  auto-open report, notifications, preview-before-read-only-actions.
+  Stored in `~/.config/linux-setup/settings.json`.
+- **System** (root-level, via the D-Bus daemon): automatic updates, timer
+  schedule, mail recipient, process allowlist, expected listeners.
+  Stored in `/etc/linux-setup/settings.json`. Changes show **old → new**
+  and require explicit confirmation, then polkit authentication.
+
+Root-change consent (preview + confirm + polkit) is **not disableable**.
+
+CLI: `linux-setup config list|get|set` manages the user-level store.
 
 ## Backups
 
-Config backups are not yet automated; `/var/backups/linux-setup/` is referenced in the wiki but not created by any script.
+Before any config change the previous file is copied to
+`/var/backups/linux-setup/` — see [🔄 Rollback & Recovery](Rollback-&-Recovery).
 
 ➡️ Next: [📅 Scheduling & Automation](Scheduling-&-Automation)

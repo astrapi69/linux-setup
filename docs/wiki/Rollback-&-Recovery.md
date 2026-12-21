@@ -1,13 +1,26 @@
 # 🔄 Rollback & Recovery — Undo or Restore Changes
 
-> ⚠️ **Not implemented yet:** the provisioner does not create backups. Nothing in `scripts/` or `security/` writes to `/var/backups/linux-setup/`, and there is no `--profile minimal` behavior (the `--profile` flag is only recorded in the JSON report). Restore manually from your own backups, for example copies you made before running the provisioner.
+Before any config change, `provision-security.sh` copies the previous file
+to `/var/backups/linux-setup/<name>_<timestamp>` (root-owned, mode 0700)
+via the `backup_config` helper. Covered: SSH fix, SSH baseline drop-in,
+sysctl baseline, Fail2ban jail, auditd rules.
 
-## Restore Example (manual backup)
+## List backups
 
 ```bash
-sudo cp /path/to/your/backup/sshd_config /etc/ssh/sshd_config
-sudo sshd -t && sudo systemctl reload sshd
+sudo bash scripts/rollback.sh --list
 ```
+
+## Restore a backup
+
+```bash
+sudo bash scripts/rollback.sh --restore \
+  /var/backups/linux-setup/sshd_config_2026-01-01_070000 /etc/ssh/sshd_config
+```
+
+Restoring an `sshd_config` validates with `sshd -t` first: on failure the
+previous state is kept and the command exits non-zero; on success the SSH
+service is reloaded.
 
 ➡️ Verify integrity after a restore:
 
