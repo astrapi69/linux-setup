@@ -1,0 +1,14 @@
+[Unit]
+Description=linux-setup D-Bus security daemon
+After=dbus.service
+Requires=dbus.service
+
+[Service]
+Type=simple
+ExecStart=/usr/local/lib/linux-setup/venv/bin/python /usr/local/lib/linux-setup/backend/linux_setupd.py
+Restart=on-failure
+RestartSec=5
+User=root
+
+[Install]
+WantedBy=multi-user.target

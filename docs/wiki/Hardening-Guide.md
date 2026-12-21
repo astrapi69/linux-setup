@@ -47,4 +47,11 @@ backed up first — see [Rollback & Recovery](Rollback-&-Recovery.md)):
 ## 🗂️ Profiles
 See [Configuration & Profiles](Configuration-&-Profiles.md). `minimal` skips Falco/AIDE.
 
+## 🔌 D-Bus daemon deployment
+harden also deploys the GUI backend stack (issue #108):
+- polkit policy → `/usr/share/polkit-1/actions/org.astrapi.linux-setup.policy`
+- D-Bus conf → `/etc/dbus-1/system.d/org.astrapi.LinuxSetup1.conf`
+- backend (root-owned) → `/usr/local/lib/linux-setup/backend/` + venv with `dbus-next`
+- `linux-setupd.service` (canonical unit in `security/systemd/`) installed and enabled
+
 ➡️ **Next:** [🔍 Audit & Reporting](Audit-&-Reporting.md)
