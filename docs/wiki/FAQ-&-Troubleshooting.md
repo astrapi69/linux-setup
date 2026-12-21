@@ -88,7 +88,7 @@ To generate a report manually without re-running the full setup:
 
 ```bash
 sudo bash scripts/verify-security-json.sh
-jq -r '.summary' /tmp/linux_setup_security_report.json > ~/linux-setup-report/latest.md
+jq -r '.summary' ~/tmp/linux_setup_security_report.json > ~/linux-setup-report/latest.md
 ```
 
 ---
