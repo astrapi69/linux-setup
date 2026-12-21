@@ -273,6 +273,9 @@ while true; do
     "services"   "Service actions (status/start/stop/enable/disable)" \
     "logs"       "View security/falco/fail2ban logs" \
     "falco-val"  "Validate local Falco rules" \
+    "processes"  "Check running processes for suspicious indicators" \
+    "compliance" "Run CIS compliance scan (OpenSCAP, if installed)" \
+    "rollback"   "List config backups (restore via CLI)" \
     "exit"       "Quit" 3>&1 1>&2 2>&3) || exit 0
 
   case "$CHOICE" in
@@ -284,6 +287,9 @@ while true; do
     services) action_services_menu ;;
     logs)     action_logs_menu ;;
     falco-val)action_validate_falco_rules ;;
+    processes)run_cmd "Process Check" bash "$SCRIPT_DIR/verify-processes.sh" ;;
+    compliance)run_cmd "Compliance Scan" bash "$SCRIPT_DIR/compliance-scan.sh" ;;
+    rollback) run_cmd "Config Backups" bash "$SCRIPT_DIR/rollback.sh" --list ;;
     exit)     exit 0 ;;
   esac
 done

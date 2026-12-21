@@ -17,7 +17,7 @@ setup() {
   local tui="$REPO_ROOT/scripts/linux-setup-ui.sh"
   grep -q "verify-processes.sh" "$tui"
   grep -q "compliance-scan.sh" "$tui"
-  grep -q "rollback.sh --list" "$tui"
+  grep -q 'rollback.sh" --list' "$tui"
 }
 
 @test "wiki CLI reference has a capability matrix" {

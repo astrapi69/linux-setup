@@ -35,10 +35,12 @@ class MainWindow(QtWidgets.QWidget):
         # Buttons
         btn_row = QtWidgets.QHBoxLayout()
         self.btn_audit = QtWidgets.QPushButton("Run Quick Audit")
+        self.btn_processes = QtWidgets.QPushButton("Check Processes")
         self.btn_harden = QtWidgets.QPushButton("Apply All Safe Fixes")
         self.btn_open_report = QtWidgets.QPushButton("Open Full Report")
         self.btn_settings = QtWidgets.QPushButton("Settings")
         btn_row.addWidget(self.btn_audit)
+        btn_row.addWidget(self.btn_processes)
         btn_row.addWidget(self.btn_harden)
         btn_row.addWidget(self.btn_open_report)
         btn_row.addWidget(self.btn_settings)
@@ -46,6 +48,7 @@ class MainWindow(QtWidgets.QWidget):
 
         # Connect buttons
         self.btn_audit.clicked.connect(lambda: asyncio.create_task(self.run_audit()))
+        self.btn_processes.clicked.connect(lambda: asyncio.create_task(self.run_process_check()))
         self.btn_harden.clicked.connect(lambda: asyncio.create_task(self.apply_all_safe()))
         self.btn_open_report.clicked.connect(self.open_report)
         self.btn_settings.clicked.connect(self.open_settings)
@@ -132,11 +135,38 @@ class MainWindow(QtWidgets.QWidget):
         except Exception as e:
             self.status_label.setText(f"❌ Fix failed: {e}")
 
+    def _default_profile(self):
+        # Use the configured default profile (issue #78, settings #88).
+        try:
+            import sys
+            from pathlib import Path
+
+            sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "backend"))
+            import settings
+
+            return settings.user_store().get("profile.default")
+        except Exception:
+            return "desktop"
+
+    async def run_process_check(self):
+        self.status_label.setText("Checking running processes...")
+        try:
+            report = await self.client.process_check()
+        except Exception as e:
+            self.status_label.setText(f"❌ Process check failed: {e}")
+            return
+        findings = report.get("findings", [])
+        self.display_findings(findings)
+        self.status_label.setText(
+            f"✅ Process check: {report.get('checked', '?')} processes | {len(findings)} findings"
+        )
+
     async def apply_all_safe(self):
         # Preview -> explicit consent -> apply -> outcome report (issue #86).
+        profile = self._default_profile()
         self.status_label.setText("Preparing preview...")
         try:
-            plan = await self.client.preview(profile="desktop")
+            plan = await self.client.preview(profile=profile)
         except Exception as e:
             self.status_label.setText(f"❌ Preview failed: {e}")
             return
@@ -154,7 +184,7 @@ class MainWindow(QtWidgets.QWidget):
             return
         self.status_label.setText("Applying (authentication may be required)...")
         try:
-            meta = await self.client.harden(profile="desktop")
+            meta = await self.client.harden(profile=profile)
         except Exception as e:
             self.status_label.setText(f"❌ Harden failed: {e}")
             return
@@ -170,7 +200,7 @@ class MainWindow(QtWidgets.QWidget):
 
     async def run_audit(self):
         self.status_label.setText("Running quick audit...")
-        await self.client.audit(profile="desktop", quick=True)
+        await self.client.audit(profile=self._default_profile(), quick=True)
         asyncio.create_task(self.load_latest())
 
     def open_settings(self):

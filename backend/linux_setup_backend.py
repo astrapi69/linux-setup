@@ -65,6 +65,35 @@ def run_plan(profile: str = "desktop"):
             pass
 
 
+def run_process_check():
+    """Read-only process snapshot check (issues #58, #78).
+
+    Runs verify-processes.sh and returns the parsed findings report.
+    Never raises; errors come back as {"error": ...}.
+    """
+    repo = pathlib.Path(__file__).resolve().parents[1]
+    script = repo / "scripts" / "verify-processes.sh"
+    if not script.exists():
+        return {"error": "verify-processes.sh not found", "findings": []}
+    fd, report_path = tempfile.mkstemp(suffix=".json", prefix="linux-setup-proc-")
+    os.close(fd)
+    cmd = ["bash", str(script), "--json-out", report_path]
+    allowlist = repo / "security" / "config" / "process-allowlist"
+    if allowlist.exists():
+        cmd += ["--allowlist", str(allowlist)]
+    try:
+        subprocess.run(cmd, capture_output=True, text=True, timeout=120)
+        with open(report_path, encoding="utf-8") as f:
+            return json.load(f)
+    except Exception as e:
+        return {"error": str(e), "findings": []}
+    finally:
+        try:
+            os.unlink(report_path)
+        except OSError:
+            pass
+
+
 def run_provision(mode: str, profile: str = "", quick: bool=False):
     """
     Calls scripts/provision-security.sh with proper flags.
