@@ -115,6 +115,30 @@ else
 fi
 echo
 
+# ---------- Sysctl baseline (issue #65) ----------
+echo "== Checking sysctl baseline =="
+SYSCTL_CONF="${LS_SYSCTL_CONF:-/etc/sysctl.d/99-linux-setup.conf}"
+if [[ ! -f "$SYSCTL_CONF" ]]; then
+  SYSCTL_CONF="${SCRIPT_DIR}/../security/config/sysctl-hardening.conf"
+fi
+sysctl_deviations=()
+if [[ -f "$SYSCTL_CONF" ]] && command -v sysctl >/dev/null 2>&1; then
+  while read -r key expected; do
+    [[ -n "$key" ]] || continue
+    actual="$(sysctl -n "$key" 2>/dev/null || echo missing)"
+    if [[ "$actual" != "$expected" ]]; then
+      sysctl_deviations+=("$(printf '%s\t%s\t%s' "$key" "$actual" "$expected")")
+      err "sysctl $key=$actual (expected $expected)"
+    fi
+  done < <(awk -F'=' '/^[a-z]/ {gsub(/[ \t]/,"",$1); gsub(/[ \t]/,"",$2); print $1, $2}' "$SYSCTL_CONF")
+  if ((${#sysctl_deviations[@]} == 0)); then
+    ok "sysctl baseline matches ($SYSCTL_CONF)"
+  fi
+else
+  warn "sysctl baseline not checkable (no config or sysctl binary)"
+fi
+echo
+
 # ---------- Summary ----------
 echo "== Summary =="
 ((${#ok_pkgs[@]}))          && ok   "Installed packages: ${ok_pkgs[*]}"
@@ -142,7 +166,12 @@ TMPDIR="$(mktemp -d)"
 cleanup() { rm -rf -- "$TMPDIR"; }
 trap cleanup EXIT
 
-write_list() { : >"$1"; shift || true; for item in "$@"; do printf '%s\n' "$item" >>"$1"; done; }
+write_list() {
+  local file="$1"
+  shift || true
+  : >"$file"
+  for item in "$@"; do printf '%s\n' "$item" >>"$file"; done
+}
 
 printf '%s' "$(os_id)" > "$TMPDIR/distro.txt"
 printf '%s' "$(pm_detect)"     > "$TMPDIR/pm.txt"
@@ -154,6 +183,7 @@ write_list "$TMPDIR/missing_bins.txt"     "${missing_bins[@]}"
 write_list "$TMPDIR/services_running.txt" "${services_running[@]}"
 write_list "$TMPDIR/services_stopped.txt" "${services_stopped[@]}"
 write_list "$TMPDIR/services_none.txt"    "${services_notfound[@]}"
+write_list "$TMPDIR/sysctl_deviations.txt" "${sysctl_deviations[@]}"
 
 printf '%s' "$falco_rules_validation" > "$TMPDIR/falco_val.txt"
 printf '%s' "$install_cmd"            > "$TMPDIR/install_cmd.txt"
@@ -198,6 +228,18 @@ doc = {
     "not_installed": read_list("services_none.txt"),
   },
   "falco_rules_validation": read_str("falco_val.txt") or "skipped",
+  "findings": [
+    {
+      "id": f"sysctl.{parts[0]}",
+      "title": f"sysctl {parts[0]}={parts[1]} (expected {parts[2]})",
+      "severity": "medium",
+      "status": "unfixed",
+      "source": "sysctl",
+    }
+    for line in read_list("sysctl_deviations.txt")
+    for parts in [line.split("\t")]
+    if len(parts) == 3
+  ],
   "commands": {
     "install_packages": (read_str("install_cmd.txt") or None),
     "enable_services":  read_list("enable_cmds.txt"),
@@ -218,7 +260,7 @@ fi
 
 # ---------- Exit code ----------
 rc=0
-if ((${#missing_pkgs[@]})) || ((${#services_stopped[@]})); then
+if ((${#missing_pkgs[@]})) || ((${#services_stopped[@]})) || ((${#sysctl_deviations[@]})); then
   rc=1
 fi
 exit "$rc"
