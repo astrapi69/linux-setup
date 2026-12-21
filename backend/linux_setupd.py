@@ -39,6 +39,9 @@ class LinuxSetupService(ServiceInterface):
         sender = auth.current_sender.get()
         if sender is not None:
             self._preview_hashes[sender] = _plan_hash(plan)
+            # Bounded store (issue #113): drop oldest entries.
+            while len(self._preview_hashes) > 256:
+                self._preview_hashes.pop(next(iter(self._preview_hashes)))
         return json.dumps(plan)
 
     @method()
