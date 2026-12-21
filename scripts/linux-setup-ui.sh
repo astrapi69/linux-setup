@@ -243,7 +243,7 @@ action_logs_menu() {
       if [[ -n "$last" ]]; then
         tail_file_box "Security Report: $(basename "$last")" "$last"
       else
-        "$WHIPTAIL_BIN" --msgbox "No reports found in /var/log/linux-setup/ yet.\nRun the report script:\n  sudo /usr/local/bin/security_check.sh" 12 90
+        "$WHIPTAIL_BIN" --msgbox "No reports found in /var/log/linux-setup/ yet.\nRun the report script:\n  sudo bash /usr/local/lib/linux-setup/scripts/verify-security.sh" 12 90
       fi
       ;;
     falco)    run_cmd "Falco logs"    bash -lc 'journalctl -u "falco*" --no-pager -n 300' ;;

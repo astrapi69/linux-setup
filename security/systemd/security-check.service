@@ -1,8 +1,13 @@
 [Unit]
 Description=Linux-Setup Security Report
-After=network.target
+Wants=network-online.target
+After=network-online.target
 
 [Service]
 Type=oneshot
-ExecStart=/usr/local/bin/security_check.sh
+EnvironmentFile=/etc/default/linux-setup
+WorkingDirectory=/usr/local/lib/linux-setup/scripts
+ExecStart=/usr/bin/env bash /usr/local/lib/linux-setup/scripts/verify-security.sh
+StandardOutput=append:${LOG_DIR}/security_check_%Y-%m-%d.log
+StandardError=append:${LOG_DIR}/security_check_%Y-%m-%d.log
 User=root

@@ -205,32 +205,11 @@ EOF
   SERVICE_DST="/etc/systemd/system/security-check.service"
   TIMER_DST="/etc/systemd/system/security-check.timer"
 
+  # Single source of truth: security/systemd/ (issue #69). The same units
+  # are installed by install-security.sh and install-security-timer.sh.
   log "Installing systemd units"
-  cat >"${SERVICE_DST}" <<'EOF'
-[Unit]
-Description=Linux-Setup Security Report
-Wants=network-online.target
-After=network-online.target
-[Service]
-Type=oneshot
-EnvironmentFile=/etc/default/linux-setup
-WorkingDirectory=/usr/local/lib/linux-setup/scripts
-ExecStart=/usr/bin/env bash /usr/local/lib/linux-setup/scripts/verify-security.sh
-StandardOutput=append:${LOG_DIR}/security_check_%Y-%m-%d.log
-StandardError=append:${LOG_DIR}/security_check_%Y-%m-%d.log
-User=root
-EOF
-
-  cat >"${TIMER_DST}" <<'EOF'
-[Unit]
-Description=Daily security verification
-[Timer]
-OnCalendar=*-*-* 07:00:00
-Persistent=true
-RandomizedDelaySec=10m
-[Install]
-WantedBy=timers.target
-EOF
+  install -D -m 0644 "${SYS_DIR}/security-check.service" "${SERVICE_DST}"
+  install -D -m 0644 "${SYS_DIR}/security-check.timer" "${TIMER_DST}"
 
   systemctl daemon-reload
   systemctl enable --now security-check.timer

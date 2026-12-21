@@ -26,8 +26,8 @@ setup() {
 }
 
 @test "provision installs the unit from security/systemd (single source of truth)" {
-  run grep -c "security/systemd/security-check" "$REPO_ROOT/scripts/provision-security.sh"
-  [ "$output" -ge 1 ]
+  run grep -Fc 'SYS_DIR}/security-check' "$REPO_ROOT/scripts/provision-security.sh"
+  [ "$output" -ge 2 ]
   # no inline ExecStart heredoc anymore
   run grep -c "^ExecStart=" "$REPO_ROOT/scripts/provision-security.sh"
   [ "$output" = "0" ]

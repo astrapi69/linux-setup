@@ -44,9 +44,12 @@ teardown() {
   [ "$status" -eq 0 ]
 }
 
-# --- C6: install-security-timer.sh copies security_check.sh -----------
-@test "install-security-timer.sh installs security_check.sh to /usr/local/bin" {
-  run grep -q "/usr/local/bin/security_check.sh" "$REPO_ROOT/scripts/install-security-timer.sh"
+# --- C6: install-security-timer.sh installs the executed scripts ------
+# Contract updated by issue #69 (timer consolidation): the canonical unit
+# executes /usr/local/lib/linux-setup/scripts/verify-security.sh (#63),
+# not the legacy /usr/local/bin/security_check.sh.
+@test "install-security-timer.sh installs verify scripts to the root-owned path" {
+  run grep -q "/usr/local/lib/linux-setup/scripts/verify-security.sh" "$REPO_ROOT/scripts/install-security-timer.sh"
   [ "$status" -eq 0 ]
 }
 
