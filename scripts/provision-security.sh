@@ -391,6 +391,7 @@ EOF
   log "Installing timer scripts to $LS_LIB (root-owned)"
   install -d -m 0755 -o root -g root "$LS_LIB"
   install -m 0755 -o root -g root "${SCRIPT_DIR}/verify-security.sh" "$LS_LIB/verify-security.sh"
+  install -m 0755 -o root -g root "${SCRIPT_DIR}/verify-security-json.sh" "$LS_LIB/verify-security-json.sh"
   install -m 0644 -o root -g root "${SCRIPT_DIR}/common.sh" "$LS_LIB/common.sh"
 
   SERVICE_DST="/etc/systemd/system/security-check.service"

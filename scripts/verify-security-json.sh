@@ -189,7 +189,17 @@ echo
 # ---------- AIDE file integrity (issue #75) ----------
 echo "== Checking AIDE file integrity =="
 AIDE_DB="${LS_AIDE_DB:-/var/lib/aide/aide.db}"
-AIDE_REPORT="${LS_AIDE_REPORT:-${HOME}/tmp/linux_setup_aide_report.json}"
+# Prefer an explicit report; fall back to the system-wide root-produced
+# report (issue #112), then the user path.
+AIDE_REPORT="${LS_AIDE_REPORT:-}"
+if [[ -z "$AIDE_REPORT" || ! -f "$AIDE_REPORT" ]]; then
+  SYS_AIDE_REPORT="${LS_AIDE_SYSTEM_REPORT:-/var/lib/linux-setup/reports/aide_report.json}"
+  if [[ -f "$SYS_AIDE_REPORT" ]]; then
+    AIDE_REPORT="$SYS_AIDE_REPORT"
+  else
+    AIDE_REPORT="${AIDE_REPORT:-${HOME}/tmp/linux_setup_aide_report.json}"
+  fi
+fi
 COMPLIANCE_REPORT="${LS_COMPLIANCE_REPORT:-${HOME}/tmp/linux_setup_compliance_report.json}"
 aide_missing_db=0
 if command -v aide >/dev/null 2>&1; then
