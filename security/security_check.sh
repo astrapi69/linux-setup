@@ -14,7 +14,7 @@ if [[ -f "$SECURITY_ENV" ]]; then
 fi
 
 # Helper functions
-section() { printf "\n===== %s =====\n" "$1" >&2; }
+section() { printf "\n===== %s =====\n" "$1"; }
 have()    { command -v "$1" >/dev/null 2>&1; }
 
 # Start report
@@ -105,7 +105,7 @@ have()    { command -v "$1" >/dev/null 2>&1; }
         }
         {
             for (i = min_index; i <= length(level_array); i++) {
-                if ($0 ~ "\\[" level_array[i] "\\]") {
+                if ($0 ~ "\\[?" level_array[i] "\\]?") {
                     print
                     next
                 }
