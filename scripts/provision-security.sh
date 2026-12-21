@@ -22,6 +22,11 @@ done
 
 set -euo pipefail
 
+# Shared helpers (backup_config etc., issue #70). Sourced before the
+# script's own log/warn/die definitions below so those take precedence.
+# shellcheck source=./common.sh
+source "$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)/common.sh"
+
 LOG_DIR="/var/log/linux-setup"
 TS="$(date +%F_%H%M%S)"
 LOG_FILE="$LOG_DIR/provision-security_${TS}.log"
@@ -139,18 +144,21 @@ EOF
   # Fail2ban
   if [[ -f "${CFG_DIR}/fail2ban/jail.local" ]]; then
     log "Installing Fail2ban jail.local"
+    backup_config /etc/fail2ban/jail.d/linux-setup.local >/dev/null
     install -D -m 0644 "${CFG_DIR}/fail2ban/jail.local" /etc/fail2ban/jail.d/linux-setup.local
   fi
 
   # auditd
   if [[ -f "${CFG_DIR}/audit.rules" ]]; then
     log "Installing audit rules"
+    backup_config /etc/audit/rules.d/linux-setup.rules >/dev/null
     install -D -m 0640 "${CFG_DIR}/audit.rules" /etc/audit/rules.d/linux-setup.rules
   fi
 
   # sysctl baseline (issue #65; values follow dev-sec os-hardening, see #74)
   if [[ -f "${CFG_DIR}/sysctl-hardening.conf" ]]; then
     log "Installing sysctl hardening baseline"
+    backup_config /etc/sysctl.d/99-linux-setup.conf >/dev/null
     install -D -m 0644 "${CFG_DIR}/sysctl-hardening.conf" /etc/sysctl.d/99-linux-setup.conf
     sysctl --system || true
   fi
@@ -158,6 +166,7 @@ EOF
   # SSH baseline drop-in (issue #66; follows dev-sec ssh-hardening, see #74)
   if [[ -f "${CFG_DIR}/ssh/00-linux-setup.conf" ]]; then
     log "Installing SSH baseline drop-in"
+    backup_config /etc/ssh/sshd_config.d/00-linux-setup.conf >/dev/null
     install -D -m 0644 "${CFG_DIR}/ssh/00-linux-setup.conf" /etc/ssh/sshd_config.d/00-linux-setup.conf
     if sshd -t; then
       systemctl reload sshd || true
@@ -300,8 +309,7 @@ if [[ "$MODE" == "fix" && -n "$TARGET" ]]; then
       ;;
     ssh.password_auth_enabled)
       log "Fix: Disabling SSH password authentication"
-      SSHD_BAK="/etc/ssh/sshd_config.bak.$(date +%F_%H%M%S)"
-      cp -a /etc/ssh/sshd_config "$SSHD_BAK"
+      SSHD_BAK="$(backup_config /etc/ssh/sshd_config)"
       sudo sed -i 's/#\?PasswordAuthentication.*/PasswordAuthentication no/' /etc/ssh/sshd_config
       if ! sudo sshd -t; then
         warn "sshd -t validation failed, keeping previous config"

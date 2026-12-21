@@ -91,3 +91,16 @@ SERVICES=(
 )
 
 BINARIES=(falco lynis rkhunter chkrootkit ufw fail2ban-client auditctl ss lsof mail)
+
+# backup_config <path> — copy a config file to the backup dir before it is
+# changed (issue #70). Prints the created backup path; missing files are
+# skipped silently. LS_BACKUP_DIR overrides the location (test seam).
+backup_config() {
+  local src="$1"
+  [[ -f "$src" ]] || return 0
+  local dir="${LS_BACKUP_DIR:-/var/backups/linux-setup}"
+  install -d -m 0700 "$dir"
+  local dst="$dir/$(basename -- "$src")_$(date +%F_%H%M%S)"
+  cp -a -- "$src" "$dst"
+  printf '%s\n' "$dst"
+}

@@ -53,6 +53,7 @@ EOF
 teardown() {
   sudo cp -a "$ORIG" /etc/ssh/sshd_config
   sudo rm -f /etc/ssh/sshd_config.bak.2026-01-01_*
+  sudo rm -f /var/backups/linux-setup/sshd_config_2026-01-01_*
   rm -rf "$STUB"
 }
 
