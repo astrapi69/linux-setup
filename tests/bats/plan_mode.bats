@@ -70,10 +70,23 @@ run_plan() {
 }
 
 @test "plan changes nothing on the system" {
+  # Other harden tests may have created these files already; the invariant
+  # is that plan leaves the state exactly as it was.
+  local f
+  for f in /etc/sysctl.d/99-linux-setup.conf /etc/ssh/sshd_config.d/00-linux-setup.conf; do
+    if [[ -f "$f" ]]; then
+      cp -a "$f" "$FIXTURE/$(basename "$f").before"
+    fi
+  done
   run_plan
   [ "$status" -eq 0 ]
-  [ ! -f /etc/sysctl.d/99-linux-setup.conf ]
-  [ ! -f /etc/ssh/sshd_config.d/00-linux-setup.conf ]
+  for f in /etc/sysctl.d/99-linux-setup.conf /etc/ssh/sshd_config.d/00-linux-setup.conf; do
+    if [[ -f "$FIXTURE/$(basename "$f").before" ]]; then
+      cmp "$FIXTURE/$(basename "$f").before" "$f"
+    else
+      [ ! -f "$f" ]
+    fi
+  done
 }
 
 @test "plan rejects unknown profiles" {
