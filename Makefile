@@ -16,7 +16,7 @@ TESTS_BATS := $(REPO_ROOT)/tests/bats
 TESTS_PYTHON := $(REPO_ROOT)/tests/python
 
 .PHONY: help test test-bats test-python lint lint-shellcheck lint-shfmt lint-syntax \
-        audit harden fix verify verify-json detect-os install-timer install-stack \
+        audit harden fix verify verify-json verify-processes detect-os install-timer install-stack \
         gui clean ci deps
 
 .DEFAULT_GOAL := help
@@ -99,6 +99,9 @@ verify: ## Führt verify-security.sh aus (menschenlesbarer Bericht)
 
 verify-json: ## Führt verify-security-json.sh aus (JSON-Bericht)
 	bash $(SCRIPTS)/verify-security-json.sh --json-out /tmp/linux_setup_security_report.json
+
+verify-processes: ## Prüft laufende Prozesse auf verdächtige Indikatoren (Issue #58)
+	bash $(SCRIPTS)/verify-processes.sh --allowlist $(CURDIR)/security/config/process-allowlist
 
 detect-os: ## Erkennt das Betriebssystem
 	bash $(SCRIPTS)/detect_os.sh
