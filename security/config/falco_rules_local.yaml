@@ -20,8 +20,8 @@
 # - Keep IP literals quoted when used as strings (fd.sip compares to strings)
 - macro: known_safe_outbound_connections
   condition: >
-    (fd.sport in (53, 123)) or
-    ((fd.sport in (80, 443)) and (fd.sip in ("127.0.0.1", "::1"))) or
+    (fd.dport in (53, 123)) or
+    ((fd.dport in (80, 443)) and (fd.sip in ("127.0.0.1", "::1"))) or
     (fd.name in (
       "ntp.ubuntu.com:123",
       "security.ubuntu.com:80",
@@ -38,7 +38,7 @@
   condition: >
     evt.type = connect and
     fd.type in (ipv4, ipv6) and
-    (system_procs or proc.pname pmatch (/usr/sbin/*, /usr/lib/*)) and
+    (system_procs or proc.exepath pmatch (/usr/sbin/*, /usr/lib/*)) and
     not (known_safe_outbound_connections)
   output: "Unexpected outbound connection from system service (cmd=%proc.cmdline conn=%fd.name user=%user.name parent=%proc.pname)"
   priority: WARNING
@@ -83,7 +83,7 @@
     (proc.name in (systemd, sshd, cron, crond, dbus-daemon, rsyslogd, systemd-networkd) or
      proc.pname in (systemd, cron, crond, dbus-daemon, rsyslogd)) and
     fd.sip != "127.0.0.1" and fd.sip != "::1" and
-    not (fd.sport in (53, 123)) and
+    not (fd.dport in (53, 123)) and
     not (known_safe_outbound_connections)
   output: "ALERT: root service outbound (pid=%proc.pid proc=%proc.name cmd=%proc.cmdline dst=%fd.sip:%fd.sport parent=%proc.pname)"
   priority: WARNING
