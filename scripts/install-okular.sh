@@ -66,7 +66,7 @@ else
 fi
 
 # Ask user if they want to install additional format support
-echo "Soll die erweiterte Formatunterstützung installiert werden? ([Y]/n)"
+echo "Install extended format support? ([Y]/n)"
 read -r INSTALL_EXTRA
 
 # Set default value if no input
@@ -93,7 +93,7 @@ if [[ "${INSTALL_EXTRA^^}" == "Y" ]]; then
         fi
     done
 else
-    info "Erweiterte Formatunterstützung wird nicht installiert."
+    info "Extended format support will not be installed."
 fi
 
 # Exit if all packages are already installed
@@ -152,9 +152,9 @@ esac
 info "Verifying Okular and its extensions installation..."
 for component in "${TO_INSTALL[@]}"; do
     if check_installed "$component"; then
-        info "✅ $component installed successfully."
+        info "$component installed successfully."
     else
-        warning "❌ $component installation failed or not available."
+        warning "$component installation failed or not available."
     fi
 done
 
