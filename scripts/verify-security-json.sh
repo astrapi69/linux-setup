@@ -186,6 +186,23 @@ else
 fi
 echo
 
+# ---------- AIDE file integrity (issue #75) ----------
+echo "== Checking AIDE file integrity =="
+AIDE_DB="${LS_AIDE_DB:-/var/lib/aide/aide.db}"
+AIDE_REPORT="${LS_AIDE_REPORT:-${HOME}/tmp/linux_setup_aide_report.json}"
+aide_missing_db=0
+if command -v aide >/dev/null 2>&1; then
+  if [[ ! -f "$AIDE_DB" ]]; then
+    aide_missing_db=1
+    err "AIDE database not initialized ($AIDE_DB); run scripts/install-aide.sh"
+  else
+    ok "AIDE database present ($AIDE_DB)"
+  fi
+else
+  warn "aide not installed; skipping file integrity check"
+fi
+echo
+
 # ---------- Summary ----------
 echo "== Summary =="
 ((${#ok_pkgs[@]}))          && ok   "Installed packages: ${ok_pkgs[*]}"
@@ -235,6 +252,8 @@ write_list "$TMPDIR/ssh_deviations.txt" "${ssh_deviations[@]}"
 write_list "$TMPDIR/updates_deviations.txt" "${updates_deviations[@]}"
 
 printf '%s' "$falco_rules_validation" > "$TMPDIR/falco_val.txt"
+printf '%s' "$aide_missing_db" > "$TMPDIR/aide_missing_db.txt"
+printf '%s' "$AIDE_REPORT" > "$TMPDIR/aide_report_path.txt"
 printf '%s' "$install_cmd"            > "$TMPDIR/install_cmd.txt"
 write_list "$TMPDIR/enable_cmds.txt"  "${enable_cmds[@]}"
 write_list "$TMPDIR/start_cmds.txt"   "${start_cmds[@]}"
@@ -259,6 +278,26 @@ def read_list(name):
         return []
     with open(p, 'r', encoding='utf-8', errors='replace') as f:
         return [line.rstrip('\n') for line in f if line.rstrip('\n') != ""]
+
+aide_findings = []
+if read_str("aide_missing_db.txt") == "1":
+    aide_findings.append({
+        "id": "aide.not_initialized",
+        "title": "AIDE database not initialized",
+        "severity": "medium",
+        "status": "unfixed",
+        "source": "aide",
+    })
+aide_report_path = read_str("aide_report_path.txt")
+if aide_report_path and os.path.exists(aide_report_path):
+    try:
+        with open(aide_report_path, encoding="utf-8") as af:
+            aide_doc = json.load(af)
+        aide_report_findings = aide_doc.get("findings", [])
+        if isinstance(aide_report_findings, list):
+            aide_findings.extend(aide_report_findings)
+    except Exception:
+        pass
 
 doc = {
   "os":               read_str("distro.txt"),
@@ -310,7 +349,7 @@ doc = {
     for line in read_list("updates_deviations.txt")
     for parts in [line.split("\t")]
     if len(parts) == 3
-  ],
+  ] + aide_findings,
   "commands": {
     "install_packages": (read_str("install_cmd.txt") or None),
     "enable_services":  read_list("enable_cmds.txt"),
@@ -331,7 +370,7 @@ fi
 
 # ---------- Exit code ----------
 rc=0
-if ((${#missing_pkgs[@]})) || ((${#services_stopped[@]})) || ((${#sysctl_deviations[@]})) || ((${#ssh_deviations[@]})) || ((${#updates_deviations[@]})); then
+if ((${#missing_pkgs[@]})) || ((${#services_stopped[@]})) || ((${#sysctl_deviations[@]})) || ((${#ssh_deviations[@]})) || ((${#updates_deviations[@]})) || ((aide_missing_db)); then
   rc=1
 fi
 exit "$rc"
