@@ -107,13 +107,23 @@ json_set "mode" "$MODE"
 install_apt() {
   export DEBIAN_FRONTEND=noninteractive
   apt update -y
-  apt install -y lynis rkhunter chkrootkit ufw fail2ban lsof iproute2 logrotate mailutils auditd audispd-plugins
+  apt install -y lynis rkhunter chkrootkit ufw fail2ban lsof iproute2 logrotate mailutils auditd audispd-plugins unattended-upgrades apt-listchanges
 }
 
 # --- provisioning: only harden changes the system; audit is read-only
 if [[ "$MODE" == "harden" ]]; then
   log "Installing packages…"
   install_apt
+
+  # Automatic security updates (issue #67): enable what dpkg-reconfigure
+  # would set, idempotently.
+  log "Enabling automatic security updates (unattended-upgrades)"
+  install -d -m 0755 /etc/apt/apt.conf.d
+  cat >/etc/apt/apt.conf.d/20auto-upgrades <<'EOF'
+APT::Periodic::Update-Package-Lists "1";
+APT::Periodic::Unattended-Upgrade "1";
+EOF
+  chmod 0644 /etc/apt/apt.conf.d/20auto-upgrades
 
   # --- baseline config
   log "Preparing log directory"

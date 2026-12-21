@@ -18,7 +18,9 @@ setup() {
 }
 
 teardown() {
-  sudo rm -f /etc/apt/apt.conf.d/20auto-upgrades
+  if [[ -f /etc/apt/apt.conf.d/20auto-upgrades ]]; then
+    sudo rm -f /etc/apt/apt.conf.d/20auto-upgrades
+  fi
   rm -rf "$STUB"
 }
 
