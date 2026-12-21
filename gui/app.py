@@ -24,7 +24,22 @@ def main():
     client = BackendClient()
 
     async def run():
-        await client.connect()
+        try:
+            await client.connect()
+        except Exception as e:
+            QtWidgets.QMessageBox.critical(
+                None,
+                "linux-setup GUI",
+                "Cannot connect to the linux-setup daemon "
+                "(org.astrapi.LinuxSetup1) on the system bus.\n\n"
+                f"Reason: {e}\n\n"
+                "The daemon is installed and started by:\n"
+                "  sudo bash scripts/provision-security.sh harden\n\n"
+                "Or start it manually (as root, dbus-next required):\n"
+                "  sudo /usr/local/lib/linux-setup/venv/bin/python \\\n"
+                "    /usr/local/lib/linux-setup/backend/linux_setupd.py",
+            )
+            return
         window = MainWindow(client)
         window.show()
         while window.isVisible():
