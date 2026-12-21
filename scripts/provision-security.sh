@@ -167,6 +167,18 @@ EOF
     fi
   fi
 
+  # Falco runtime detection (issue #68): deploy local rules first, then
+  # install and enable via the dedicated installer. Without this, harden
+  # left runtime behavioral detection absent.
+  if [[ -f "${CFG_DIR}/falco_rules_local.yaml" ]]; then
+    log "Installing Falco local rules"
+    install -D -m 0644 "${CFG_DIR}/falco_rules_local.yaml" /etc/falco/falco_rules.local.yaml
+  fi
+  log "Installing and enabling Falco"
+  if ! bash "${SCRIPT_DIR}/install-falco.sh"; then
+    warn "Falco installation failed; runtime detection may be absent"
+  fi
+
   # --- UFW
   log "Configuring UFW"
   # Allow OpenSSH before enabling the firewall to avoid lockout on remote hosts.
