@@ -21,6 +21,11 @@ setup() {
 
 teardown() {
   sudo rm -rf /usr/local/lib/linux-setup/gui
+  # Restore the invariant other tests rely on: harden here re-installs
+  # the Falco rules that falco_provisioning's teardown removed.
+  if [[ -f /etc/falco/falco_rules.local.yaml ]]; then
+    sudo rm -f /etc/falco/falco_rules.local.yaml
+  fi
   rm -rf "$STUB"
 }
 

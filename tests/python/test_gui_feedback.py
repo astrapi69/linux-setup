@@ -44,6 +44,8 @@ def test_gui_has_central_progress_and_error_display():
     src = (REPO_ROOT / "gui" / "main_window.py").read_text(encoding="utf-8")
     assert "def display_error" in src
     assert "def _begin_action" in src
+    # error cards render plain text (no &#x27; escaping artifacts)
+    assert "TextFormat.PlainText" in src
     # every action handler must surface errors centrally
     for handler in ("run_audit", "run_process_check", "run_aide_check",
                     "run_compliance_scan", "open_backups", "apply_all_safe",

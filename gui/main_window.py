@@ -83,7 +83,9 @@ class MainWindow(QtWidgets.QWidget):
         """Central error card instead of a silent status line (issue #120)."""
         self.status_label.setText("❌ Action failed")
         self.clear_findings()
-        label = QtWidgets.QLabel(f"❌ {html.escape(str(text))}")
+        label = QtWidgets.QLabel(str(text))
+        # Plain text: no HTML escaping artifacts like &#x27; (issue #120).
+        label.setTextFormat(QtCore.Qt.TextFormat.PlainText)
         label.setWordWrap(True)
         label.setStyleSheet("color: red; font-size: 14px;")
         self.findings_layout.addWidget(label)
