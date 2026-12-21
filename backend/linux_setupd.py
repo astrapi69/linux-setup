@@ -4,7 +4,7 @@ import hashlib
 import json
 from dbus_next.errors import DBusError
 from dbus_next.service import ServiceInterface, method
-from linux_setup_backend import run_provision, get_latest, run_plan
+from linux_setup_backend import run_provision, get_latest, run_plan, run_process_check
 import auth
 import settings
 
@@ -36,6 +36,11 @@ class LinuxSetupService(ServiceInterface):
         if sender is not None:
             self._preview_hashes[sender] = _plan_hash(plan)
         return json.dumps(plan)
+
+    @method()
+    async def ProcessCheck(self) -> 's':
+        # Read-only process snapshot check (issues #58, #78): no polkit needed.
+        return json.dumps(run_process_check())
 
     @method()
     async def Audit(self, profile: 's', quick: 'b') -> 's':
