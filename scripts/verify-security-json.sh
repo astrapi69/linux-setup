@@ -139,6 +139,33 @@ else
 fi
 echo
 
+# ---------- SSH baseline (issue #66) ----------
+echo "== Checking SSH baseline =="
+ssh_deviations=()
+if command -v sshd >/dev/null 2>&1; then
+  SSHD_EFFECTIVE="$(sshd -T 2>/dev/null || true)"
+  if [[ -n "$SSHD_EFFECTIVE" ]]; then
+    for pair in "permitrootlogin no" "passwordauthentication no" "maxauthtries 3" "x11forwarding no"; do
+      key="${pair%% *}"
+      expected="${pair##* }"
+      actual="$(printf '%s\n' "$SSHD_EFFECTIVE" | awk -v k="$key" '$1 == k {print $2; exit}')"
+      [[ -n "$actual" ]] || actual="missing"
+      if [[ "$actual" != "$expected" ]]; then
+        ssh_deviations+=("$(printf '%s\t%s\t%s' "$key" "$actual" "$expected")")
+        err "sshd $key=$actual (expected $expected)"
+      fi
+    done
+    if ((${#ssh_deviations[@]} == 0)); then
+      ok "SSH baseline matches (sshd -T)"
+    fi
+  else
+    warn "sshd -T produced no output; skipping SSH baseline check"
+  fi
+else
+  warn "sshd not found; skipping SSH baseline check"
+fi
+echo
+
 # ---------- Summary ----------
 echo "== Summary =="
 ((${#ok_pkgs[@]}))          && ok   "Installed packages: ${ok_pkgs[*]}"
@@ -184,6 +211,7 @@ write_list "$TMPDIR/services_running.txt" "${services_running[@]}"
 write_list "$TMPDIR/services_stopped.txt" "${services_stopped[@]}"
 write_list "$TMPDIR/services_none.txt"    "${services_notfound[@]}"
 write_list "$TMPDIR/sysctl_deviations.txt" "${sysctl_deviations[@]}"
+write_list "$TMPDIR/ssh_deviations.txt" "${ssh_deviations[@]}"
 
 printf '%s' "$falco_rules_validation" > "$TMPDIR/falco_val.txt"
 printf '%s' "$install_cmd"            > "$TMPDIR/install_cmd.txt"
@@ -239,6 +267,17 @@ doc = {
     for line in read_list("sysctl_deviations.txt")
     for parts in [line.split("\t")]
     if len(parts) == 3
+  ] + [
+    {
+      "id": f"ssh.{parts[0]}",
+      "title": f"sshd {parts[0]}={parts[1]} (expected {parts[2]})",
+      "severity": "high" if parts[0] in ("permitrootlogin", "passwordauthentication") else "medium",
+      "status": "unfixed",
+      "source": "ssh",
+    }
+    for line in read_list("ssh_deviations.txt")
+    for parts in [line.split("\t")]
+    if len(parts) == 3
   ],
   "commands": {
     "install_packages": (read_str("install_cmd.txt") or None),
@@ -260,7 +299,7 @@ fi
 
 # ---------- Exit code ----------
 rc=0
-if ((${#missing_pkgs[@]})) || ((${#services_stopped[@]})) || ((${#sysctl_deviations[@]})); then
+if ((${#missing_pkgs[@]})) || ((${#services_stopped[@]})) || ((${#sysctl_deviations[@]})) || ((${#ssh_deviations[@]})); then
   rc=1
 fi
 exit "$rc"

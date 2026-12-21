@@ -145,6 +145,18 @@ EOF
     sysctl --system || true
   fi
 
+  # SSH baseline drop-in (issue #66; follows dev-sec ssh-hardening, see #74)
+  if [[ -f "${CFG_DIR}/ssh/00-linux-setup.conf" ]]; then
+    log "Installing SSH baseline drop-in"
+    install -D -m 0644 "${CFG_DIR}/ssh/00-linux-setup.conf" /etc/ssh/sshd_config.d/00-linux-setup.conf
+    if sshd -t; then
+      systemctl reload sshd || true
+    else
+      warn "sshd -t failed with baseline drop-in; removing it again"
+      rm -f /etc/ssh/sshd_config.d/00-linux-setup.conf
+    fi
+  fi
+
   # --- UFW
   log "Configuring UFW"
   # Allow OpenSSH before enabling the firewall to avoid lockout on remote hosts.
