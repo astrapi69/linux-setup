@@ -158,20 +158,20 @@ poetry install --with gui
 poetry run linux-setup-gui
 ```
 
-See the [Development Wiki](https://github.com/astrapi69/linux-setup/wiki/Development)
+See the [Development Wiki](docs/wiki/Development.md)
 for guidelines, dependency groups, and code structure.
 
 ---
 
 ## 🧠 Related Documentation
 
-Explore more in the [linux-setup Wiki](https://github.com/astrapi69/linux-setup/wiki):
+Explore more in the [linux-setup Wiki](docs/wiki/):
 
-* [⚡ Quick Start](https://github.com/astrapi69/linux-setup/wiki/Quick-Start)
-* [🔒 Security Verification, Falco & TUI](https://github.com/astrapi69/linux-setup/wiki/Security-Verification)
-* [🖥️ GUI Dashboard (Qt)](https://github.com/astrapi69/linux-setup/wiki/GUI-Dashboard-%28Qt%29)
-* [❓ FAQ & Troubleshooting](https://github.com/astrapi69/linux-setup/wiki/FAQ-&-Troubleshooting)
-* [🧑💻 Development](https://github.com/astrapi69/linux-setup/wiki/Development)
+* [⚡ Quick Start](docs/wiki/Quick-Start.md)
+* [🔒 Security Verification, Falco & TUI](docs/wiki/Security-Verification.md)
+* [🖥️ GUI Dashboard (Qt)](docs/wiki/GUI-Dashboard-(Qt).md)
+* [❓ FAQ & Troubleshooting](docs/wiki/FAQ-&-Troubleshooting.md)
+* [🧑💻 Development](docs/wiki/Development.md)
 
 ---
 
