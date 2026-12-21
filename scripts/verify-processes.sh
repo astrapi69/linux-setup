@@ -105,6 +105,18 @@ DAEMONS="nginx apache2 httpd mysqld mariadbd postgres redis-server memcached php
 SYSTEM_PREFIXES=(/usr/ /bin/ /sbin/ /lib/ /lib64/ /opt/ /snap/ /nix/store/)
 EXPECTED_LISTENERS="sshd systemd-resolve systemd-resolved cupsd avahi-daemon dnsmasq named nginx apache2 httpd master postgres mysqld mariadbd redis-server docker-proxy rootlesskit"
 
+# Merge system settings (issue #109): allowlist entries and expected
+# listeners from /etc/linux-setup/settings.json (LS_SETTINGS_FILE seam).
+SETTINGS_FILE="${LS_SETTINGS_FILE:-/etc/linux-setup/settings.json}"
+if [[ -f "$SETTINGS_FILE" ]] && command -v jq >/dev/null 2>&1; then
+  while IFS= read -r entry; do
+    [[ -n "$entry" ]] && allow_entries+=("$entry")
+  done < <(jq -r '.["process.allowlist"][]?' "$SETTINGS_FILE" 2>/dev/null || true)
+  while IFS= read -r entry; do
+    [[ -n "$entry" ]] && EXPECTED_LISTENERS="$EXPECTED_LISTENERS $entry"
+  done < <(jq -r '.["listeners.expected"][]?' "$SETTINGS_FILE" 2>/dev/null || true)
+fi
+
 in_list() {
   local needle="$1" list="$2" item
   for item in $list; do
