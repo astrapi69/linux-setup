@@ -39,20 +39,20 @@ printf '2026-01-01_0000%02d\n' "\$n"
 EOF
   chmod +x "$STUB/date"
 
-  # fixture sshd_config (save and restore the original)
-  mkdir -p /etc/ssh
+  # fixture sshd_config (save and restore the original; needs root)
+  sudo mkdir -p /etc/ssh
   ORIG="$STUB/sshd_config.orig"
   if [[ -f /etc/ssh/sshd_config ]]; then
-    cp -a /etc/ssh/sshd_config "$ORIG"
+    sudo cp -a /etc/ssh/sshd_config "$ORIG"
   else
     : > "$ORIG"
   fi
-  printf 'PasswordAuthentication yes\n' > /etc/ssh/sshd_config
+  printf 'PasswordAuthentication yes\n' | sudo tee /etc/ssh/sshd_config >/dev/null
 }
 
 teardown() {
-  cp -a "$ORIG" /etc/ssh/sshd_config
-  rm -f /etc/ssh/sshd_config.bak.2026-01-01_*
+  sudo cp -a "$ORIG" /etc/ssh/sshd_config
+  sudo rm -f /etc/ssh/sshd_config.bak.2026-01-01_*
   rm -rf "$STUB"
 }
 
