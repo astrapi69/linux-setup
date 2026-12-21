@@ -1,21 +1,15 @@
 # 🔄 Rollback & Recovery — Undo or Restore Changes
 
-Each operation creates a backup in `/var/backups/linux-setup/`.
+> ⚠️ **Not implemented yet:** the provisioner does not create backups. Nothing in `scripts/` or `security/` writes to `/var/backups/linux-setup/`, and there is no `--profile minimal` behavior (the `--profile` flag is only recorded in the JSON report). Restore manually from your own backups, for example copies you made before running the provisioner.
 
-## Restore Example
-```bash
-sudo cp /var/backups/linux-setup/sshd_config_2025-10-15 /etc/ssh/sshd_config
-sudo systemctl reload sshd
-```
-
-Disable All Services (minimal mode)
------------------------------------
+## Restore Example (manual backup)
 
 ```bash
-sudo bash scripts/provision-security.sh --profile minimal
+sudo cp /path/to/your/backup/sshd_config /etc/ssh/sshd_config
+sudo sshd -t && sudo systemctl reload sshd
 ```
 
-➡️ Verify integrity after rollback:
+➡️ Verify integrity after a restore:
 
 ```bash
 bash scripts/verify-security-json.sh
