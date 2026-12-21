@@ -7,6 +7,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from linux_setup_backend import run_provision, get_latest, run_plan
 from gui.consent import format_plan, format_applied
+import settings
 
 
 def _confirm_before_apply(profile):
@@ -38,7 +39,44 @@ def main():
 
     sub.add_parser("latest")
 
+    c = sub.add_parser("config")
+    c.add_argument("action", choices=["list", "get", "set"])
+    c.add_argument("key", nargs="?")
+    c.add_argument("value", nargs="?")
+
     args = p.parse_args()
+    if args.cmd == "config":
+        store = settings.user_store()
+        if args.action == "list":
+            for k, v in sorted(store.as_dict().items()):
+                print(f"{k} = {json.dumps(v)}")
+            return
+        if not args.key:
+            print("config get/set needs a key", file=sys.stderr)
+            exit(2)
+        if args.action == "get":
+            try:
+                print(json.dumps(store.get(args.key)))
+            except KeyError as e:
+                print(str(e), file=sys.stderr)
+                exit(2)
+            return
+        # set: parse the value as JSON, fall back to a plain string
+        if args.value is None:
+            print("config set needs a value", file=sys.stderr)
+            exit(2)
+        try:
+            value = json.loads(args.value)
+        except json.JSONDecodeError:
+            value = args.value
+        try:
+            store.set(args.key, value)
+        except (KeyError, ValueError) as e:
+            print(str(e), file=sys.stderr)
+            exit(2)
+        store.save()
+        print(f"{args.key} = {json.dumps(store.get(args.key))}")
+        return
     if args.cmd == "plan":
         plan = run_plan(args.profile)
         if args.json:

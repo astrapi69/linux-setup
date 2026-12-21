@@ -39,3 +39,11 @@ class BackendClient:
     async def fix(self, fix_id: str):
         reply = await self.iface.call_fix(fix_id)
         return json.loads(reply)
+
+    async def get_settings(self):
+        reply = await self.iface.call_get_settings()
+        return json.loads(reply)
+
+    async def set_settings(self, key: str, value):
+        reply = await self.iface.call_set_settings(key, json.dumps(value))
+        return json.loads(reply)

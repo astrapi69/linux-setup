@@ -6,6 +6,7 @@ from dbus_next.errors import DBusError
 from dbus_next.service import ServiceInterface, method
 from linux_setup_backend import run_provision, get_latest, run_plan
 import auth
+import settings
 
 SERVICE = "org.astrapi.LinuxSetup1"
 OBJ_PATH = "/org/astrapi/LinuxSetup1"
@@ -61,6 +62,25 @@ class LinuxSetupService(ServiceInterface):
     @method()
     def GetLatest(self) -> 's':
         return json.dumps(get_latest())
+
+    @method()
+    def GetSettings(self) -> 's':
+        # Read-only system-level settings (issue #88).
+        return json.dumps(settings.system_store().as_dict())
+
+    @method()
+    async def SetSettings(self, key: 's', value_json: 's') -> 's':
+        # System-level change: polkit-guarded; the GUI shows old -> new and
+        # asks consent before calling (issue #86 flow).
+        await auth.require_authorization(self.bus)
+        store = settings.system_store()
+        try:
+            value = json.loads(value_json)
+            store.set(key, value)
+        except (KeyError, ValueError) as e:
+            raise DBusError("org.freedesktop.DBus.Error.InvalidArgs", str(e))
+        store.save()
+        return json.dumps(store.as_dict())
 
     @method()
     async def Fix(self, fix_id: 's') -> 's':
