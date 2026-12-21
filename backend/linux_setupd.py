@@ -7,6 +7,7 @@ from dbus_next.service import ServiceInterface, method
 from linux_setup_backend import (
     run_provision, get_latest, run_plan, run_process_check,
     run_aide_check, run_compliance_scan, list_backups, restore_backup,
+    apply_system_setting,
 )
 import auth
 import settings
@@ -109,6 +110,11 @@ class LinuxSetupService(ServiceInterface):
         except (KeyError, ValueError) as e:
             raise DBusError("org.freedesktop.DBus.Error.InvalidArgs", str(e))
         store.save()
+        # Apply the setting to the live system (issue #109).
+        try:
+            apply_system_setting(key, value)
+        except Exception as e:
+            raise DBusError("org.astrapi.LinuxSetup1.Error.ApplyFailed", str(e))
         return json.dumps(store.as_dict())
 
     @method()

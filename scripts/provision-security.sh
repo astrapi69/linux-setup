@@ -237,6 +237,40 @@ APT::Periodic::Unattended-Upgrade "1";
 EOF
   chmod 0644 /etc/apt/apt.conf.d/20auto-upgrades
 
+  # Apply system settings (issue #109): updates.auto, timer.schedule,
+  # mail.recipient from /etc/linux-setup/settings.json (LS_SETTINGS_FILE seam).
+  SETTINGS_FILE="${LS_SETTINGS_FILE:-/etc/linux-setup/settings.json}"
+  if [[ -f "$SETTINGS_FILE" ]] && command -v jq >/dev/null 2>&1; then
+    if [[ "$(jq -r 'if has("updates.auto") then .["updates.auto"] else true end' "$SETTINGS_FILE")" == "false" ]]; then
+      log "System settings: disabling automatic updates"
+      cat >/etc/apt/apt.conf.d/20auto-upgrades <<'EOF'
+APT::Periodic::Update-Package-Lists "0";
+APT::Periodic::Unattended-Upgrade "0";
+EOF
+    fi
+    if [[ "$(jq -r '.["timer.schedule"] // "daily-07:00"' "$SETTINGS_FILE")" == "weekly-sun-03:00" ]]; then
+      log "System settings: weekly timer schedule (Sun 03:00)"
+      install -d -m 0755 /etc/systemd/system/security-check.timer.d
+      cat >/etc/systemd/system/security-check.timer.d/override.conf <<'EOF'
+[Timer]
+OnCalendar=
+OnCalendar=Sun *-*-* 03:00:00
+EOF
+    fi
+    MAIL_RCPT="$(jq -r '.["mail.recipient"] // ""' "$SETTINGS_FILE")"
+    if [[ -n "$MAIL_RCPT" ]]; then
+      log "System settings: mail recipient"
+      SEC_ENV="${LS_SECURITY_ENV:-/etc/linux-setup/security.env}"
+      install -d -m 0755 "$(dirname -- "$SEC_ENV")"
+      touch "$SEC_ENV"
+      if grep -q "^CHKROOTKIT_MAIL_TO=" "$SEC_ENV"; then
+        sed -i "s|^CHKROOTKIT_MAIL_TO=.*|CHKROOTKIT_MAIL_TO=\"$MAIL_RCPT\"|" "$SEC_ENV"
+      else
+        echo "CHKROOTKIT_MAIL_TO=\"$MAIL_RCPT\"" >> "$SEC_ENV"
+      fi
+    fi
+  fi
+
   # --- baseline config
   log "Preparing log directory"
   install -d -m 0750 -o root -g adm "$LOG_DIR"
