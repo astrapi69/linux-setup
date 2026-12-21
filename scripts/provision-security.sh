@@ -107,7 +107,7 @@ json_set "mode" "$MODE"
 install_apt() {
   export DEBIAN_FRONTEND=noninteractive
   apt update -y
-  apt install -y lynis rkhunter chkrootkit ufw fail2ban lsof iproute2 logrotate mailutils auditd audispd-plugins unattended-upgrades apt-listchanges
+  apt install -y lynis rkhunter chkrootkit ufw fail2ban lsof iproute2 logrotate mailutils auditd audispd-plugins unattended-upgrades apt-listchanges apparmor apparmor-utils
 }
 
 # --- provisioning: only harden changes the system; audit is read-only
@@ -222,7 +222,7 @@ EOF
 
   # --- services
   log "Enabling services"
-  systemctl enable --now auditd fail2ban
+  systemctl enable --now auditd fail2ban apparmor
 
   # --- baselines
   log "Updating rkhunter signatures"
