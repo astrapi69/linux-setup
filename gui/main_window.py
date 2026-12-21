@@ -3,6 +3,7 @@ import asyncio
 import html
 import json
 import os
+import pwd
 import subprocess
 from PySide6 import QtWidgets, QtCore
 from .backend_client import BackendClient
@@ -127,7 +128,16 @@ class MainWindow(QtWidgets.QWidget):
         asyncio.create_task(self.load_latest())
 
     def open_report(self):
-        report_path = "/home/astrapi69/linux-setup-report/latest.md"
+        # Mirror the report path provision-security.sh computes for $USER_HOME.
+        sudo_user = os.environ.get("SUDO_USER")
+        if sudo_user and os.path.expanduser("~") == "/root":
+            try:
+                import pwd
+                report_path = pwd.getpwnam(sudo_user).pw_dir + "/linux-setup-report/latest.md"
+            except KeyError:
+                report_path = "/root/linux-setup-report/latest.md"
+        else:
+            report_path = os.path.expanduser("~/linux-setup-report/latest.md")
         if os.path.exists(report_path):
             subprocess.run(["xdg-open", report_path])
         else:
