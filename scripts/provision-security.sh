@@ -369,6 +369,14 @@ EOF
   LS_BASE="/usr/local/lib/linux-setup"
   install -d -m 0755 -o root -g root "$LS_BASE/backend"
   install -m 0644 -o root -g root "${REPO_ROOT}/backend/"*.py "$LS_BASE/backend/"
+  # Full scripts + security trees: the installed backend resolves them
+  # relative to its own location (issue #120).
+  install -d -m 0755 -o root -g root "$LS_BASE/scripts" "$LS_BASE/security"
+  cp -a "${REPO_ROOT}/scripts/." "$LS_BASE/scripts/"
+  cp -a "${REPO_ROOT}/security/." "$LS_BASE/security/"
+  chown -R root:root "$LS_BASE/scripts" "$LS_BASE/security"
+  find "$LS_BASE/scripts" -type d -exec chmod 0755 {} +
+  find "$LS_BASE/scripts" -type f -name '*.sh' -exec chmod 0755 {} +
   if [[ ! -x "$LS_BASE/venv/bin/python" ]]; then
     python3 -m venv "$LS_BASE/venv" || warn "daemon venv creation failed"
   fi
@@ -382,6 +390,9 @@ EOF
   install -D -m 0644 "${SYS_DIR}/linux-setupd.service" /etc/systemd/system/linux-setupd.service
   systemctl daemon-reload
   systemctl enable --now linux-setupd.service
+  # Restart so a previously running (stale) daemon picks up new methods
+  # and code (issue #120).
+  systemctl restart linux-setupd.service
   systemctl reload dbus 2>/dev/null || true
 
   # --- systemd units

@@ -71,15 +71,32 @@ class MainWindow(QtWidgets.QWidget):
             if child.widget():
                 child.widget().deleteLater()
 
+    def _begin_action(self, text):
+        """Central progress feedback while an action runs (issue #120)."""
+        self.status_label.setText(f"⏳ {text}...")
+        self.clear_findings()
+        label = QtWidgets.QLabel(f"⏳ {text} — please wait…")
+        label.setStyleSheet("color: gray; font-size: 14px;")
+        self.findings_layout.addWidget(label)
+
+    def display_error(self, text):
+        """Central error card instead of a silent status line (issue #120)."""
+        self.status_label.setText("❌ Action failed")
+        self.clear_findings()
+        label = QtWidgets.QLabel(f"❌ {html.escape(str(text))}")
+        label.setWordWrap(True)
+        label.setStyleSheet("color: red; font-size: 14px;")
+        self.findings_layout.addWidget(label)
+
     async def load_latest(self):
         try:
             data = await self.client.get_latest()
-            state = data.get("state", {})
+            state = data.get("state") or {}
             findings = state.get("findings", [])
             self.display_findings(findings)
             self.status_label.setText(f"✅ Last run: {state.get('ts', 'unknown')} | {len(findings)} findings")
         except Exception as e:
-            self.status_label.setText(f"❌ Failed to load report: {e}")
+            self.display_error(f"Failed to load report: {e}")
 
     def display_findings(self, findings):
         self.clear_findings()
@@ -141,7 +158,7 @@ class MainWindow(QtWidgets.QWidget):
             self.status_label.setText(f"✅ Applied fix: {fix_id}")
             asyncio.create_task(self.load_latest())  # refresh
         except Exception as e:
-            self.status_label.setText(f"❌ Fix failed: {e}")
+            self.display_error(f"Fix failed: {e}")
 
     def _default_profile(self):
         # Use the configured default profile (issue #78, settings #88).
@@ -157,11 +174,16 @@ class MainWindow(QtWidgets.QWidget):
             return "desktop"
 
     async def run_process_check(self):
-        self.status_label.setText("Checking running processes...")
+        self._begin_action("Checking running processes")
         try:
             report = await self.client.process_check()
         except Exception as e:
-            self.status_label.setText(f"❌ Process check failed: {e}")
+            self.display_error(f"Process check failed: {e}")
+            return
+        if report.get("error"):
+            self.display_error(
+                f"Process check: {report['error']}\n{report.get('stderr', '')}"
+            )
             return
         findings = report.get("findings", [])
         self.display_findings(findings)
@@ -170,22 +192,30 @@ class MainWindow(QtWidgets.QWidget):
         )
 
     async def run_aide_check(self):
-        self.status_label.setText("Running AIDE integrity check (can take a while)...")
+        self._begin_action("Running AIDE integrity check (can take a while)")
         try:
             report = await self.client.aide_check()
         except Exception as e:
-            self.status_label.setText(f"❌ AIDE check failed: {e}")
+            self.display_error(f"AIDE check failed: {e}")
+            return
+        if report.get("error"):
+            self.display_error(f"AIDE check: {report['error']}\n{report.get('stderr', '')}")
             return
         findings = report.get("findings", [])
         self.display_findings(findings)
         self.status_label.setText(f"✅ AIDE check: {len(findings)} findings")
 
     async def run_compliance_scan(self):
-        self.status_label.setText("Running compliance scan (can take a while)...")
+        self._begin_action("Running compliance scan (can take a while)")
         try:
             report = await self.client.compliance_scan()
         except Exception as e:
-            self.status_label.setText(f"❌ Compliance scan failed: {e}")
+            self.display_error(f"Compliance scan failed: {e}")
+            return
+        if report.get("error"):
+            self.display_error(
+                f"Compliance scan: {report['error']}\n{report.get('stderr', '')}"
+            )
             return
         findings = report.get("findings", [])
         self.display_findings(findings)
@@ -195,7 +225,10 @@ class MainWindow(QtWidgets.QWidget):
         try:
             data = await self.client.list_backups()
         except Exception as e:
-            self.status_label.setText(f"❌ Could not list backups: {e}")
+            self.display_error(f"Could not list backups: {e}")
+            return
+        if data.get("error"):
+            self.display_error(f"Could not list backups: {data['error']}")
             return
         backups = data.get("backups", [])
         if not backups:
@@ -243,11 +276,14 @@ class MainWindow(QtWidgets.QWidget):
     async def apply_all_safe(self):
         # Preview -> explicit consent -> apply -> outcome report (issue #86).
         profile = self._default_profile()
-        self.status_label.setText("Preparing preview...")
+        self._begin_action("Preparing preview")
         try:
             plan = await self.client.preview(profile=profile)
         except Exception as e:
-            self.status_label.setText(f"❌ Preview failed: {e}")
+            self.display_error(f"Preview failed: {e}")
+            return
+        if plan.get("error"):
+            self.display_error(f"Preview failed: {plan['error']}\n{plan.get('stderr', '')}")
             return
         box = QtWidgets.QMessageBox(self)
         box.setWindowTitle("Confirm system changes")
@@ -261,14 +297,16 @@ class MainWindow(QtWidgets.QWidget):
         if box.exec() != QtWidgets.QMessageBox.StandardButton.Ok:
             self.status_label.setText("Cancelled — nothing was changed.")
             return
-        self.status_label.setText("Applying (authentication may be required)...")
+        self._begin_action("Applying (authentication may be required)")
         try:
             meta = await self.client.harden(profile=profile)
         except Exception as e:
-            self.status_label.setText(f"❌ Harden failed: {e}")
+            self.display_error(f"Harden failed: {e}")
             return
         self._show_applied_report(meta)
-        asyncio.create_task(self.load_latest())
+        findings = meta.get("findings", [])
+        self.display_findings(findings)
+        self.status_label.setText(f"✅ Harden finished: {len(findings)} findings")
 
     def _show_applied_report(self, meta):
         report = QtWidgets.QMessageBox(self)
@@ -278,9 +316,15 @@ class MainWindow(QtWidgets.QWidget):
         report.exec()
 
     async def run_audit(self):
-        self.status_label.setText("Running quick audit...")
-        await self.client.audit(profile=self._default_profile(), quick=True)
-        asyncio.create_task(self.load_latest())
+        self._begin_action("Running quick audit")
+        try:
+            meta = await self.client.audit(profile=self._default_profile(), quick=True)
+        except Exception as e:
+            self.display_error(f"Audit failed: {e}")
+            return
+        findings = meta.get("findings", [])
+        self.display_findings(findings)
+        self.status_label.setText(f"✅ Audit finished: {len(findings)} findings")
 
     def open_settings(self):
         from .settings_dialog import SettingsDialog
