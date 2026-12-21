@@ -138,6 +138,13 @@ EOF
     install -D -m 0640 "${CFG_DIR}/audit.rules" /etc/audit/rules.d/linux-setup.rules
   fi
 
+  # sysctl baseline (issue #65; values follow dev-sec os-hardening, see #74)
+  if [[ -f "${CFG_DIR}/sysctl-hardening.conf" ]]; then
+    log "Installing sysctl hardening baseline"
+    install -D -m 0644 "${CFG_DIR}/sysctl-hardening.conf" /etc/sysctl.d/99-linux-setup.conf
+    sysctl --system || true
+  fi
+
   # --- UFW
   log "Configuring UFW"
   # Allow OpenSSH before enabling the firewall to avoid lockout on remote hosts.
