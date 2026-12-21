@@ -238,3 +238,19 @@ bash scripts/install-security.sh
 
 With this workflow — **TUI or CLI** — you get a **reproducible, verifiable** Linux security baseline for dev boxes, homelabs, and production hosts. 🚀
 
+
+---
+
+## 📋 Optional: CIS/STIG Compliance Scan (OpenSCAP)
+
+Opt-in, not part of default hardening (issue #76):
+
+```bash
+bash scripts/install-openscap.sh          # scanner + SCAP content
+bash scripts/compliance-scan.sh --profile cis
+```
+
+Failed rules become findings (`source: openscap`) in
+`~/tmp/linux_setup_compliance_report.json`; `verify-security-json.sh`
+merges the last report, so results surface in the GUI and reports.
+Parse an existing XCCDF results file with `--parse-only <results.xml>`.
