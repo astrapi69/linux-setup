@@ -16,7 +16,7 @@ import pytest
 REPO_ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO_ROOT / "backend"))
 
-from dbus_next import BusType, Message, Variant  # noqa: E402
+from dbus_next import BusType, Message, MessageType, Variant  # noqa: E402
 from dbus_next.errors import DBusError  # noqa: E402
 from dbus_next.service import ServiceInterface, method  # noqa: E402
 
@@ -41,7 +41,8 @@ class FakeBus:
 
 def polkit_reply(authorized):
     return Message(
-        message_type=None,
+        message_type=MessageType.METHOD_RETURN,
+        reply_serial=1,
         body=[[authorized, False, {}]],
     )
 
@@ -122,47 +123,12 @@ def test_auth_bus_captures_sender_for_sync_methods():
         def Who(self) -> "s":
             return auth.current_sender.get() or ""
 
-    bus = auth.AuthMessageBus(bus_type=BusType.SYSTEM)  # not connected
-    iface = Echo()
-    handler = bus._make_method_handler(iface, vars(Echo)["Who"])
-
-    replies = []
-
-    class SendReply:
-        def __enter__(self):
-            return self
-
-        def __exit__(self, *a):
-            return False
-
-        def __call__(self, msg):
-            replies.append(msg)
-
-    msg = Message(
-        destination="test.Echo",
-        path="/test",
-        interface="test.Echo",
-        member="Who",
-        sender=":1.99",
-    )
-    handler(msg, SendReply())
-    assert replies and replies[0].body == [":1.99"]
-    assert auth.current_sender.get() is None  # cleaned up
-
-
-def test_auth_bus_captures_sender_for_async_methods():
-    class Echo(ServiceInterface):
-        def __init__(self):
-            super().__init__("test.Echo")
-
-        @method()
-        async def Who(self) -> "s":
-            return auth.current_sender.get() or ""
-
     async def run():
-        bus = auth.AuthMessageBus(bus_type=BusType.SYSTEM)
+        bus = auth.AuthMessageBus(bus_type=BusType.SYSTEM)  # not connected
         iface = Echo()
-        handler = bus._make_method_handler(iface, vars(Echo)["Who"])
+        m = vars(Echo)["Who"].__dict__["__DBUS_METHOD"]
+        handler = bus._make_method_handler(iface, m)
+
         replies = []
 
         class SendReply:
@@ -180,6 +146,48 @@ def test_auth_bus_captures_sender_for_async_methods():
             path="/test",
             interface="test.Echo",
             member="Who",
+            serial=1,
+            sender=":1.99",
+        )
+        handler(msg, SendReply())
+        assert replies and replies[0].body == [":1.99"]
+        assert auth.current_sender.get() is None  # cleaned up
+
+    asyncio.run(run())
+
+
+def test_auth_bus_captures_sender_for_async_methods():
+    class Echo(ServiceInterface):
+        def __init__(self):
+            super().__init__("test.Echo")
+
+        @method()
+        async def Who(self) -> "s":
+            return auth.current_sender.get() or ""
+
+    async def run():
+        bus = auth.AuthMessageBus(bus_type=BusType.SYSTEM)
+        iface = Echo()
+        m = vars(Echo)["Who"].__dict__["__DBUS_METHOD"]
+        handler = bus._make_method_handler(iface, m)
+        replies = []
+
+        class SendReply:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                return False
+
+            def __call__(self, msg):
+                replies.append(msg)
+
+        msg = Message(
+            destination="test.Echo",
+            path="/test",
+            interface="test.Echo",
+            member="Who",
+            serial=1,
             sender=":1.77",
         )
         handler(msg, SendReply())
@@ -199,9 +207,9 @@ def test_daemon_state_changing_methods_require_authorization(monkeypatch):
 
     async def run():
         for coro in (
-            svc.Audit("desktop", True),
-            svc.Harden("desktop"),
-            svc.Fix("firewall.disabled"),
+            svc.Audit.__wrapped__(svc, "desktop", True),
+            svc.Harden.__wrapped__(svc, "desktop"),
+            svc.Fix.__wrapped__(svc, "firewall.disabled"),
         ):
             with pytest.raises(DBusError) as exc:
                 await coro
@@ -216,4 +224,4 @@ def test_daemon_readonly_methods_do_not_require_authorization(monkeypatch):
 
     monkeypatch.setattr(auth, "require_authorization", deny)
     svc = linux_setupd.LinuxSetupService(bus=FakeBus())
-    assert svc.Version() == linux_setupd.VERSION
+    assert svc.Version.__wrapped__(svc) == linux_setupd.VERSION

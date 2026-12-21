@@ -14,7 +14,13 @@ from pathlib import Path
 REPO_ROOT = Path(__file__).resolve().parents[2]
 
 
-def test_bus_config_no_longer_allows_any_sender():
-    """Fixed: context="default" policy removed from D-Bus bus config."""
+def test_bus_config_default_policy_allows_calls_but_not_ownership():
+    """Contract updated by issue #62: unprivileged users may CALL the service
+    (the GUI needs this), while polkit gates state-changing methods and only
+    root may own the name. The old S1 pin (no default policy at all) is
+    superseded: it broke the GUI for non-root users."""
     bus_conf = (REPO_ROOT / "packaging" / "dbus" / "org.astrapi.LinuxSetup1.conf").read_text(encoding="utf-8")
-    assert 'context="default"' not in bus_conf, "bus config should not allow any local sender"
+    assert 'context="default"' in bus_conf, "users must be able to call the service"
+    default_block = bus_conf.split('context="default"', 1)[1]
+    assert 'allow own=' not in default_block, "default policy must not allow owning the name"
+    assert 'send_destination="org.astrapi.LinuxSetup1"' in default_block

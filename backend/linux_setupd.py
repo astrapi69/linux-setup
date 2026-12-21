@@ -1,10 +1,9 @@
 #!/usr/bin/env python3
 import asyncio
 import json
-from dbus_next.aio import MessageBus
 from dbus_next.service import ServiceInterface, method
-from dbus_next import BusType
 from linux_setup_backend import run_provision, get_latest
+import auth
 
 SERVICE = "org.astrapi.LinuxSetup1"
 OBJ_PATH = "/org/astrapi/LinuxSetup1"
@@ -12,20 +11,23 @@ IFACE = "org.astrapi.LinuxSetup1"
 VERSION = "0.1.0"
 
 class LinuxSetupService(ServiceInterface):
-    def __init__(self):
+    def __init__(self, bus=None):
         super().__init__(IFACE)
+        self.bus = bus
 
     @method()
     def Version(self) -> 's':
         return VERSION
 
     @method()
-    def Audit(self, profile: 's', quick: 'b') -> 's':
+    async def Audit(self, profile: 's', quick: 'b') -> 's':
+        await auth.require_authorization(self.bus)
         ok, meta = run_provision("audit", profile=profile, quick=bool(quick))
         return json.dumps(meta)
 
     @method()
-    def Harden(self, profile: 's') -> 's':
+    async def Harden(self, profile: 's') -> 's':
+        await auth.require_authorization(self.bus)
         ok, meta = run_provision("harden", profile=profile)
         return json.dumps(meta)
 
@@ -34,13 +36,14 @@ class LinuxSetupService(ServiceInterface):
         return json.dumps(get_latest())
 
     @method()
-    def Fix(self, fix_id: 's') -> 's':
+    async def Fix(self, fix_id: 's') -> 's':
+        await auth.require_authorization(self.bus)
         ok, meta = run_provision("fix", profile=fix_id)
         return json.dumps(meta)
 
 async def main():
-    bus = await MessageBus(bus_type=BusType.SYSTEM).connect()
-    service = LinuxSetupService()
+    bus = await auth.system_bus().connect()
+    service = LinuxSetupService(bus=bus)
     bus.export(OBJ_PATH, service)  # ✅ ONLY 2 ARGS
     await bus.request_name(SERVICE)
     print(f"✅ {SERVICE} ready on {OBJ_PATH}")
