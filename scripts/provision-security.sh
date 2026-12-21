@@ -93,6 +93,17 @@ if [[ "$MODE" != "plan" ]]; then
   [[ ${EUID:-$(id -u)} -eq 0 ]] || die "Run as root: sudo bash $0"
 fi
 
+# --- preflight: hard dependencies (issue #124). jq is needed from the
+# first JSON write; python3 for reports/plan. Fail fast before any change.
+command -v python3 >/dev/null 2>&1 || die "python3 is required but not installed. Install it first (e.g. sudo apt-get install -y python3)"
+if [[ "$MODE" != "plan" ]] && ! command -v jq >/dev/null 2>&1; then
+  if [[ ${EUID:-$(id -u)} -eq 0 ]] && command -v apt-get >/dev/null 2>&1; then
+    log "Installing missing dependency: jq"
+    apt-get update -y && apt-get install -y jq || true
+  fi
+  command -v jq >/dev/null 2>&1 || die "jq is required but not installed. Install it first (e.g. sudo apt-get install -y jq)"
+fi
+
 # --- repo paths
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
@@ -219,7 +230,7 @@ json_set "mode" "$MODE"
 install_apt() {
   export DEBIAN_FRONTEND=noninteractive
   apt update -y
-  apt install -y lynis rkhunter chkrootkit ufw fail2ban lsof iproute2 logrotate mailutils auditd audispd-plugins unattended-upgrades apt-listchanges apparmor apparmor-utils
+  apt install -y lynis rkhunter chkrootkit ufw fail2ban lsof iproute2 logrotate mailutils auditd audispd-plugins unattended-upgrades apt-listchanges apparmor apparmor-utils jq python3-venv curl gnupg
 }
 
 # --- provisioning: only harden changes the system; audit is read-only
@@ -374,7 +385,11 @@ EOF
   install -d -m 0755 -o root -g root "$LS_BASE/scripts" "$LS_BASE/security"
   cp -a "${REPO_ROOT}/scripts/." "$LS_BASE/scripts/"
   cp -a "${REPO_ROOT}/security/." "$LS_BASE/security/"
-  chown -R root:root "$LS_BASE/scripts" "$LS_BASE/security"
+  # gui/ completes the self-contained tree: the CLI imports gui.consent
+  # (issue #125). Qt-free modules only are imported by backend/CLI.
+  install -d -m 0755 -o root -g root "$LS_BASE/gui"
+  cp -a "${REPO_ROOT}/gui/." "$LS_BASE/gui/"
+  chown -R root:root "$LS_BASE/scripts" "$LS_BASE/security" "$LS_BASE/gui"
   find "$LS_BASE/scripts" -type d -exec chmod 0755 {} +
   find "$LS_BASE/scripts" -type f -name '*.sh' -exec chmod 0755 {} +
   if [[ ! -x "$LS_BASE/venv/bin/python" ]]; then

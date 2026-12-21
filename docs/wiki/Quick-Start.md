@@ -47,6 +47,10 @@ Profiles: `desktop` (default), `server` (egress deny + allowlist), `minimal`
 (no Falco/AIDE). The provisioner is apt-based (Debian/Ubuntu); other
 distros: see [Supported Distributions](Supported-Distributions.md).
 
+Dependencies: the provisioner installs its own hard dependencies
+(`jq`, `python3-venv`, `curl`, `gnupg`) and fails fast with a clear
+message if `jq`/`python3` cannot be provided (issue #124).
+
 All actions are logged under `/var/log/linux-setup/`.
 
 ---
