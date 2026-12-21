@@ -158,6 +158,58 @@ def restore_backup(backup, target):
         return {"ok": False, "error": str(e)}
 
 
+def apply_system_setting(key, value):
+    """Apply a system-level setting to the live system (issue #109).
+
+    Path seams (env): LS_APT_PERIODIC_FILE, LS_SECURITY_ENV,
+    LS_TIMER_OVERRIDE_DIR. process.allowlist / listeners.expected are
+    consumed directly by verify-processes.sh from the settings store.
+    """
+    if key == "updates.auto":
+        path = os.environ.get("LS_APT_PERIODIC_FILE", "/etc/apt/apt.conf.d/20auto-upgrades")
+        v = "1" if value else "0"
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w", encoding="utf-8") as f:
+            f.write(f'APT::Periodic::Update-Package-Lists "{v}";\n')
+            f.write(f'APT::Periodic::Unattended-Upgrade "{v}";\n')
+    elif key == "mail.recipient":
+        path = os.environ.get("LS_SECURITY_ENV", "/etc/linux-setup/security.env")
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        lines = []
+        if os.path.exists(path):
+            with open(path, encoding="utf-8") as f:
+                lines = f.read().splitlines()
+        out, found = [], False
+        for line in lines:
+            if line.startswith("CHKROOTKIT_MAIL_TO="):
+                out.append(f'CHKROOTKIT_MAIL_TO="{value}"')
+                found = True
+            else:
+                out.append(line)
+        if not found:
+            out.append(f'CHKROOTKIT_MAIL_TO="{value}"')
+        with open(path, "w", encoding="utf-8") as f:
+            f.write("\n".join(out) + "\n")
+    elif key == "timer.schedule":
+        d = os.environ.get("LS_TIMER_OVERRIDE_DIR", "/etc/systemd/system/security-check.timer.d")
+        override = os.path.join(d, "override.conf")
+        if value == "weekly-sun-03:00":
+            os.makedirs(d, exist_ok=True)
+            with open(override, "w", encoding="utf-8") as f:
+                f.write("[Timer]\nOnCalendar=\nOnCalendar=Sun *-*-* 03:00:00\n")
+        else:
+            try:
+                os.unlink(override)
+            except OSError:
+                pass
+        try:
+            subprocess.run(["systemctl", "daemon-reload"], timeout=30, capture_output=True)
+            subprocess.run(["systemctl", "try-restart", "security-check.timer"], timeout=30, capture_output=True)
+        except Exception:
+            pass
+    # process.allowlist / listeners.expected: read live by verify-processes.sh
+
+
 def run_provision(mode: str, profile: str = "", quick: bool=False):
     """
     Calls scripts/provision-security.sh with proper flags.
