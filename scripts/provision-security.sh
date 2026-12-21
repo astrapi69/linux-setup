@@ -241,7 +241,7 @@ EOF
   # mail.recipient from /etc/linux-setup/settings.json (LS_SETTINGS_FILE seam).
   SETTINGS_FILE="${LS_SETTINGS_FILE:-/etc/linux-setup/settings.json}"
   if [[ -f "$SETTINGS_FILE" ]] && command -v jq >/dev/null 2>&1; then
-    if [[ "$(jq -r '.["updates.auto"] // true' "$SETTINGS_FILE")" == "false" ]]; then
+    if [[ "$(jq -r 'if has("updates.auto") then .["updates.auto"] else true end' "$SETTINGS_FILE")" == "false" ]]; then
       log "System settings: disabling automatic updates"
       cat >/etc/apt/apt.conf.d/20auto-upgrades <<'EOF'
 APT::Periodic::Update-Package-Lists "0";
