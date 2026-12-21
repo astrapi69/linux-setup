@@ -203,6 +203,26 @@ else
 fi
 echo
 
+# ---------- AppArmor (issue #72) ----------
+echo "== Checking AppArmor =="
+apparmor_findings=()
+if command -v aa-status >/dev/null 2>&1; then
+  if aa-status --enabled >/dev/null 2>&1; then
+    ok "AppArmor enabled"
+    complain_count="$(aa-status --complaining 2>/dev/null | grep -c . || true)"
+    if [[ "$complain_count" -gt 0 ]]; then
+      apparmor_findings+=("$(printf 'apparmor.complain_profiles\tmedium\t%s profiles in complain mode' "$complain_count")")
+      err "AppArmor: $complain_count profiles in complain mode"
+    fi
+  else
+    apparmor_findings+=("$(printf 'apparmor.disabled\thigh\tAppArmor is not enabled')")
+    err "AppArmor is not enabled"
+  fi
+else
+  warn "aa-status not found; skipping AppArmor check"
+fi
+echo
+
 # ---------- Summary ----------
 echo "== Summary =="
 ((${#ok_pkgs[@]}))          && ok   "Installed packages: ${ok_pkgs[*]}"
@@ -250,6 +270,7 @@ write_list "$TMPDIR/services_none.txt"    "${services_notfound[@]}"
 write_list "$TMPDIR/sysctl_deviations.txt" "${sysctl_deviations[@]}"
 write_list "$TMPDIR/ssh_deviations.txt" "${ssh_deviations[@]}"
 write_list "$TMPDIR/updates_deviations.txt" "${updates_deviations[@]}"
+write_list "$TMPDIR/apparmor_findings.txt" "${apparmor_findings[@]}"
 
 printf '%s' "$falco_rules_validation" > "$TMPDIR/falco_val.txt"
 printf '%s' "$aide_missing_db" > "$TMPDIR/aide_missing_db.txt"
@@ -349,7 +370,18 @@ doc = {
     for line in read_list("updates_deviations.txt")
     for parts in [line.split("\t")]
     if len(parts) == 3
-  ] + aide_findings,
+  ] + aide_findings + [
+    {
+      "id": parts[0],
+      "title": parts[2],
+      "severity": parts[1],
+      "status": "unfixed",
+      "source": "apparmor",
+    }
+    for line in read_list("apparmor_findings.txt")
+    for parts in [line.split("\t")]
+    if len(parts) == 3
+  ],
   "commands": {
     "install_packages": (read_str("install_cmd.txt") or None),
     "enable_services":  read_list("enable_cmds.txt"),
@@ -370,7 +402,7 @@ fi
 
 # ---------- Exit code ----------
 rc=0
-if ((${#missing_pkgs[@]})) || ((${#services_stopped[@]})) || ((${#sysctl_deviations[@]})) || ((${#ssh_deviations[@]})) || ((${#updates_deviations[@]})) || ((aide_missing_db)); then
+if ((${#missing_pkgs[@]})) || ((${#services_stopped[@]})) || ((${#sysctl_deviations[@]})) || ((${#ssh_deviations[@]})) || ((${#updates_deviations[@]})) || ((aide_missing_db)) || ((${#apparmor_findings[@]})); then
   rc=1
 fi
 exit "$rc"
