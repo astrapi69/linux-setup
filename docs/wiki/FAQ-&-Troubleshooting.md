@@ -41,6 +41,9 @@ Fehler beim Holen der Informationen für Datei ...
 Datei oder Verzeichnis nicht gefunden
 ```
 
+(German locale output; in English: "Error getting information for file …:
+No such file or directory".)
+
 This simply means the **first report has not been generated yet**.
 
 #### ✅ Fix

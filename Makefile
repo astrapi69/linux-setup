@@ -1,13 +1,14 @@
-# Makefile für linux-setup
-# Security Hardening Toolkit für Debian/Ubuntu, Arch/Manjaro
+# Makefile for linux-setup
+# Security hardening toolkit for Debian/Ubuntu (apt-based provisioner),
+# with pacman support in the shared helpers.
 #
-# Verwendung: make <ziel>
-#       make help        - alle Ziele anzeigen
-#       make test        - alle Tests (bats + python)
+# Usage: make <target>
+#       make help        - show all targets
+#       make test        - all tests (bats + python)
 #       make lint        - shellcheck + shfmt + bash -n
-#       make audit       - Sicherheits-Audit ausführen
-#       make harden      - Vollständiges Hardening
-#       make fix TARGET=... - Gezielten Fix anwenden
+#       make audit       - run the read-only security audit
+#       make harden      - full hardening
+#       make fix TARGET=... - apply a targeted fix
 
 SHELL := /bin/bash
 REPO_ROOT := $(shell pwd)
@@ -17,124 +18,127 @@ TESTS_PYTHON := $(REPO_ROOT)/tests/python
 
 .PHONY: help test test-bats test-python lint lint-shellcheck lint-shfmt lint-syntax \
         audit harden fix verify verify-json verify-processes rollback-list rollback detect-os install-timer install-stack \
-        gui clean ci deps
+        gui tui chkrootkit clean ci deps
 
 .DEFAULT_GOAL := help
 
 # ---------------------------------------------------------------------------
-# Hilfe
+# Help
 # ---------------------------------------------------------------------------
-help: ## Zeigt alle verfügbaren Make-Ziele an
+help: ## Show all available make targets
 	@echo "linux-setup - Makefile"
 	@echo "====================="
 	@echo ""
-	@echo "Verfügbare Ziele:"
+	@echo "Available targets:"
 	@awk 'BEGIN {FS = ":.*##"; printf "\n"} /^[a-zA-Z_-]+:.*?##/ { printf "  \033[36m%-20s\033[0m %s\n", $$1, $$2 }' $(MAKEFILE_LIST)
 	@echo ""
 
 # ---------------------------------------------------------------------------
 # Tests
 # ---------------------------------------------------------------------------
-test: test-bats test-python ## Führt alle Tests aus (bats + python)
+test: test-bats test-python ## Run all tests (bats + python)
 
-test-bats: ## Führt Bats-Shell-Tests aus
+test-bats: ## Run the bats shell tests
 	@if command -v bats >/dev/null 2>&1; then \
 		bats $(TESTS_BATS); \
 	else \
-		echo "FEHLER: 'bats' ist nicht installiert. Installiere es mit: sudo apt-get install bats"; \
+		echo "ERROR: 'bats' is not installed. Install it with: sudo apt-get install bats"; \
 		exit 1; \
 	fi
 
-test-python: ## Führt Python-Tests aus
+test-python: ## Run the python tests
 	@if command -v python3 >/dev/null 2>&1; then \
 		python3 -m pytest $(TESTS_PYTHON) -v; \
 	else \
-		echo "FEHLER: 'python3' ist nicht installiert."; \
+		echo "ERROR: 'python3' is not installed."; \
 		exit 1; \
 	fi
 
 # ---------------------------------------------------------------------------
-# Linting & Syntax
+# Linting & syntax
 # ---------------------------------------------------------------------------
-lint: lint-shellcheck lint-shfmt lint-syntax ## Führt alle Lint-Prüfungen aus
+lint: lint-shellcheck lint-shfmt lint-syntax ## Run all lint checks
 
-lint-shellcheck: ## Führt shellcheck auf allen Shell-Skripten aus
+lint-shellcheck: ## Run shellcheck on all shell scripts
 	@if command -v shellcheck >/dev/null 2>&1; then \
 		shellcheck --severity=error $$(git ls-files '*.sh'); \
 	else \
-		echo "WARNUNG: 'shellcheck' nicht installiert. Überspringe."; \
+		echo "WARNING: 'shellcheck' not installed. Skipping."; \
 	fi
 
-lint-shfmt: ## Führt shfmt auf allen Shell-Skripten aus
+lint-shfmt: ## Run shfmt on all shell scripts
 	@if command -v shfmt >/dev/null 2>&1; then \
 		shfmt -d $$(git ls-files '*.sh'); \
 	else \
-		echo "WARNUNG: 'shfmt' nicht installiert. Überspringe."; \
+		echo "WARNING: 'shfmt' not installed. Skipping."; \
 	fi
 
-lint-syntax: ## Prüft Bash-Syntax auf allen Shell-Skripten (bash -n)
+lint-syntax: ## Check bash syntax on all shell scripts (bash -n)
 	@for s in $$(git ls-files '*.sh'); do \
 		bash -n "$$s" || exit 1; \
 	done
-	@echo "Alle Shell-Skripte haben gültige Syntax."
+	@echo "All shell scripts have valid syntax."
 
 # ---------------------------------------------------------------------------
-# Provisioning & Sicherheit
+# Provisioning & security
 # ---------------------------------------------------------------------------
-audit: ## Führt ein Sicherheits-Audit aus (read-only, ändert nichts)
+audit: ## Run the security audit (read-only, changes nothing)
 	sudo bash $(SCRIPTS)/provision-security.sh audit --profile desktop
 
-harden: ## Führt vollständiges Hardening aus (installiert Pakete, Firewall, etc.)
+harden: ## Run full hardening (installs packages, firewall, baselines, ...)
 	sudo bash $(SCRIPTS)/provision-security.sh harden --profile desktop
 
-fix: ## Wendet einen gezielten Fix an. Beispiel: make fix TARGET=firewall.disabled
+fix: ## Apply a targeted fix. Example: make fix TARGET=firewall.disabled
 	@if [ -z "$(TARGET)" ]; then \
-		echo "FEHLER: TARGET muss angegeben sein. Beispiel: make fix TARGET=firewall.disabled"; \
+		echo "ERROR: TARGET is required. Example: make fix TARGET=firewall.disabled"; \
 		exit 1; \
 	fi
 	sudo bash $(SCRIPTS)/provision-security.sh fix --fix $(TARGET)
 
-verify: ## Führt verify-security.sh aus (menschenlesbarer Bericht)
+verify: ## Run verify-security.sh (human-readable report)
 	bash $(SCRIPTS)/verify-security.sh
 
-verify-json: ## Führt verify-security-json.sh aus (JSON-Bericht)
-	bash $(SCRIPTS)/verify-security-json.sh --json-out /tmp/linux_setup_security_report.json
+verify-json: ## Run verify-security-json.sh (JSON report)
+	bash $(SCRIPTS)/verify-security-json.sh
 
-verify-processes: ## Prüft laufende Prozesse auf verdächtige Indikatoren (Issue #58)
+verify-processes: ## Check running processes for suspicious indicators (issue #58)
 	bash $(SCRIPTS)/verify-processes.sh --allowlist $(CURDIR)/security/config/process-allowlist
 
-rollback-list: ## Listet Config-Backups auf (Issue #70)
+rollback-list: ## List config backups (issue #70)
 	sudo bash $(SCRIPTS)/rollback.sh --list
 
-rollback: ## Stellt ein Backup wieder her. Beispiel: make rollback BACKUP=/var/backups/linux-setup/sshd_config_... TARGET=/etc/ssh/sshd_config
+rollback: ## Restore a backup. Example: make rollback BACKUP=/var/backups/linux-setup/sshd_config_... TARGET=/etc/ssh/sshd_config
 	@if [ -z "$(BACKUP)" ] || [ -z "$(TARGET)" ]; then \
-		echo "FEHLER: BACKUP und TARGET müssen angegeben werden."; \
+		echo "ERROR: BACKUP and TARGET are required."; \
 		exit 1; \
 	fi
 	sudo bash $(SCRIPTS)/rollback.sh --restore "$(BACKUP)" "$(TARGET)"
 
-detect-os: ## Erkennt das Betriebssystem
+detect-os: ## Detect the operating system
 	bash $(SCRIPTS)/detect_os.sh
 
-install-timer: ## Installiert den Sicherheits-Report-Timer (systemd)
+install-timer: ## Install the canonical security-check timer (systemd)
 	sudo bash $(SCRIPTS)/install-security-timer.sh
 
-install-stack: ## Installiert den vollständigen Security-Stack
+install-stack: ## Install the full security stack
 	sudo bash $(SCRIPTS)/install-security.sh
 
-gui: ## Startet die TUI-Grafische Oberfläche
+gui: ## Start the Qt GUI dashboard (poetry run linux-setup-gui)
+	poetry run linux-setup-gui
+
+tui: ## Start the TUI menu (whiptail)
 	bash $(SCRIPTS)/linux-setup-ui.sh
 
 # ---------------------------------------------------------------------------
 # Chkrootkit
 # ---------------------------------------------------------------------------
-chkrootkit: ## Führt einen chkrootkit-Scan aus
-	sudo bash $(SCRIPTS)/etc/cron.daily/chkrootkit.sh
+chkrootkit: ## Run a chkrootkit scan
+	sudo bash $(REPO_ROOT)/etc/cron.daily/chkrootkit.sh
 
 # ---------------------------------------------------------------------------
-# Reinigung
+# Cleanup
 # ---------------------------------------------------------------------------
-clean: ## Entfernt temporäre Dateien und Caches
+clean: ## Remove temporary files and caches
 	@rm -rf $(REPO_ROOT)/gui/__pycache__ \
 	        $(REPO_ROOT)/docs/tmp.md \
 	        $(REPO_ROOT)/.pytest_cache \
@@ -142,18 +146,18 @@ clean: ## Entfernt temporäre Dateien und Caches
 	        $(REPO_ROOT)/__pycache__ \
 	        $(REPO_ROOT)/*.pyc \
 	        $(REPO_ROOT)/**/*.pyc 2>/dev/null || true
-	@echo "Temporäre Dateien entfernt."
+	@echo "Temporary files removed."
 
 # ---------------------------------------------------------------------------
-# CI (alles was in der Pipeline läuft)
+# CI (everything the pipeline checks)
 # ---------------------------------------------------------------------------
-ci: lint test ## Führt alles aus, was in der CI geprüft wird (lint + test)
+ci: lint test ## Run everything CI checks (lint + test)
 	@echo ""
-	@echo "CI-Prüfungen abgeschlossen."
+	@echo "CI checks completed."
 
 # ---------------------------------------------------------------------------
-# Abhängigkeiten installieren (für Entwicklung)
+# Development dependencies
 # ---------------------------------------------------------------------------
-deps: ## Installiert Entwicklungswerkzeuge (bats, shellcheck, shfmt, python3-pytest)
+deps: ## Install development tooling (bats, shellcheck, shfmt, pytest, jq)
 	sudo apt-get update
 	sudo apt-get install -y bats shellcheck shfmt python3-pytest python3-jq

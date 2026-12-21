@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # scripts/install.sh — core installer
 # Safe for zsh: do NOT source ~/.profile directly in .zshrc.
-# ~/.profile bleibt die zentrale Datei (gen-profile.sh schreibt dort rein).
+# ~/.profile remains the central file (gen-profile.sh writes into it).
 
 set -euo pipefail
 

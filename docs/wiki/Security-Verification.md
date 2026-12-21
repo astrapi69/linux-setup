@@ -12,25 +12,24 @@ After cloning, run:
 sudo bash scripts/provision-security.sh
 ```
 
-What it does (idempotent):
+What it does (idempotent, backups before every config change):
 
-* Installs: `lynis rkhunter chkrootkit ufw fail2ban logrotate auditd` (Falco if available)
-* Writes `/etc/default/linux-setup` with:
-
-  * `LS_REPO` → path to your cloned repo
-  * `LOG_DIR` → default `/var/log/linux-setup`
-* Applies configs:
+* Installs: `lynis rkhunter chkrootkit ufw fail2ban lsof iproute2 logrotate mailutils auditd audispd-plugins unattended-upgrades apt-listchanges apparmor apparmor-utils`, plus Falco (`install-falco.sh`) and AIDE (`install-aide.sh`) in the desktop/server profiles
+* Writes `/etc/default/linux-setup` with `LS_REPO`, `LOG_DIR`, `LS_PROFILE`
+* Applies configs (each backed up to `/var/backups/linux-setup/` first):
 
   * `security/config/fail2ban/jail.local` → `/etc/fail2ban/jail.d/linux-setup.local`
   * `security/config/audit.rules` → `/etc/audit/rules.d/linux-setup.rules`
-  * `security/config/falco_rules_local.yaml` → `/etc/falco/falco_rules.local.yaml` (if Falco present)
-* Enables UFW (deny incoming, allow outgoing; allow OpenSSH)
-* Installs & enables systemd units:
-
-  * `/etc/systemd/system/security-check.service`
-  * `/etc/systemd/system/security-check.timer` (daily @ 07:00)
-* Prefers `falco-modern-bpf` (disables legacy `falco-bpf`)
-* Triggers the initial security run → writes `${LOG_DIR}/security_check_YYYY-MM-DD.log`
+  * `security/config/sysctl-hardening.conf` → `/etc/sysctl.d/99-linux-setup.conf` (applied via `sysctl --system`)
+  * `security/config/ssh/00-linux-setup.conf` → `/etc/ssh/sshd_config.d/00-linux-setup.conf` (validated with `sshd -t` before reload)
+  * `security/config/falco_rules_local.yaml` → `/etc/falco/falco_rules.local.yaml`
+  * `security/config/aide.conf` → `/etc/aide/aide.conf` (+ baseline init)
+* Enables UFW (deny incoming; OpenSSH allowed first; outgoing per profile — server: deny + allowlist)
+* Installs the canonical units from `security/systemd/` (daily @ 07:00) and
+  the verify scripts to `/usr/local/lib/linux-setup/scripts/` (root-owned);
+  AIDE adds a weekly `aide-check.timer` (Sun 04:00)
+* Prefers `falco-modern-bpf` (disables conflicting drivers)
+* Runs the process snapshot check and merges its findings into the report
 
 Status & logs:
 
@@ -219,6 +218,27 @@ bash scripts/install-security.sh
 
 * **Falco driver conflicts**
   Never run two drivers. `falco-modern-bpf` is preferred; disable `falco-bpf`.
+
+---
+
+## ✅ What the verification checks
+
+`verify-security.sh` (human-readable) and `verify-security-json.sh` (JSON) check:
+
+- Packages and key binaries (apt/pacman)
+- Services: falco units, auditd, fail2ban, security-check.timer
+- Falco local rules validation (`falco --validate`)
+- **sysctl baseline** vs `sysctl-hardening.conf` (deviations → `sysctl.*` findings)
+- **SSH effective config** via `sshd -T` (deviations → `ssh.*` findings)
+- **Automatic updates** via `apt-config` (`updates.*` findings)
+- **AppArmor** via `aa-status` (disabled → high, complain-mode → medium)
+- **USBGuard** (optional): installed-but-not-running → finding
+- **AIDE**: database present; merges the last `check-aide.sh` report
+- **Compliance**: merges the last `compliance-scan.sh` report
+
+The provision audit/harden modes additionally run the **process snapshot
+check** (`verify-processes.sh`) and merge its findings, so everything ends
+up in `latest.md` and the GUI.
 
 ---
 

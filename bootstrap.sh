@@ -1,36 +1,56 @@
 #!/usr/bin/env bash
-
 ###############################################################################
-# bootstrap.sh                                                                 #
-# This script initializes the linux-setup directory structure with            #
-# the required folders and empty files.                                       #
+# bootstrap.sh — development environment bootstrap for linux-setup.           #
+#                                                                             #
+# The repository ships complete; this script prepares a dev machine:          #
+# checks required tools, installs dev tooling and GUI dependencies.           #
+# (Historically this created the empty repo skeleton — obsolete now.)         #
 ###############################################################################
 
-set -e
+set -euo pipefail
 
-ROOT_DIR="."
+ROOT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+cd "$ROOT_DIR"
 
-# Define subdirectories and files
-declare -a FILES=(
-  "dotfiles/.aliasesrc"
-  "dotfiles/.aptrc"
-  "dotfiles/.shell-aliases"
-  "dotfiles/.zipping"
-  "scripts/gen-profile.sh"
-  "scripts/init_scripts.sh"
-  "scripts/print_messages.sh"
-  "scripts/detect_os.sh"
-  "etc/cron.daily/chkrootkit.sh"
-  "install.sh"
-)
+echo "== linux-setup development bootstrap =="
 
-# Create each file and its parent directory if needed
-for file in "${FILES[@]}"; do
-  full_path="$ROOT_DIR/$file"
-  dir_path=$(dirname "$full_path")
-  mkdir -p "$dir_path"
-  touch "$full_path"
-  echo "✅ Created: $full_path"
+# --- required tools ---------------------------------------------------------
+missing=()
+for tool in bash git python3 jq; do
+  command -v "$tool" >/dev/null 2>&1 || missing+=("$tool")
 done
+if ((${#missing[@]})); then
+  echo "ERROR: missing required tools: ${missing[*]}" >&2
+  echo "Install them first (e.g. sudo apt-get install -y ${missing[*]})" >&2
+  exit 1
+fi
+echo "OK required tools present (bash, git, python3, jq)"
 
-echo "🎉 linux-setup structure initialized successfully in '$ROOT_DIR'"
+# --- dev tooling (bats, shellcheck, shfmt, pytest) ---------------------------
+if command -v make >/dev/null 2>&1; then
+  echo "== Installing dev tooling (make deps) =="
+  make deps
+else
+  echo "WARNING: make not found; install bats/shellcheck/shfmt/pytest manually" >&2
+fi
+
+# --- GUI dependencies (optional) ---------------------------------------------
+if command -v poetry >/dev/null 2>&1; then
+  echo "== Installing GUI dependencies (poetry install --with gui) =="
+  poetry install --with gui
+else
+  echo "NOTE: poetry not found; for the GUI install it and run: poetry install --with gui"
+fi
+
+# --- sanity check -------------------------------------------------------------
+echo "== Running syntax check on all shell scripts =="
+for s in $(git ls-files '*.sh'); do
+  bash -n "$s" || exit 1
+done
+echo "OK all shell scripts have valid syntax"
+
+echo ""
+echo "Bootstrap complete. Next steps:"
+echo "  make test     # run the test suite"
+echo "  make lint     # run lint checks"
+echo "  make help     # all available targets"
