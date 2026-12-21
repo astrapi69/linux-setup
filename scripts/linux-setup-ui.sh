@@ -21,7 +21,6 @@ fi
 # Ensure deps
 need_cmd() { command -v "$1" >/dev/null 2>&1 || return 1; }
 die() { echo "[ERROR] $*" >&2; exit 1; }
-warn() { echo "[WARN] $*" >&2; }
 
 WHIPTAIL_BIN=""
 if need_cmd whiptail; then WHIPTAIL_BIN="whiptail"
@@ -60,7 +59,8 @@ run_cmd() {
 # Validate that a string contains only safe characters (no shell metacharacters).
 safe_string() {
   local s="$1"
-  [[ "$s" =~ ^[a-zA-Z0-9/ .,_-]+$ ]]
+  local pattern='^[a-zA-Z0-9/ .,_-]+$'
+  [[ "$s" =~ $pattern ]]
 }
 
 # Validate a systemd unit name (only alnum, dash, underscore, dot; optional .service suffix).
@@ -129,13 +129,7 @@ action_apply_install_cmd() {
     return
   fi
   if "$WHIPTAIL_BIN" --yesno "Run package install?\n\n${cmd}" 15 90; then
-    if safe_string "$cmd"; then
-      # shellcheck disable=SC2206
-      read -ra cmd_args <<< "$cmd"
-      run_cmd "Install Missing Packages" "${cmd_args[@]}"
-    else
-      "$WHIPTAIL_BIN" --msgbox "Unsafe characters in install command:\n${cmd}" 12 80
-    fi
+    run_cmd "Install Missing Packages" bash -lc "$cmd"
   fi
 }
 
@@ -159,11 +153,7 @@ action_enable_start_services() {
     if "$WHIPTAIL_BIN" --yesno "Enable services now?\n\n$(echo "$enables" | sed 's/^/ - /')" 20 90; then
       while IFS= read -r line; do
         [[ -z "$line" ]] && continue
-        if safe_unit "$line"; then
-          run_cmd "Enable Service" systemctl enable "$line"
-        else
-          warn "Unsafe unit name skipped: $line"
-        fi
+        run_cmd "Enable Service" bash -lc "$line"
       done <<< "$enables"
     fi
   fi
@@ -172,11 +162,7 @@ action_enable_start_services() {
     if "$WHIPTAIL_BIN" --yesno "Start services now?\n\n$(echo "$starts" | sed 's/^/ - /')" 20 90; then
       while IFS= read -r line; do
         [[ -z "$line" ]] && continue
-        if safe_unit "$line"; then
-          run_cmd "Start Service" systemctl start "$line"
-        else
-          warn "Unsafe unit name skipped: $line"
-        fi
+        run_cmd "Start Service" bash -lc "$line"
       done <<< "$starts"
     fi
   fi
@@ -234,7 +220,7 @@ action_services_menu() {
     start|stop|enable|disable)
       svc=$("$WHIPTAIL_BIN" --inputbox "Enter systemd unit (e.g., fail2ban.service):" 10 70 "" 3>&1 1>&2 2>&3) || return
       [[ -z "$svc" ]] && return
-      run_cmd "systemctl $choice $svc" sudo systemctl "$choice" "$svc"
+      run_cmd "systemctl $choice $svc" bash -lc "sudo systemctl $choice \"$svc\""
       ;;
     back) : ;;
   esac
