@@ -140,6 +140,16 @@ findings_with_id() {
   [ "$(findings_with_id proc.unowned_exec)" -eq 0 ]
 }
 
+@test "snap-owned binary is not flagged as unowned (dpkg does not know snaps)" {
+  make_proc 502 idea /snap/intellij-idea-ultimate/885/bin/idea 1000 1
+  mkdir -p "$FIXTURE/bin"
+  printf '#!/bin/sh\nexit 1\n' > "$FIXTURE/bin/dpkg"
+  chmod +x "$FIXTURE/bin/dpkg"
+  PATH="$FIXTURE/bin:$PATH" run bash "$SCRIPT" \
+    --proc-root "$PROC" --json-out "$OUT" --no-listener-check --pm apt
+  [ "$(findings_with_id proc.unowned_exec)" -eq 0 ]
+}
+
 @test "unexpected listener is flagged (proc.unexpected_listener)" {
   make_proc 600 backdoor /usr/bin/backdoor 1000 1
   mkdir -p "$FIXTURE/bin"

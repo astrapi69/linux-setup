@@ -176,7 +176,7 @@ for pid_dir in "$PROC_ROOT"/[0-9]*; do
     fi
   fi
 
-  if [[ "$PACKAGE_CHECK" -eq 1 && "$exe" != *" (deleted)" ]]; then
+  if [[ "$PACKAGE_CHECK" -eq 1 && "$exe" != *" (deleted)" && "$path" != /snap/* ]]; then
     owned=1
     case "$PM" in
       apt) dpkg -S "$path" >/dev/null 2>&1 || owned=0 ;;
