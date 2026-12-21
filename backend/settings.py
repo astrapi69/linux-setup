@@ -79,7 +79,14 @@ class SettingsStore:
     def __init__(self, path, schema, defaults=None):
         self.path = Path(path)
         self.schema = schema
-        self.defaults = dict(defaults if defaults is not None else {})
+        if defaults is None:
+            if schema is USER_SCHEMA:
+                defaults = USER_DEFAULTS
+            elif schema is SYSTEM_SCHEMA:
+                defaults = SYSTEM_DEFAULTS
+            else:
+                defaults = {}
+        self.defaults = dict(defaults)
         self._values = dict(self.defaults)
         self.load()
 
