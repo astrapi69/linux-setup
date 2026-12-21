@@ -27,6 +27,7 @@ install -D -m 0644 "$REPO_ROOT/security/systemd/security-check.timer"   /etc/sys
 # root-owned location the unit executes (#63).
 install -d -m 0755 -o root -g root /usr/local/lib/linux-setup/scripts
 install -m 0755 -o root -g root "$REPO_ROOT/scripts/verify-security.sh" /usr/local/lib/linux-setup/scripts/verify-security.sh
+install -m 0755 -o root -g root "$REPO_ROOT/scripts/verify-security-json.sh" /usr/local/lib/linux-setup/scripts/verify-security-json.sh
 install -m 0644 -o root -g root "$REPO_ROOT/scripts/common.sh" /usr/local/lib/linux-setup/scripts/common.sh
 
 # /etc/linux-setup/security.env is never installed by anything; provide it

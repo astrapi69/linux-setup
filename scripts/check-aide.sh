@@ -10,7 +10,13 @@ set -euo pipefail
 # AIDE_BIN overrides the aide binary (test seam).
 # Exit codes: 0 = no differences, 1 = differences found, 3 = aide missing.
 
-JSON_OUT="${HOME}/tmp/linux_setup_aide_report.json"
+# Root runs (weekly timer) write system-wide so user-side verify/GUI can
+# read the results (issue #112); user runs keep the home path.
+if [[ ${EUID:-$(id -u)} -eq 0 ]]; then
+  JSON_OUT="${LS_AIDE_SYSTEM_REPORT:-/var/lib/linux-setup/reports/aide_report.json}"
+else
+  JSON_OUT="${HOME}/tmp/linux_setup_aide_report.json"
+fi
 if [[ "${1:-}" == "--json-out" ]] && [[ -n "${2:-}" ]]; then
   JSON_OUT="$2"
 fi
