@@ -7,7 +7,7 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO_ROOT))
 
 from linux_setup_backend import run_provision, get_latest, run_plan
-from gui.consent import format_plan, format_applied
+from gui.consent import format_plan, format_applied, format_fix_plan
 import settings
 
 SCRIPTS_DIR = REPO_ROOT / "scripts"
@@ -47,6 +47,19 @@ def _confirm_before_apply(profile):
     print(format_plan(plan))
     print()
     answer = input("Apply these changes with root privileges? [y/N] ")
+    if answer.strip().lower() not in ("y", "yes"):
+        print("Cancelled — nothing was changed.")
+        return False
+    return True
+
+
+def _confirm_fix(fix_id):
+    """Fix-specific consent (issue #113): show what the fix does."""
+    if not sys.stdin.isatty():
+        return True
+    print(format_fix_plan(fix_id))
+    print()
+    answer = input("Apply this fix with root privileges? [y/N] ")
     if answer.strip().lower() not in ("y", "yes"):
         print("Cancelled — nothing was changed.")
         return False
@@ -154,7 +167,7 @@ def main():
             return
         ok, meta = run_provision("harden", profile=args.profile)
     elif args.cmd == "fix":
-        if not args.yes and not _confirm_before_apply("desktop"):
+        if not args.yes and not _confirm_fix(args.fix_id):
             return
         ok, meta = run_provision("fix", profile=args.fix_id, quick=False)
     else:

@@ -101,7 +101,7 @@ with open(out_path, "w", encoding="utf-8") as f:
     json.dump(doc, f, ensure_ascii=False, indent=2)
 PY
 
-if [[ "$(jq -r '.findings | length' "$JSON_OUT" 2>/dev/null || echo 1)" -gt 0 ]]; then
-  exit 1
+if python3 -c 'import json,sys; sys.exit(0 if not json.load(open(sys.argv[1]))["findings"] else 1)' "$JSON_OUT"; then
+  exit 0
 fi
-exit 0
+exit 1

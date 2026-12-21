@@ -62,7 +62,9 @@ def test_run_provision_timeout_is_generous(monkeypatch, tmp_path):
         return P()
 
     monkeypatch.setattr(backend.subprocess, "run", fake_run)
-    monkeypatch.setattr(backend, "_ensure_dirs", lambda: None)
+    monkeypatch.setattr(backend, "LOG_BASE", str(tmp_path / "log"))
+    monkeypatch.setattr(backend, "REPORT_DIR", str(tmp_path / "reports"))
+    monkeypatch.setattr(backend, "STATE_DIR", str(tmp_path / "state"))
     monkeypatch.setattr(backend, "_report_path", lambda: str(tmp_path / "latest.md"))
     fake_script = tmp_path / "scripts" / "provision-security.sh"
     fake_script.parent.mkdir(parents=True, exist_ok=True)

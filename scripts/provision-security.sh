@@ -531,10 +531,10 @@ $(jq -r '.findings[] | "- **[\(.severity | ascii_upcase)]** \(.title) (\(.id))"'
 ## 🛠️ Next Steps (Recommended)
 
 - [ ] Review firewall rules: \`sudo ufw status verbose\`
-- [ ] Check SSH hardening: disable password auth if using keys
 - [ ] Monitor Fail2ban: \`sudo fail2ban-client status\`
-- [ ] Enable automatic security updates: \`sudo dpkg-reconfigure -plow unattended-upgrades\`
-- [ ] Schedule weekly audits via GUI or \`systemctl enable linux-setup-audit.timer\`
+- [ ] Review process findings: \`make verify-processes\`
+- [ ] Check config backups: \`make rollback-list\`
+- [ ] Automatic security updates and the weekly AIDE check are already scheduled
 
 > 💡 Open this report anytime with: \`xdg-open "$SUMMARY_MD"\`
 EOF
