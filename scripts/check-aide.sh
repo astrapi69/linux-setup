@@ -1,0 +1,75 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# check-aide.sh — run an AIDE integrity check and emit findings as JSON
+# in the shared schema (issue #75).
+#
+# Usage:
+#   bash scripts/check-aide.sh [--json-out PATH]
+#
+# AIDE_BIN overrides the aide binary (test seam).
+# Exit codes: 0 = no differences, 1 = differences found, 3 = aide missing.
+
+JSON_OUT="${HOME}/tmp/linux_setup_aide_report.json"
+if [[ "${1:-}" == "--json-out" ]] && [[ -n "${2:-}" ]]; then
+  JSON_OUT="$2"
+fi
+mkdir -p -- "$(dirname -- "$JSON_OUT")"
+
+AIDE_BIN="${AIDE_BIN:-aide}"
+if ! command -v "$AIDE_BIN" >/dev/null 2>&1; then
+  echo "aide not found; install it with scripts/install-aide.sh" >&2
+  exit 3
+fi
+
+# aide exits non-zero when differences are found; capture either way
+OUTPUT="$("$AIDE_BIN" --check 2>&1 || true)"
+
+TMPDIR="$(mktemp -d)"
+cleanup() { rm -rf -- "$TMPDIR"; }
+trap cleanup EXIT
+printf '%s' "$OUTPUT" > "$TMPDIR/aide_output.txt"
+
+python3 - "$JSON_OUT" "$TMPDIR" <<'PY'
+import json, re, sys
+
+out_path, tmpdir = sys.argv[1], sys.argv[2]
+with open(f"{tmpdir}/aide_output.txt", encoding="utf-8", errors="replace") as f:
+    output = f.read()
+
+findings = []
+if "found NO differences" in output:
+    pass
+elif "found differences" in output:
+    counts = {}
+    for label in ("Added", "Removed", "Changed"):
+        m = re.search(rf"{label} entries:\s*(\d+)", output)
+        counts[label.lower()] = m.group(1) if m else "?"
+    detail = ", ".join(f"{k}: {v}" for k, v in counts.items())
+    findings.append({
+        "id": "aide.changes_detected",
+        "title": "AIDE found filesystem changes",
+        "severity": "high",
+        "status": "unfixed",
+        "source": "aide",
+        "detail": detail,
+    })
+else:
+    findings.append({
+        "id": "aide.check_failed",
+        "title": "AIDE check produced no recognizable result",
+        "severity": "medium",
+        "status": "unfixed",
+        "source": "aide",
+        "detail": output[:200],
+    })
+
+doc = {"source": "aide", "findings": findings}
+with open(out_path, "w", encoding="utf-8") as f:
+    json.dump(doc, f, ensure_ascii=False, indent=2)
+PY
+
+if grep -q '"aide.changes_detected"\|"aide.check_failed"' "$JSON_OUT"; then
+  exit 1
+fi
+exit 0

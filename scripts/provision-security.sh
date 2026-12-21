@@ -179,6 +179,12 @@ EOF
     warn "Falco installation failed; runtime detection may be absent"
   fi
 
+  # AIDE file integrity monitoring (issue #75)
+  log "Installing AIDE file integrity monitoring"
+  if ! bash "${SCRIPT_DIR}/install-aide.sh"; then
+    warn "AIDE installation failed; file integrity monitoring may be absent"
+  fi
+
   # --- UFW
   log "Configuring UFW"
   # Allow OpenSSH before enabling the firewall to avoid lockout on remote hosts.
