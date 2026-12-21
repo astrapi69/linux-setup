@@ -21,6 +21,22 @@ SSH baselines, automatic updates, and the audit tooling.
 Unknown profile names are rejected. The selected profile is recorded in
 the JSON report and in `/etc/default/linux-setup` (`LS_PROFILE`).
 
+## Settings
+
+The GUI has a **Settings** dialog (issue #88) with two tabs:
+
+- **General** (user-level, no root): default profile, refresh interval,
+  auto-open report, notifications, preview-before-read-only-actions.
+  Stored in `~/.config/linux-setup/settings.json`.
+- **System** (root-level, via the D-Bus daemon): automatic updates, timer
+  schedule, mail recipient, process allowlist, expected listeners.
+  Stored in `/etc/linux-setup/settings.json`. Changes show **old → new**
+  and require explicit confirmation, then polkit authentication.
+
+Root-change consent (preview + confirm + polkit) is **not disableable**.
+
+CLI: `linux-setup config list|get|set` manages the user-level store.
+
 ## Backups
 
 Before any config change the previous file is copied to
