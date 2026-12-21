@@ -18,7 +18,7 @@ def main():
     elif args.cmd == "harden":
         ok, meta = run_provision("harden", profile=args.profile)
     elif args.cmd == "fix":
-        ok, meta = run_provision("fix", profile="", quick=False); meta["note"]=f"FIX placeholder id={args.fix_id}"
+        ok, meta = run_provision("fix", profile=args.fix_id, quick=False)
     else:
         print(json.dumps(get_latest(), indent=2)); return
 

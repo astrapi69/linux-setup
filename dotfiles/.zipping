@@ -5,7 +5,7 @@
 # $2 the name of the output file ie. the desired result tar file                        #
 #########################################################################################
 zipAndEncrypt() {
-	tar cz $1 | openssl enc -aes-256-cbc -e > $2
+	tar cz "$1" | openssl enc -aes-256-cbc -pbkdf2 -iter 600000 -e > "$2"
 }
 
 #########################################################################################
@@ -15,7 +15,7 @@ zipAndEncrypt() {
 # $3 the name of the the output file ie. the desired result tar file                    #
 #########################################################################################
 zipAndEncryptWithCipher() {
-	tar cz $1 | openssl enc $2 -e > $3
+	tar cz "$1" | openssl enc "$2" -pbkdf2 -iter 600000 -e > "$3"
 }
 
 #########################################################################################
@@ -24,17 +24,17 @@ zipAndEncryptWithCipher() {
 # $1 the name of the tar file to decrypt and unzip                                      #
 #########################################################################################
 unzipAndDencrypt() {
-	openssl enc -aes-256-cbc -d -in $1 | tar xz
+	openssl enc -aes-256-cbc -pbkdf2 -iter 600000 -d -in "$1" | tar xz
 }
 
 #########################################################################################
 # Unzip and decrypt the given tar file that is encrypted with openssl and the cipher    #
-# type aes-256-cbc to the specified directory.                                          #
+# type to the specified directory.                                                      #
 # $1 the name of the tar file to decrypt and unzip                                      #
 # $2 the directory to unzip the given tar file                                          #
 #########################################################################################
 unzipAndDencryptWithCipher() {
-	openssl enc -aes-256-cbc -d -in $1 | tar xz --directory $2
+	openssl enc -aes-256-cbc -pbkdf2 -iter 600000 -d -in "$1" | tar xz --directory "$2"
 }
 
 #########################################################################################
@@ -44,6 +44,6 @@ unzipAndDencryptWithCipher() {
 # $2 the name of the the cipher type                                                    #
 # $3 the directory to unzip the given tar file                                          #
 #########################################################################################
-unzipAndDencryptWithCipher() {
-	openssl enc $2 -d -in $1 | tar xz --directory $3
+unzipAndDencryptWithCipherAndDir() {
+	openssl enc "$2" -pbkdf2 -iter 600000 -d -in "$1" | tar xz --directory "$3"
 }

@@ -1,7 +1,9 @@
 # gui/main_window.py
 import asyncio
+import html
 import json
 import os
+import pwd
 import subprocess
 from PySide6 import QtWidgets, QtCore
 from .backend_client import BackendClient
@@ -81,7 +83,7 @@ class MainWindow(QtWidgets.QWidget):
         layout = QtWidgets.QVBoxLayout(frame)
 
         # Title + severity
-        title = QtWidgets.QLabel(f"<b>{finding['title']}</b>")
+        title = QtWidgets.QLabel(f"<b>{html.escape(finding['title'])}</b>")
         severity = finding.get("severity", "info").lower()
         color = {"high": "red", "medium": "orange", "low": "green"}.get(severity, "gray")
         title.setStyleSheet(f"color: {color}; font-size: 14px;")
@@ -101,7 +103,7 @@ class MainWindow(QtWidgets.QWidget):
         # Links (optional)
         links = finding.get("links", [])
         if links:
-            link_label = QtWidgets.QLabel(f"<a href='{links[0]}'>Learn more</a>")
+            link_label = QtWidgets.QLabel(f"<a href='{html.escape(links[0], quote=True)}'>Learn more</a>")
             link_label.setOpenExternalLinks(True)
             layout.addWidget(link_label)
 
@@ -126,7 +128,16 @@ class MainWindow(QtWidgets.QWidget):
         asyncio.create_task(self.load_latest())
 
     def open_report(self):
-        report_path = "/home/astrapi69/linux-setup-report/latest.md"
+        # Mirror the report path provision-security.sh computes for $USER_HOME.
+        sudo_user = os.environ.get("SUDO_USER")
+        if sudo_user and os.path.expanduser("~") == "/root":
+            try:
+                import pwd
+                report_path = pwd.getpwnam(sudo_user).pw_dir + "/linux-setup-report/latest.md"
+            except KeyError:
+                report_path = "/root/linux-setup-report/latest.md"
+        else:
+            report_path = os.path.expanduser("~/linux-setup-report/latest.md")
         if os.path.exists(report_path):
             subprocess.run(["xdg-open", report_path])
         else:

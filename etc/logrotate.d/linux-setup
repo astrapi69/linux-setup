@@ -1,4 +1,5 @@
-/var/log/security_check_*.log {
+/var/log/linux-setup/provision-security_*.log
+/var/log/linux-setup/security_check_*.log {
     weekly
     rotate 6
     compress

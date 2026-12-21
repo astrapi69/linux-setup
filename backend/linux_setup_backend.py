@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-import json, os, glob, subprocess, datetime, shlex, pwd, pathlib
+import json, os, glob, subprocess, datetime, pathlib
 
 LOG_BASE   = "/var/log/linux-setup"
 REPORT_DIR = "/var/lib/linux-setup/reports"   # backend-owned
@@ -17,6 +17,19 @@ def _last_json():
     files = sorted(glob.glob(os.path.join(LOG_BASE, "provision-security_*.json")))
     return files[-1] if files else None
 
+def _report_path():
+    """Mirror the report path provision-security.sh computes for $USER_HOME."""
+    sudo_user = os.environ.get("SUDO_USER")
+    if sudo_user and os.path.expanduser("~") == "/root":
+        try:
+            user_home = pwd.getpwnam(sudo_user).pw_dir
+        except KeyError:
+            user_home = "/root"
+    else:
+        user_home = os.path.expanduser("~")
+    return os.path.join(user_home, "linux-setup-report", "latest.md")
+
+
 def run_provision(mode: str, profile: str = "", quick: bool=False):
     """
     Calls scripts/provision-security.sh with proper flags.
@@ -26,7 +39,7 @@ def run_provision(mode: str, profile: str = "", quick: bool=False):
     ts = datetime.datetime.now().strftime("%Y-%m-%d_%H%M%S")
     log_file  = os.path.join(LOG_BASE, f"provision-security_{ts}.log")
     json_file = os.path.join(LOG_BASE, f"provision-security_{ts}.json")
-    report_md = os.path.join(REPORT_DIR, "latest.md")
+    report_md = _report_path()
 
     script = pathlib.Path(__file__).resolve().parents[1] / "scripts" / "provision-security.sh"
     if not script.exists():
@@ -50,7 +63,7 @@ def run_provision(mode: str, profile: str = "", quick: bool=False):
     env["DEBIAN_FRONTEND"] = "noninteractive"
 
     with open(log_file, "wb") as lf:
-        proc = subprocess.run(cmd, stdout=lf, stderr=subprocess.STDOUT, env=env)
+        proc = subprocess.run(cmd, stdout=lf, stderr=subprocess.STDOUT, env=env, timeout=300)
 
     # If your script doesn’t accept --json/--report yet, we’ll find the last json written by the script
     # and copy/annotate it. For now we just try to read the new file if it exists; otherwise fallback.
@@ -59,7 +72,7 @@ def run_provision(mode: str, profile: str = "", quick: bool=False):
         "profile": profile or "default",
         "quick": quick,
         "ts": _ts(),
-        "artifacts": {"log": log_file, "json": None, "report_md": report_md}
+        "artifacts": {"log": log_file, "json": None, "report_md": None}
     }
 
     # Prefer the json we intended; otherwise find latest
@@ -69,6 +82,20 @@ def run_provision(mode: str, profile: str = "", quick: bool=False):
         last = _last_json()
         if last:
             meta["artifacts"]["json"] = last
+
+    # Surface the run's findings so the GUI dashboard can show them.
+    findings: list = []
+    json_path = meta["artifacts"]["json"]
+    if json_path and os.path.exists(json_path):
+        try:
+            with open(json_path, encoding="utf-8") as jf:
+                run_json = json.load(jf)
+            findings = run_json.get("findings", [])
+            if not isinstance(findings, list):
+                findings = []
+        except Exception:
+            findings = []
+    meta["findings"] = findings
 
     # Summarize success/failure
     meta["returncode"] = proc.returncode
@@ -81,6 +108,47 @@ def run_provision(mode: str, profile: str = "", quick: bool=False):
             json.dump(meta, f, indent=2)
     except Exception as e:
         meta["state_write_error"] = str(e)
+
+    # Write the promised report_md so the GUI/dashboard can serve it.
+    # REPORT_DIR is defined at module level but was never used; provision-
+    # security.sh writes its own report under $USER_HOME, but the canonical
+    # location promised by the backend is REPORT_DIR/latest.md.
+    _ensure_dirs()
+    report_md_path = os.path.join(REPORT_DIR, "latest.md")
+    try:
+        ok_str = "ok" if meta["ok"] else f"failed (rc={meta['returncode']})"
+        lines = [
+            "# Linux-Setup Security Report",
+            "",
+            f"**Generated:** {meta['ts']}",
+            f"**Mode:** {meta['mode']}",
+            f"**Profile:** {meta['profile']}",
+            f"**Quick:** {meta['quick']}",
+            f"**Status:** {ok_str}",
+            "",
+            "## Artifacts",
+            "",
+            f"- Log: {meta['artifacts']['log']}",
+            f"- JSON: {meta['artifacts']['json'] or 'n/a'}",
+            f"- Report (this file): {report_md_path}",
+            "",
+            "## Findings",
+            "",
+        ]
+        if meta["findings"]:
+            for finding in meta["findings"]:
+                lines.append(
+                    f"- **[{finding.get('severity','?').upper()}]** "
+                    f"{finding.get('title','?')} (`{finding.get('id','?')}`)"
+                )
+        else:
+            lines.append("- No findings recorded.")
+        lines.append("")
+        with open(report_md_path, "w", encoding="utf-8") as rf:
+            rf.write("\n".join(lines))
+        meta["artifacts"]["report_md"] = report_md_path
+    except Exception as e:
+        meta["report_md_write_error"] = str(e)
 
     return meta["ok"], meta
 

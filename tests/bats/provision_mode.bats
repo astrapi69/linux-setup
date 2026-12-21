@@ -1,0 +1,65 @@
+#!/usr/bin/env bats
+# Mode semantics tests for provision-security.sh (issue #5).
+# Flipped from the pin commit by the fix commit (RL-002): audit is
+# read-only, harden provisions exactly once, fix applies only the
+# targeted fix. Stubbed PATH on the disposable CI runner; no real package
+# manager, firewall or systemd is touched.
+
+setup() {
+  REPO_ROOT="$(cd "$BATS_TEST_DIRNAME/../.." && pwd)"
+  STUB="$(mktemp -d)"
+  CALLS="$STUB/calls.log"
+  : > "$CALLS"
+  local cmd
+  for cmd in apt apt-get ufw systemctl rkhunter chkrootkit lynis sed sshd; do
+    printf '#!/usr/bin/env bash\necho "%s $*" >> "%s"\nexit 0\n' "$cmd" "$CALLS" > "$STUB/$cmd"
+    chmod +x "$STUB/$cmd"
+  done
+  printf '#!/usr/bin/env bash\nexec "$@"\n' > "$STUB/sudo"
+  chmod +x "$STUB/sudo"
+}
+
+teardown() {
+  rm -rf "$STUB"
+}
+
+run_provision() {
+  run sudo env PATH="$STUB:$PATH" bash "$REPO_ROOT/scripts/provision-security.sh" "$@"
+}
+
+@test "audit mode does not enable the firewall" {
+  run_provision audit
+  [ "$status" -eq 0 ]
+  run grep -c "^ufw --force enable" "$CALLS"
+  [ "$output" = "0" ]
+}
+
+@test "audit mode installs no packages" {
+  run_provision audit
+  [ "$status" -eq 0 ]
+  run grep -c "^apt install" "$CALLS"
+  [ "$output" = "0" ]
+}
+
+@test "audit mode runs the read-only lynis audit once" {
+  run_provision audit
+  [ "$status" -eq 0 ]
+  run grep -c "^lynis audit" "$CALLS"
+  [ "$output" = "1" ]
+}
+
+@test "harden mode installs packages exactly once" {
+  run_provision harden
+  [ "$status" -eq 0 ]
+  run grep -c "^apt install" "$CALLS"
+  [ "$output" = "1" ]
+}
+
+@test "fix mode applies the targeted fix without provisioning" {
+  run_provision fix --fix firewall.disabled
+  [ "$status" -eq 0 ]
+  run grep -c "^apt install" "$CALLS"
+  [ "$output" = "0" ]
+  run grep -c "^ufw --force enable" "$CALLS"
+  [ "$output" = "1" ]
+}
