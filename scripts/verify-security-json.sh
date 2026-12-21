@@ -166,6 +166,26 @@ else
 fi
 echo
 
+# ---------- Automatic security updates (issue #67) ----------
+echo "== Checking automatic security updates =="
+updates_deviations=()
+if command -v apt-config >/dev/null 2>&1; then
+  for key in "APT::Periodic::Update-Package-Lists" "APT::Periodic::Unattended-Upgrade"; do
+    val="$(apt-config dump "$key" 2>/dev/null | sed -n 's/.*"\(.*\)".*/\1/p')"
+    [[ -n "$val" ]] || val="unset"
+    if [[ "$val" != "1" ]]; then
+      updates_deviations+=("$(printf '%s\t%s\t1' "$key" "$val")")
+      err "$key=$val (expected 1)"
+    fi
+  done
+  if ((${#updates_deviations[@]} == 0)); then
+    ok "Automatic security updates enabled"
+  fi
+else
+  warn "apt-config not found; skipping automatic-updates check (non-apt system)"
+fi
+echo
+
 # ---------- Summary ----------
 echo "== Summary =="
 ((${#ok_pkgs[@]}))          && ok   "Installed packages: ${ok_pkgs[*]}"
@@ -212,6 +232,7 @@ write_list "$TMPDIR/services_stopped.txt" "${services_stopped[@]}"
 write_list "$TMPDIR/services_none.txt"    "${services_notfound[@]}"
 write_list "$TMPDIR/sysctl_deviations.txt" "${sysctl_deviations[@]}"
 write_list "$TMPDIR/ssh_deviations.txt" "${ssh_deviations[@]}"
+write_list "$TMPDIR/updates_deviations.txt" "${updates_deviations[@]}"
 
 printf '%s' "$falco_rules_validation" > "$TMPDIR/falco_val.txt"
 printf '%s' "$install_cmd"            > "$TMPDIR/install_cmd.txt"
@@ -278,6 +299,17 @@ doc = {
     for line in read_list("ssh_deviations.txt")
     for parts in [line.split("\t")]
     if len(parts) == 3
+  ] + [
+    {
+      "id": f"updates.{parts[0]}",
+      "title": f"{parts[0]}={parts[1]} (expected {parts[2]})",
+      "severity": "medium",
+      "status": "unfixed",
+      "source": "updates",
+    }
+    for line in read_list("updates_deviations.txt")
+    for parts in [line.split("\t")]
+    if len(parts) == 3
   ],
   "commands": {
     "install_packages": (read_str("install_cmd.txt") or None),
@@ -299,7 +331,7 @@ fi
 
 # ---------- Exit code ----------
 rc=0
-if ((${#missing_pkgs[@]})) || ((${#services_stopped[@]})) || ((${#sysctl_deviations[@]})) || ((${#ssh_deviations[@]})); then
+if ((${#missing_pkgs[@]})) || ((${#services_stopped[@]})) || ((${#sysctl_deviations[@]})) || ((${#ssh_deviations[@]})) || ((${#updates_deviations[@]})); then
   rc=1
 fi
 exit "$rc"
