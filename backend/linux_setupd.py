@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 import asyncio
+import hashlib
 import json
+from dbus_next.errors import DBusError
 from dbus_next.service import ServiceInterface, method
 from linux_setup_backend import run_provision, get_latest, run_plan
 import auth
@@ -9,11 +11,17 @@ SERVICE = "org.astrapi.LinuxSetup1"
 OBJ_PATH = "/org/astrapi/LinuxSetup1"
 IFACE = "org.astrapi.LinuxSetup1"
 VERSION = "0.1.0"
+PLAN_CHANGED = "org.astrapi.LinuxSetup1.Error.PlanChanged"
+
+def _plan_hash(plan):
+    return hashlib.sha256(json.dumps(plan, sort_keys=True).encode("utf-8")).hexdigest()
 
 class LinuxSetupService(ServiceInterface):
     def __init__(self, bus=None):
         super().__init__(IFACE)
         self.bus = bus
+        # Consent binding (issue #86): hash of the last previewed plan per caller.
+        self._preview_hashes = {}
 
     @method()
     def Version(self) -> 's':
@@ -22,7 +30,11 @@ class LinuxSetupService(ServiceInterface):
     @method()
     async def Preview(self, profile: 's') -> 's':
         # Read-only plan for the consent flow (issue #86): no polkit needed.
-        return json.dumps(run_plan(profile))
+        plan = run_plan(profile)
+        sender = auth.current_sender.get()
+        if sender is not None:
+            self._preview_hashes[sender] = _plan_hash(plan)
+        return json.dumps(plan)
 
     @method()
     async def Audit(self, profile: 's', quick: 'b') -> 's':
@@ -33,6 +45,16 @@ class LinuxSetupService(ServiceInterface):
     @method()
     async def Harden(self, profile: 's') -> 's':
         await auth.require_authorization(self.bus)
+        # Consent binding (issue #86): apply only the exact previewed plan.
+        sender = auth.current_sender.get()
+        expected = self._preview_hashes.get(sender) if sender else None
+        current_hash = _plan_hash(run_plan(profile))
+        if expected is None or expected != current_hash:
+            raise DBusError(
+                PLAN_CHANGED,
+                "No matching preview for this plan; request Preview and consent again",
+            )
+        self._preview_hashes.pop(sender, None)
         ok, meta = run_provision("harden", profile=profile)
         return json.dumps(meta)
 
