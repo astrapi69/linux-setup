@@ -140,6 +140,56 @@ verify instead.
 
 ---
 
+### 📡 rkhunter --update shows "Update failed" for all data files
+
+**Expected on Debian/Ubuntu — not a network or installation problem.**
+
+The distro ships `/etc/rkhunter.conf` with `WEB_CMD=/bin/false`, which
+disables rkhunter's self-update by policy. The data files
+(`programs_bad.dat`, `backdoorports.dat`, `suspscan.dat`, i18n) are
+updated through **apt package updates** instead. `harden` detects this
+and logs an info line rather than running a doomed update (issue #143).
+
+To enable self-updates deliberately (your choice, against distro
+policy): set `WEB_CMD=/usr/bin/wget` (or curl) and `UPDATE_MIRRORS=1` in
+`/etc/rkhunter.conf`, then `sudo rkhunter --update`. Keep in mind the
+upstream mirrors can be slow or unreachable.
+
+---
+
+### 🙈 rkhunter warns about "suspicious files and directories" (dotfiles)
+
+**Usually false positives — check the package attribution.**
+
+rkhunter's hidden-file heuristic flags dotfiles like `.document`,
+`.build-id`, `.npmrc`, `.jinfo`, `.htpasswd`, `.htaccess`. On a normal
+system these are legitimate package contents: rubygems vendor docs,
+debug-symbol build IDs, npm config, JVM info files, fail2ban **test
+fixtures**, firmware notices.
+
+rkhunter annotates each hit it could attribute:
+
+```
+/usr/lib/node_modules/npm/.npmrc   [From Debian package: nodejs]
+```
+
+**`[From Debian package: …]` means rkhunter verified the file belongs
+to an installed package** — that is the exonerating evidence. Verify
+yourself:
+
+```bash
+dpkg -S /usr/lib/node_modules/npm/.npmrc   # shows the owning package
+dpkg -V nodejs ruby-rubygems fail2ban      # silent = checksums match
+```
+
+Take it seriously only when a flagged file has **no** package
+attribution, `dpkg -V` reports differences, or the path is outside
+package locations (e.g. `/tmp`, `/dev/shm`, a user home). To reduce
+noise for known-good paths, add `ALLOWHIDDENFILE` / `ALLOWHIDDENDIR`
+entries to `/etc/rkhunter.conf` (local admin decision).
+
+---
+
 ### ⏳ chkrootkit/rkhunter scans take very long or seem stuck
 
 The hidden-directories check (`chkdirs`) and the filesystem sweeps walk
