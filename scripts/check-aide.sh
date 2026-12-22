@@ -28,8 +28,9 @@ if ! command -v "$AIDE_BIN" >/dev/null 2>&1; then
   exit 3
 fi
 
-# aide exits non-zero when differences are found; capture either way
-OUTPUT="$("$AIDE_BIN" --check 2>&1 || true)"
+# aide exits non-zero when differences are found; capture either way.
+# Explicit --config: default config resolution differs across versions (#140).
+OUTPUT="$("$AIDE_BIN" --config "${LS_AIDE_CONF:-/etc/aide/aide.conf}" --check 2>&1 || true)"
 
 TMPDIR="$(mktemp -d)"
 cleanup() { rm -rf -- "$TMPDIR"; }
