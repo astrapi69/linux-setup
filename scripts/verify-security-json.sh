@@ -203,11 +203,15 @@ fi
 COMPLIANCE_REPORT="${LS_COMPLIANCE_REPORT:-${HOME}/tmp/linux_setup_compliance_report.json}"
 aide_missing_db=0
 if command -v aide >/dev/null 2>&1; then
-  if [[ ! -f "$AIDE_DB" ]]; then
+  if [[ -f "$AIDE_DB" ]]; then
+    ok "AIDE database present ($AIDE_DB)"
+  elif [[ -r "$(dirname -- "$AIDE_DB")" && -x "$(dirname -- "$AIDE_DB")" ]]; then
     aide_missing_db=1
     err "AIDE database not initialized ($AIDE_DB); run scripts/install-aide.sh"
   else
-    ok "AIDE database present ($AIDE_DB)"
+    # Ubuntu ships /var/lib/aide as 700 _aide:root — a user-side verify
+    # cannot stat the DB. Do not report a false negative (#147).
+    warn "AIDE database not readable (private dir); relying on the last check report"
   fi
 else
   warn "aide not installed; skipping file integrity check"

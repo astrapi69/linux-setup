@@ -256,6 +256,10 @@ ps -eo pid,etime,pcpu,cmd | grep -E "chkrootkit|chkdirs|rkhunter" | grep -v grep
 sudo kill <pid>                 # e.g. the chkdirs child; parent finishes
 ```
 
+Since issue #147, `harden` and the daily cron job run chkrootkit under
+`timeout` (600s / 1800s), so a blocking chkdirs can no longer hang
+provisioning or the cron scan.
+
 To run only specific checks instead of the full sweep, call chkrootkit
 with the check names (see `chkrootkit -h`), or run rkhunter with
 `--enable <tests> --disable <tests>`.

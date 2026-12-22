@@ -452,8 +452,8 @@ EOF
   fi
   rkhunter --propupd || true
 
-  log "Quick chkrootkit run (non-fatal)"
-  chkrootkit || true
+  log "Quick chkrootkit run (non-fatal, bounded — chkdirs can block, issue #147)"
+  timeout 600 chkrootkit || true
 fi
 
 # --- Lynis audit (read-only; audit and harden modes only)
