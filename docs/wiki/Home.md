@@ -48,3 +48,7 @@ flowchart TD
     Daemon --> Scripts[provision / verify / check scripts]
     Scripts --> SystemTools[UFW / Fail2ban / Lynis / auditd / Falco / AIDE]
 ```
+
+---
+
+🧭 **Navigation:** 🏠 [Home](Home.md) · ➡️ [Next: Quick Start](Quick-Start.md)

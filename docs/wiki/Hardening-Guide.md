@@ -22,6 +22,9 @@ backed up first — see [Rollback & Recovery](Rollback-&-Recovery.md)):
 - dmesg/kptr restrict, ASLR, ptrace scope, rp_filter, redirects, syncookies, protected links, …
 
 ## 🔑 SSH baseline (dev-sec ssh-hardening)
+- **Requires openssh-server.** If it is absent, the SSH checks are
+  skipped and the drop-in is not applied. Install it first with the
+  existing installer: `bash scripts/install-openssh-server.sh`
 - Drop-in: `security/config/ssh/00-linux-setup.conf` → `/etc/ssh/sshd_config.d/00-linux-setup.conf`
 - PermitRootLogin no, PasswordAuthentication no, MaxAuthTries 3, modern Ciphers/MACs/Kex
 - Validated with `sshd -t` before reload; removed again on validation failure
@@ -55,3 +58,7 @@ harden also deploys the GUI backend stack (issue #108):
 - `linux-setupd.service` (canonical unit in `security/systemd/`) installed and enabled
 
 ➡️ **Next:** [🔍 Audit & Reporting](Audit-&-Reporting.md)
+
+---
+
+🧭 **Navigation:** ⬅️ [Previous: Security Verification](Security-Verification.md) · 🏠 [Home](Home.md) · ➡️ [Next: Supported Distributions](Supported-Distributions.md)

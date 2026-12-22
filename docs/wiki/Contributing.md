@@ -29,3 +29,7 @@ Contributions are welcome — please follow the working agreement:
 
 Please report vulnerabilities privately to the maintainer rather than in
 public issues.
+
+---
+
+🧭 **Navigation:** ⬅️ [Previous: FAQ & Troubleshooting](FAQ-&-Troubleshooting.md) · 🏠 [Home](Home.md)

@@ -10,3 +10,7 @@
 | Others | ❌ | Not supported |
 
 Contributions to add or test other package managers are welcome via PR.
+
+---
+
+🧭 **Navigation:** ⬅️ [Previous: Hardening Guide](Hardening-Guide.md) · 🏠 [Home](Home.md) · ➡️ [Next: CLI & Script Reference](CLI-&-Script-Reference.md)

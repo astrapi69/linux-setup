@@ -174,3 +174,7 @@ once with `sudo bash scripts/install-aide.sh` / `install-openscap.sh`.
 **Report opens empty / permission denied:** fixed in issue #130 — the
 report file is owned by the invoking user; re-run harden or audit once
 to regenerate it with correct ownership.
+
+---
+
+🧭 **Navigation:** ⬅️ [Previous: Rollback & Recovery](Rollback-&-Recovery.md) · 🏠 [Home](Home.md) · ➡️ [Next: Development](Development.md)
