@@ -1,5 +1,29 @@
 # 🔍 Audit & Reporting — Analyze Findings
 
+## 🏭 How findings are produced (and what harden installs)
+
+`harden` installs the tools that produce findings, so a fresh system
+gets the full detection stack with one command:
+
+| Installed by harden | Produces findings |
+|---------------------|-------------------|
+| lynis | `lynis.*` (audit warnings/suggestions) |
+| Falco + local rules | runtime alerts (rules validated by verify) |
+| AIDE + baseline + weekly timer | `aide.*` (integrity changes, missing DB) |
+| sysctl baseline (dev-sec) | `sysctl.*` (deviations from the baseline) |
+| SSH drop-in (dev-sec) | `ssh.*` (effective config deviations) |
+| unattended-upgrades | `updates.*` (disabled automatic updates) |
+| AppArmor | `apparmor.*` (disabled / complain mode) |
+| verify-processes.sh (built-in) | `proc.*` (suspicious processes/listeners) |
+| USBGuard (opt-in installer) | `usbguard.*` (installed but not running) |
+| OpenSCAP (opt-in installer) | `openscap.*` (failed compliance rules) |
+
+Checks run in **audit/harden modes**, in the **daily timer**
+(`security-check.service` → verify-security.sh → the full JSON check
+set), and on demand via GUI buttons / CLI subcommands. All findings
+share the schema below and flow into `latest.md`, the GUI cards and the
+JSON reports automatically.
+
 ## Reports
 
 | Report | Path |
@@ -35,3 +59,7 @@ findings land in the provision JSON — so `latest.md` and the GUI show
 everything without extra steps.
 
 ➡️ For incident recovery: [🔄 Rollback & Recovery](Rollback-&-Recovery.md)
+
+---
+
+🧭 **Navigation:** ⬅️ [Previous: Scheduling & Automation](Scheduling-&-Automation.md) · 🏠 [Home](Home.md) · ➡️ [Next: Rollback & Recovery](Rollback-&-Recovery.md)

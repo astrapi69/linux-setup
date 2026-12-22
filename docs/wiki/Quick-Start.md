@@ -88,4 +88,6 @@ make rollback-list     # config backups
 make help              # all targets
 ```
 
-➡️ Next: [🔒 Security Verification](Security-Verification.md) · [🛡️ Hardening Guide](Hardening-Guide.md)
+---
+
+🧭 **Navigation:** ⬅️ [Previous: Home](Home.md) · 🏠 [Home](Home.md) · ➡️ [Next: Security Verification](Security-Verification.md)

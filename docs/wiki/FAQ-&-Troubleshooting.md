@@ -110,3 +110,7 @@ the report under `~/linux-setup-report/latest.md`, ensuring the normal user can 
 sudo bash scripts/provision-security.sh
 xdg-open ~/linux-setup-report/latest.md
 ````
+
+---
+
+🧭 **Navigation:** ⬅️ [Previous: Development](Development.md) · 🏠 [Home](Home.md) · ➡️ [Next: Contributing](Contributing.md)

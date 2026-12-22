@@ -33,3 +33,7 @@ service is reloaded.
 ```bash
 bash scripts/verify-security-json.sh
 ```
+
+---
+
+🧭 **Navigation:** ⬅️ [Previous: Audit & Reporting](Audit-&-Reporting.md) · 🏠 [Home](Home.md) · ➡️ [Next: GUI Dashboard (Qt)](GUI-Dashboard-(Qt).md)
