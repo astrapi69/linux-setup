@@ -257,7 +257,7 @@ sudo kill <pid>                 # e.g. the chkdirs child; parent finishes
 ```
 
 Since issue #147, `harden` and the daily cron job run chkrootkit under
-`timeout` (600s / 1800s), so a blocking chkdirs can no longer hang
+`timeout` (120s in harden / 1800s in cron), so a blocking chkdirs can no longer hang
 provisioning or the cron scan.
 
 To run only specific checks instead of the full sweep, call chkrootkit
