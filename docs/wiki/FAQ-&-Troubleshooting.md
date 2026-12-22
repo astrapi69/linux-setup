@@ -140,4 +140,39 @@ verify instead.
 
 ---
 
+### ⏳ chkrootkit/rkhunter scans take very long or seem stuck
+
+The hidden-directories check (`chkdirs`) and the filesystem sweeps walk
+large trees (`/usr/share`, `/usr/lib`, snaps, caches). On big disks this
+can take **many minutes** — that is normal. The daily cron job
+(`etc/cron.daily/chkrootkit.sh`) inherits the same runtime.
+
+**Slow vs. stuck:** a working scan consumes CPU; a blocked one does not.
+
+```bash
+ps -eo pid,etime,pcpu,cmd | grep -E "chkrootkit|chkdirs|rkhunter" | grep -v grep
+```
+
+- `pcpu` > 0 and climbing elapsed time → still working, let it finish.
+- `pcpu` 0.0 for a long time → likely blocked (FUSE/network mount,
+  enormous directory). Inspect as root:
+
+  ```bash
+  sudo cat /proc/<pid>/stack      # where it blocks
+  sudo ls -l /proc/<pid>/fd       # which file/mount it holds
+  sudo strace -p <pid>            # the blocking syscall
+  ```
+
+**Aborting is safe** — the scanners are read-only:
+
+```bash
+sudo kill <pid>                 # e.g. the chkdirs child; parent finishes
+```
+
+To run only specific checks instead of the full sweep, call chkrootkit
+with the check names (see `chkrootkit -h`), or run rkhunter with
+`--enable <tests> --disable <tests>`.
+
+---
+
 🧭 **Navigation:** ⬅️ [Previous: Development](Development.md) · 🏠 [Home](Home.md) · ➡️ [Next: Contributing](Contributing.md)
