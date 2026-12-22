@@ -92,3 +92,7 @@ Every capability is reachable from CLI, GUI and TUI:
 | Latest report | `latest` | loads on start | summary |
 
 Root changes always require preview + explicit consent + polkit (#86).
+
+---
+
+🧭 **Navigation:** ⬅️ [Previous: Supported Distributions](Supported-Distributions.md) · 🏠 [Home](Home.md) · ➡️ [Next: Configuration & Profiles](Configuration-&-Profiles.md)

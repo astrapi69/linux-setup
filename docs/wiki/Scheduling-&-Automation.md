@@ -23,4 +23,6 @@ sudo systemctl start security-check.service
 
 Use `verify-security-json.sh` for machine-readable reports in pipelines.
 
-➡️ Continue: [🔍 Audit & Reporting](Audit-&-Reporting.md)
+---
+
+🧭 **Navigation:** ⬅️ [Previous: Configuration & Profiles](Configuration-&-Profiles.md) · 🏠 [Home](Home.md) · ➡️ [Next: Audit & Reporting](Audit-&-Reporting.md)

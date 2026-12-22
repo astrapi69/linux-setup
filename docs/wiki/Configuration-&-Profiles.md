@@ -43,4 +43,6 @@ Full field reference with effects: [GUI Dashboard — Settings](GUI-Dashboard-(Q
 Before any config change the previous file is copied to
 `/var/backups/linux-setup/` — see [🔄 Rollback & Recovery](Rollback-&-Recovery.md).
 
-➡️ Next: [📅 Scheduling & Automation](Scheduling-&-Automation.md)
+---
+
+🧭 **Navigation:** ⬅️ [Previous: CLI & Script Reference](CLI-&-Script-Reference.md) · 🏠 [Home](Home.md) · ➡️ [Next: Scheduling & Automation](Scheduling-&-Automation.md)
