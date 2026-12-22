@@ -50,4 +50,4 @@ def test_gui_open_report_falls_back_to_backend_report():
     src = (REPO_ROOT / "gui" / "main_window.py").read_text(encoding="utf-8")
     idx = src.index("def open_report")
     body = src[idx:]
-    assert "get_latest" in body or "report_md" in body
+    assert "/var/lib/linux-setup/reports/latest.md" in body

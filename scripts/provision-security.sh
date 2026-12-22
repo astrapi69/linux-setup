@@ -566,5 +566,8 @@ $(jq -r '.findings[] | "- **[\(.severity | ascii_upcase)]** \(.title) (\(.id))"'
 EOF
 
 log "Report: $SUMMARY_MD"
+# The report must be owned by the invoking user: editors/viewers open it
+# read-write and would get EACCES on a root-owned file (issue #130).
+chown "${SUDO_USER:-root}":"${SUDO_USER:-root}" "$SUMMARY_MD" || true
 log "JSON:   $JSON_FILE"
 log "Done. Logs under: ${LOG_DIR}"
