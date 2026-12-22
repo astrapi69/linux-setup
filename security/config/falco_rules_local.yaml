@@ -4,7 +4,7 @@
 # Core macros required for rules
 
 - macro: spawned_process
-  condition: (evt.type = execve and evt.dir = <)
+  condition: evt.type = execve
 
 - macro: system_procs
   condition: (user.name = root or proc.name in (systemd, cron, crond, atd, dbus-daemon, rsyslogd, systemd-networkd))
@@ -20,8 +20,8 @@
 # - Keep IP literals quoted when used as strings (fd.sip compares to strings)
 - macro: known_safe_outbound_connections
   condition: >
-    (fd.dport in (53, 123)) or
-    ((fd.dport in (80, 443)) and (fd.sip in ("127.0.0.1", "::1"))) or
+    (fd.sport in (53, 123)) or
+    ((fd.sport in (80, 443)) and (fd.sip in ("127.0.0.1", "::1"))) or
     (fd.name in (
       "ntp.ubuntu.com:123",
       "security.ubuntu.com:80",
@@ -83,7 +83,7 @@
     (proc.name in (systemd, sshd, cron, crond, dbus-daemon, rsyslogd, systemd-networkd) or
      proc.pname in (systemd, cron, crond, dbus-daemon, rsyslogd)) and
     fd.sip != "127.0.0.1" and fd.sip != "::1" and
-    not (fd.dport in (53, 123)) and
+    not (fd.sport in (53, 123)) and
     not (known_safe_outbound_connections)
   output: "ALERT: root service outbound (pid=%proc.pid proc=%proc.name cmd=%proc.cmdline dst=%fd.sip:%fd.sport parent=%proc.pname)"
   priority: WARNING
