@@ -26,7 +26,7 @@ install_sushi() {
             info "Detected Arch-based system. Checking if gnome-sushi is available in official repositories..."
 
             # Use pacman to check if gnome-sushi exists to avoid password prompts
-            if pacman -Ss gnome-sushi | grep -q "gnome-sushi"; then
+            if grep -q "gnome-sushi" < <(pacman -Ss gnome-sushi); then
                 info "gnome-sushi found in official repositories. Preparing to install..."
                 pamac update --force-refresh
 
@@ -36,7 +36,7 @@ install_sushi() {
                 warning "gnome-sushi not found in official repositories. Trying AUR..."
 
                 # Check AUR without sudo to avoid password prompt
-                if yay -Ss gnome-sushi | grep -q "gnome-sushi"; then
+                if grep -q "gnome-sushi" < <(yay -Ss gnome-sushi); then
                     info "gnome-sushi found in AUR. Preparing to install..."
                     yay -S --noconfirm gnome-sushi
                 else

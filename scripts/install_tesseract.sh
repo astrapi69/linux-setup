@@ -35,7 +35,7 @@ check_installed() {
             dpkg -s "$1" &>/dev/null
             ;;
         windows)
-            choco list --localonly | grep -q "^$1"
+            grep -q "^$1" < <(choco list --localonly)
             ;;
         *)
             return 1

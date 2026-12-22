@@ -37,7 +37,7 @@ case "$OS" in
 esac
 
 # Prompt for password once and store it temporarily
-if sudo -vn 2>&1 | grep -q "password"; then
+if grep -q "password" < <(sudo -vn 2>&1); then
     echo "Please enter your sudo password:"
     read -s SUDO_PASSWORD
 fi
