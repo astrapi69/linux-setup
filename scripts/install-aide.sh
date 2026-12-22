@@ -26,16 +26,21 @@ case "$(pm_detect)" in
 esac
 
 # Tuned configuration
+AIDE_CONF="${LS_AIDE_CONF:-/etc/aide/aide.conf}"
 if [[ -f "${REPO_ROOT}/security/config/aide.conf" ]]; then
   log "Installing tuned aide.conf"
-  sudo install -D -m 0644 "${REPO_ROOT}/security/config/aide.conf" /etc/aide/aide.conf
+  sudo install -D -m 0644 "${REPO_ROOT}/security/config/aide.conf" "$AIDE_CONF"
+  # AIDE 0.19 removed the 'database' directive; validate before use (#140).
+  if command -v aide >/dev/null 2>&1; then
+    sudo aide --config-check --config "$AIDE_CONF" || warn "aide config validation failed"
+  fi
 fi
 
 # Initialize the baseline database if missing
 AIDE_DB="/var/lib/aide/aide.db"
 if command -v aide >/dev/null 2>&1 && [[ ! -f "$AIDE_DB" ]]; then
   log "Initializing AIDE baseline database (this can take a while)"
-  if sudo aide --init; then
+  if sudo aide --config "$AIDE_CONF" --init; then
     if [[ -f "${AIDE_DB}.new" ]]; then
       sudo mv "${AIDE_DB}.new" "$AIDE_DB"
     fi
