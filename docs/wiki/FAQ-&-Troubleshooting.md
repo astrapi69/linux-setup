@@ -109,7 +109,34 @@ the report under `~/linux-setup-report/latest.md`, ensuring the normal user can 
 ```bash
 sudo bash scripts/provision-security.sh
 xdg-open ~/linux-setup-report/latest.md
-````
+```
+
+---
+
+### 🚨 chkrootkit reports basename/date/dirname/echo/env as INFECTED
+
+**Known false positive on modern coreutils — not an infection.**
+
+chkrootkit greps the binaries' strings for the unanchored pattern
+`bash` (part of `GENERIC_ROOTKIT_LABEL`). Modern coreutils embed
+calendar/locale data containing the Ethiopic month name "**Bashans**"
+(`…bashans…`), which matches `bash`. That is why exactly these coreutils
+binaries get flagged.
+
+Verify your system is clean (authoritative package checksums):
+
+```bash
+dpkg -V coreutils        # no output = all files match the package
+# inspect what actually matched:
+strings -a /usr/bin/basename | grep -E 'bash|elite$|vejeta|\.ark|iroffer'
+# cross-check with the second scanner:
+sudo rkhunter --check --sk --rwo
+```
+
+If `dpkg -V` reports differences (`??5??????` lines), treat it seriously
+and investigate. If it is silent and the matched strings are calendar
+data, it is this false positive. Do not suppress chkrootkit output —
+verify instead.
 
 ---
 
