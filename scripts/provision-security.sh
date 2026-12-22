@@ -396,7 +396,11 @@ EOF
     python3 -m venv "$LS_BASE/venv" || warn "daemon venv creation failed"
   fi
   if [[ -x "$LS_BASE/venv/bin/pip" ]]; then
-    "$LS_BASE/venv/bin/pip" install --quiet dbus-next || warn "dbus-next install failed"
+    # Skip the network install when dbus_next is already present — keeps
+    # repeated harden runs (and CI) fast.
+    "$LS_BASE/venv/bin/python" -c "import dbus_next" 2>/dev/null \
+      || "$LS_BASE/venv/bin/pip" install --quiet dbus-next \
+      || warn "dbus-next install failed"
   fi
   install -D -m 0644 "${REPO_ROOT}/packaging/polkit/org.astrapi.linux-setup.policy" \
     /usr/share/polkit-1/actions/org.astrapi.linux-setup.policy
