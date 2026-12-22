@@ -33,7 +33,9 @@ teardown() {
   run env PATH="$STUB:$PATH" LS_SYSCTL_CONF="$REPO_ROOT/security/config/sysctl-hardening.conf" \
     LS_SECURITY_REPORT="$STUB/report.json" \
     bash "$REPO_ROOT/scripts/verify-security.sh"
-  [ "$status" -le 1 ]
+  # An audit that FINDS problems is still a successful audit (issue #133):
+  # the systemd service must not be marked failed because of findings.
+  [ "$status" -eq 0 ]
   [[ "$output" == *"Checking sysctl baseline"* ]]
   [[ "$output" == *"Checking SSH baseline"* ]]
   [[ "$output" == *"Checking AppArmor"* ]]
