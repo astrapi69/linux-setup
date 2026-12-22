@@ -27,6 +27,17 @@ set -euo pipefail
 # shellcheck source=./common.sh
 source "$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)/common.sh"
 
+# Logging helpers (defined early so the root check can use die).
+log()  { printf '\033[1;34m== %s\033[0m\n' "$*"; }
+warn() { printf '\033[1;33m!! %s\033[0m\n' "$*" >&2; }
+die()  { printf '\033[1;31m!! %s\033[0m\n' "$*" >&2; exit 1; }
+
+# --- root check FIRST, before any side effects (issue #149).
+# plan mode is read-only and needs no root.
+if [[ "$MODE" != "plan" ]]; then
+  [[ ${EUID:-$(id -u)} -eq 0 ]] || die "Run as root: sudo bash $0"
+fi
+
 LOG_DIR="/var/log/linux-setup"
 TS="$(date +%F_%H%M%S)"
 LOG_FILE="$LOG_DIR/provision-security_${TS}.log"
@@ -82,16 +93,6 @@ json_add() {
   local key="$1" value="$2"
   jq --arg k "$key" --arg v "$value" '.[$k] = $v' "$JSON_FILE" > "${JSON_FILE}.tmp" && mv "${JSON_FILE}.tmp" "$JSON_FILE"
 }
-
-# Logging helpers
-log()  { printf '\033[1;34m== %s\033[0m\n' "$*"; }
-warn() { printf '\033[1;33m!! %s\033[0m\n' "$*" >&2; }
-die()  { printf '\033[1;31m!! %s\033[0m\n' "$*" >&2; exit 1; }
-
-# --- root check (plan mode is read-only and needs no root)
-if [[ "$MODE" != "plan" ]]; then
-  [[ ${EUID:-$(id -u)} -eq 0 ]] || die "Run as root: sudo bash $0"
-fi
 
 # --- preflight: hard dependencies (issue #124). jq is needed from the
 # first JSON write; python3 for reports/plan. Fail fast before any change.
