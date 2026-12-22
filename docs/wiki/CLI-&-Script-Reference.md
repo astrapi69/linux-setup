@@ -54,6 +54,15 @@ sudo bash scripts/provision-security.sh fix --fix firewall.disabled
 All findings share the schema `id`, `title`, `severity`, `status`, `source`
 (sources: lynis, processes, ufw, sysctl, ssh, updates, apparmor, usbguard, aide, openscap).
 
+## Fixable findings (issue #128)
+
+Only these findings have an automatic fix (GUI "Apply Fix" / "Apply All
+Fixes", CLI `fix <id>`); all others are informational:
+
+- `ssh.password_auth_enabled` — disables SSH password authentication
+- `firewall.disabled` — enables UFW
+- `lynis.KRNL-5830` — notes that a reboot applies kernel patches
+
 ## Consent on the CLI (issue #86)
 
 - `plan` is the read-only preview.

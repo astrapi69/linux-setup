@@ -50,7 +50,7 @@ def test_gui_has_central_progress_and_error_display():
     for handler in ("run_audit", "run_process_check", "run_aide_check",
                     "run_compliance_scan", "open_backups", "apply_all_safe",
                     "_apply_fix", "_restore_backup", "load_latest"):
-        idx = src.index(f"async def {handler}") if f"async def {handler}" in src else src.index(f"def {handler}")
+        idx = src.index(f"async def {handler}(") if f"async def {handler}(" in src else src.index(f"def {handler}(")
         end = src.find("\n    async def ", idx + 1)
         end = end if end != -1 else src.find("\n    def ", idx + 1)
         body = src[idx:end if end != -1 else len(src)]

@@ -30,9 +30,29 @@ esac
 if ls /usr/share/xml/scap/ssg/content/*-ds.xml >/dev/null 2>&1; then
   log "✅ SCAP datastreams available under /usr/share/xml/scap/ssg/content/"
 else
-  warn "No SCAP datastream found. Download the matching content for your"
-  warn "distro from https://github.com/ComplianceAsCode/content/releases"
-  warn "and pass it via: compliance-scan.sh --datastream <file>"
+  # Ubuntu has no packaged SSG content: download the matching datastream
+  # from the ComplianceAsCode releases (issue #128).
+  log "Downloading SCAP datastream for this distro..."
+  # shellcheck source=/dev/null
+  . /etc/os-release
+  case "${ID:-}" in
+    ubuntu) DS="ssg-ubuntu${VERSION_ID//./}-ds.xml" ;;
+    debian) DS="ssg-debian${VERSION_ID%%.*}-ds.xml" ;;
+    *)      DS="" ;;
+  esac
+  if [[ -n "$DS" ]]; then
+    sudo install -d -m 0755 /usr/share/xml/scap/ssg/content
+    if sudo curl -fsSL -o "/usr/share/xml/scap/ssg/content/$DS" \
+        "https://github.com/ComplianceAsCode/content/releases/latest/download/$DS"; then
+      log "✅ Datastream installed: $DS"
+    else
+      warn "Download failed; get $DS manually from"
+      warn "https://github.com/ComplianceAsCode/content/releases and pass --datastream"
+    fi
+  else
+    warn "No datastream for this distro; download content from"
+    warn "https://github.com/ComplianceAsCode/content/releases and pass --datastream"
+  fi
 fi
 
 log "Run a scan: bash scripts/compliance-scan.sh --profile cis"

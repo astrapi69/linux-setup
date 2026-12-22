@@ -7,7 +7,7 @@ from dbus_next.service import ServiceInterface, method
 from linux_setup_backend import (
     run_provision, get_latest, run_plan, run_process_check,
     run_aide_check, run_compliance_scan, list_backups, restore_backup,
-    apply_system_setting,
+    apply_system_setting, read_backup,
 )
 import auth
 import settings
@@ -63,6 +63,11 @@ class LinuxSetupService(ServiceInterface):
     def ListBackups(self) -> 's':
         # Read-only backup listing (issue #78).
         return json.dumps(list_backups())
+
+    @method()
+    async def ReadBackup(self, name: 's') -> 's':
+        # Read-only backup content for inspection before restore (issue #128).
+        return json.dumps(read_backup(name))
 
     @method()
     async def RestoreBackup(self, backup: 's', target: 's') -> 's':

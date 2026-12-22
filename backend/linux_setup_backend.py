@@ -85,12 +85,20 @@ def run_process_check():
     try:
         proc = subprocess.run(cmd, capture_output=True, text=True, timeout=120)
         with open(report_path, encoding="utf-8") as f:
-            return json.load(f)
+            doc = json.load(f)
+        doc["output"] = (proc.stdout or "")[-20000:]
+        return doc
     except Exception as e:
-        error = {"error": str(e), "findings": []}
+        # Prefer the script's own stderr message over a JSON parse error
+        # when the script failed without producing a report (issue #128).
+        msg = str(e)
+        if proc is not None and proc.returncode != 0 and (proc.stderr or "").strip():
+            msg = proc.stderr.strip().splitlines()[-1]
+        error = {"error": msg, "findings": []}
         if proc is not None:
             error["returncode"] = proc.returncode
             error["stderr"] = (proc.stderr or "")[-500:]
+            error["output"] = (proc.stdout or "")[-20000:]
         return error
     finally:
         try:
@@ -112,12 +120,20 @@ def _run_report_script(script_name, extra_args=()):
     try:
         proc = subprocess.run(cmd, capture_output=True, text=True, timeout=600)
         with open(report_path, encoding="utf-8") as f:
-            return json.load(f)
+            doc = json.load(f)
+        doc["output"] = (proc.stdout or "")[-20000:]
+        return doc
     except Exception as e:
-        error = {"error": str(e), "findings": []}
+        # Prefer the script's own stderr message over a JSON parse error
+        # when the script failed without producing a report (issue #128).
+        msg = str(e)
+        if proc is not None and proc.returncode != 0 and (proc.stderr or "").strip():
+            msg = proc.stderr.strip().splitlines()[-1]
+        error = {"error": msg, "findings": []}
         if proc is not None:
             error["returncode"] = proc.returncode
             error["stderr"] = (proc.stderr or "")[-500:]
+            error["output"] = (proc.stdout or "")[-20000:]
         return error
     finally:
         try:
@@ -148,6 +164,20 @@ def list_backups():
         return {"backups": lines, "ok": proc.returncode == 0}
     except Exception as e:
         return {"error": str(e), "backups": []}
+
+
+def read_backup(name):
+    """Read a config backup for inspection (issue #128). Root daemon only."""
+    backup_dir = os.environ.get("LS_BACKUP_DIR", "/var/backups/linux-setup")
+    if "/" in name or name in ("", ".", ".."):
+        return {"error": "invalid backup name"}
+    path = os.path.join(backup_dir, name)
+    try:
+        with open(path, encoding="utf-8", errors="replace") as f:
+            content = f.read(200000)
+        return {"name": name, "path": path, "content": content}
+    except OSError as e:
+        return {"error": str(e)}
 
 
 def restore_backup(backup, target):
@@ -287,6 +317,13 @@ def run_provision(mode: str, profile: str = "", quick: bool=False):
         except Exception:
             findings = []
     meta["findings"] = findings
+
+    # Surface the run's shell output for the GUI log view (issue #128).
+    try:
+        with open(log_file, encoding="utf-8", errors="replace") as lf2:
+            meta["output"] = "".join(lf2.readlines()[-200:])
+    except OSError:
+        meta["output"] = ""
 
     # Summarize success/failure
     meta["returncode"] = proc.returncode
