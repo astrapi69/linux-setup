@@ -250,7 +250,7 @@ def apply_system_setting(key, value):
     # process.allowlist / listeners.expected: read live by verify-processes.sh
 
 
-def run_provision(mode: str, profile: str = "", quick: bool=False):
+def run_provision(mode: str, profile: str = "", quick: bool=False, extra_env=None):
     """
     Calls scripts/provision-security.sh with proper flags.
     Returns (ok, meta_dict)
@@ -281,6 +281,8 @@ def run_provision(mode: str, profile: str = "", quick: bool=False):
     # Ensure locale & non-interactive
     env["LC_ALL"] = "C.UTF-8"
     env["DEBIAN_FRONTEND"] = "noninteractive"
+    if extra_env:
+        env.update(extra_env)
 
     with open(log_file, "wb") as lf:
         proc = subprocess.run(cmd, stdout=lf, stderr=subprocess.STDOUT, env=env,

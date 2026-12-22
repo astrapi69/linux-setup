@@ -2,6 +2,8 @@
 import asyncio
 import hashlib
 import json
+import pwd
+from dbus_next import Message
 from dbus_next.errors import DBusError
 from dbus_next.service import ServiceInterface, method
 from linux_setup_backend import (
@@ -78,7 +80,8 @@ class LinuxSetupService(ServiceInterface):
     @method()
     async def Audit(self, profile: 's', quick: 'b') -> 's':
         await auth.require_authorization(self.bus)
-        ok, meta = run_provision("audit", profile=profile, quick=bool(quick))
+        ok, meta = run_provision("audit", profile=profile, quick=bool(quick),
+                                 extra_env=await self._caller_env())
         return json.dumps(meta)
 
     @method()
@@ -94,7 +97,8 @@ class LinuxSetupService(ServiceInterface):
                 "No matching preview for this plan; request Preview and consent again",
             )
         self._preview_hashes.pop(sender, None)
-        ok, meta = run_provision("harden", profile=profile)
+        ok, meta = run_provision("harden", profile=profile,
+                                 extra_env=await self._caller_env())
         return json.dumps(meta)
 
     @method()
@@ -128,8 +132,33 @@ class LinuxSetupService(ServiceInterface):
     @method()
     async def Fix(self, fix_id: 's') -> 's':
         await auth.require_authorization(self.bus)
-        ok, meta = run_provision("fix", profile=fix_id)
+        ok, meta = run_provision("fix", profile=fix_id,
+                                 extra_env=await self._caller_env())
         return json.dumps(meta)
+
+    async def _caller_env(self):
+        """Resolve the D-Bus caller so reports land in THEIR home (issue #130).
+
+        provision-security.sh writes the user report to the SUDO_USER home
+        when HOME=/root; without this the daemon (root, no SUDO_USER)
+        would write to /root and the GUI user's copy would be stale.
+        """
+        sender = auth.current_sender.get()
+        if not sender or self.bus is None:
+            return {}
+        try:
+            reply = await self.bus.call(Message(
+                destination="org.freedesktop.DBus",
+                path="/org/freedesktop/DBus",
+                interface="org.freedesktop.DBus",
+                member="GetConnectionUnixUserID",
+                signature="s",
+                body=[sender],
+            ))
+            pw = pwd.getpwuid(reply.body[0])
+            return {"SUDO_USER": pw.pw_name, "HOME": "/root"}
+        except Exception:
+            return {}
 
 async def main():
     bus = await auth.system_bus().connect()
