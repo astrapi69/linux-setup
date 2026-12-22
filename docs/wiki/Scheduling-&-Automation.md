@@ -19,6 +19,12 @@ sudo systemctl list-timers | grep security-check
 sudo systemctl start security-check.service
 ```
 
+> **Note:** the service exits 0 even when the audit finds problems —
+> findings belong in the report, not in the service exit code
+> (issue #133). A "failed" unit means the audit itself broke, not that
+> it found something. `verify-security-json.sh` keeps 1-on-findings
+> semantics for CI pipelines.
+
 ### CI Integration
 
 Use `verify-security-json.sh` for machine-readable reports in pipelines.
