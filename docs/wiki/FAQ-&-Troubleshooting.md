@@ -190,6 +190,43 @@ entries to `/etc/rkhunter.conf` (local admin decision).
 
 ---
 
+### 🚨 rkhunter warns "Possible Linux.Xor.DDoS installed" for files in /tmp
+
+**The heuristic flags executables in `/tmp` — a common malware location.
+Development and test artifacts trigger it constantly.**
+
+Typical false-positive sources on a dev machine:
+
+- pytest temp dirs (`/tmp/pytest-of-<user>/…`) with copied test scripts
+- extracted packages used for integrity verification
+- cloned test tooling (bats, venvs) left in `/tmp`
+- your own scratch scripts
+
+`[Not from a Debian package]` only means "not owned by any package" —
+for `/tmp` that is normal and NOT evidence of malware. Verify provenance
+instead:
+
+```bash
+ls -la /tmp/<file>          # owner, size, mtime — does it match your work?
+cat /tmp/<file>             # inspect the content (a bare shebang is harmless)
+```
+
+Reduce the noise:
+
+- Keep persistent dev tooling **outside `/tmp`** (e.g.
+  `~/.local/share/<project>-dev-tools/`) — `/tmp` is also wiped on reboot.
+- Clean scratch/verification artifacts when done.
+- Run pytest with `--basetemp ~/.cache/pytest-tmp` to keep fixtures out
+  of `/tmp`.
+
+Take it seriously when an executable in `/tmp` (or `/dev/shm`, `/var/tmp`)
+has **no known provenance**, unexpected owner/permissions, or suspicious
+content — then isolate and investigate. Our own process check
+(`verify-processes.sh`) flags executables *running* from such dirs,
+which is the stronger signal.
+
+---
+
 ### ⏳ chkrootkit/rkhunter scans take very long or seem stuck
 
 The hidden-directories check (`chkdirs`) and the filesystem sweeps walk
