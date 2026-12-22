@@ -186,7 +186,7 @@ if [[ "$UFW_ENABLE" == "true" ]]; then
   sudo ufw --force default "${UFW_DEFAULT_OUT}"
 
   if [[ "$UFW_ALLOW_SSH" == "true" ]]; then
-    if command -v sshd >/dev/null 2>&1 || systemctl list-unit-files | grep -q '^sshd\.service'; then
+    if command -v sshd >/dev/null 2>&1 || grep -q '^sshd\.service' < <(systemctl list-unit-files); then
       info "Allowing OpenSSH (22/tcp) before enabling UFW…"
       sudo ufw allow OpenSSH || sudo ufw allow 22/tcp || true
     else
@@ -195,7 +195,7 @@ if [[ "$UFW_ENABLE" == "true" ]]; then
   fi
 
   # Ensure systemd unit exists (varies by distro)
-  if systemctl list-unit-files | grep -q '^ufw\.service'; then
+  if grep -q '^ufw\.service' < <(systemctl list-unit-files); then
     info "Enabling ufw systemd service at boot…"
     sudo systemctl enable ufw.service || true
   fi

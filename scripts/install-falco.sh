@@ -46,16 +46,19 @@ sudo systemctl daemon-reload
 sudo systemctl stop falco.service falco-bpf.service falco-modern-bpf.service 2>/dev/null || true
 
 # Enable the preferred unit
-if systemctl list-unit-files --type=service | grep -q '^falco-modern-bpf\.service'; then
+if grep -q '^falco-modern-bpf\.service' < <(systemctl list-unit-files --type=service); then
     sudo systemctl enable --now falco-modern-bpf.service
     log "✅ Falco (modern-bpf) enabled and started."
-elif systemctl list-unit-files --type=service | grep -q '^falco-bpf\.service'; then
+elif grep -q '^falco-bpf\.service' < <(systemctl list-unit-files --type=service); then
     sudo systemctl enable --now falco-bpf.service
     log "✅ Falco (bpf) enabled and started."
 else
-    # Fallback to legacy unit
-    if sudo systemctl enable --now falco.service; then
-        log "✅ Falco (legacy) enabled and started."
+    # Fallback to legacy unit. falco.service may be an ALIAS symlink;
+    # systemd refuses to enable linked units, so resolve the target (#141).
+    RESOLVED="$(systemctl show --value -p Id falco.service 2>/dev/null || echo falco.service)"
+    [[ -n "$RESOLVED" ]] || RESOLVED="falco.service"
+    if sudo systemctl enable --now "$RESOLVED"; then
+        log "✅ Falco ($RESOLVED) enabled and started."
     else
         log "⚠️  Falco installation successful, but no service unit could be activated."
         exit 1
