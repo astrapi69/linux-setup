@@ -501,7 +501,12 @@ class MainWindow(QtWidgets.QWidget):
                 report_path = "/root/linux-setup-report/latest.md"
         else:
             report_path = os.path.expanduser("~/linux-setup-report/latest.md")
-        if os.path.exists(report_path):
-            subprocess.run(["xdg-open", report_path])
-        else:
-            self.status_label.setText("Report not found.")
+        if not os.path.exists(report_path):
+            # Fall back to the backend report (issue #130).
+            fallback = "/var/lib/linux-setup/reports/latest.md"
+            if os.path.exists(fallback):
+                report_path = fallback
+            else:
+                self.status_label.setText("Report not found — run an audit first.")
+                return
+        subprocess.run(["xdg-open", report_path])
