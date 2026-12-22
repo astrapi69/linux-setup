@@ -13,8 +13,9 @@ MAIL_TO="${CHKROOTKIT_MAIL_TO:-}"
 MAIL_SUBJECT="${CHKROOTKIT_MAIL_SUBJECT:-Report of chkrootkit from $(hostname)}"
 
 # Send scan results only when a recipient is configured; otherwise scan silently.
+# Bounded: the chkdirs hidden-directories check can block indefinitely (#147).
 if [ -n "$MAIL_TO" ] && command -v mail >/dev/null 2>&1; then
-    /usr/sbin/chkrootkit 2>&1 | /usr/bin/mail -s "$MAIL_SUBJECT" "$MAIL_TO"
+    timeout 1800 /usr/sbin/chkrootkit 2>&1 | /usr/bin/mail -s "$MAIL_SUBJECT" "$MAIL_TO"
 else
-    /usr/sbin/chkrootkit >/dev/null 2>&1 || true
+    timeout 1800 /usr/sbin/chkrootkit >/dev/null 2>&1 || true
 fi
