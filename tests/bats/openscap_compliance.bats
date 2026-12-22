@@ -90,3 +90,17 @@ EOF
 @test "install-openscap.sh exists and is executable" {
   [ -x "$REPO_ROOT/scripts/install-openscap.sh" ]
 }
+
+@test "compliance-scan emits a JSON error document when no datastream exists" {
+  printf '#!/usr/bin/env bash\nexit 0\n' > "$FIXTURE/oscap"
+  chmod +x "$FIXTURE/oscap"
+  OUT="$FIXTURE/report.json"
+  run env PATH="$FIXTURE:$PATH" bash "$REPO_ROOT/scripts/compliance-scan.sh" --json-out "$OUT"
+  [ "$status" -eq 3 ]
+  jq -e '.error and (.findings | length == 0)' "$OUT"
+  [[ "$(jq -r '.error' "$OUT")" == *"datastream"* ]]
+}
+
+@test "install-openscap downloads the datastream when none is packaged" {
+  grep -q "ComplianceAsCode/content/releases/latest/download" "$REPO_ROOT/scripts/install-openscap.sh"
+}

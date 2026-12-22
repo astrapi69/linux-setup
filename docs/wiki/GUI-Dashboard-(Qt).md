@@ -20,14 +20,33 @@ poetry run linux-setup-gui
 | Run Quick Audit | Read-only audit (uses your default profile from Settings) |
 | Check Processes | Process snapshot check, findings shown as cards |
 | AIDE Check | File integrity check (can take a while) |
-| Compliance Scan | OpenSCAP CIS scan (if installed) |
+| Compliance Scan | OpenSCAP CIS scan (installer downloads the SCAP content) |
 | Backups | Backup browser: select → confirm → restore (validated for sshd) |
 | Apply All Safe Fixes | Harden with the full consent flow (below) |
+| Apply All Fixes | Apply every **fixable** finding in the current view (consent list, then sequential) |
+| Show All Details | Expand/collapse the details of all finding cards |
 | Open Full Report | Opens `~/linux-setup-report/latest.md` |
 | Settings | Settings dialog (General / System tabs) |
 
-Findings from every source render as severity-colored cards; each card
-offers a targeted **Apply Fix** (with confirmation).
+The central area has two parts (issue #128):
+- **Output log** (monospace, read-only): shell-like output of every action,
+  timestamped — the same text the commands print on the shell.
+- **Finding cards** below: severity-colored, each with a **Details** toggle
+  (id, severity, source, pid/exe, detail).
+
+### Fixable vs. informational findings
+
+**Apply Fix** appears only for findings with an implemented fix:
+
+| Fix id | Effect |
+|--------|--------|
+| `ssh.password_auth_enabled` | Disables SSH password auth (validated, backup first) |
+| `firewall.disabled` | Enables UFW |
+| `lynis.KRNL-5830` | Notes reboot required for kernel patches |
+
+All other findings (process, sysctl, SSH baseline, updates, AppArmor,
+USBGuard, AIDE, compliance) are **informational** — they show Details but
+no Apply Fix button; remediation is via the Hardening Guide or harden.
 
 ## 🔐 Consent flow (issue #86)
 

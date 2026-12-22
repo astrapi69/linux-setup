@@ -7,6 +7,12 @@ sysctl baseline, Fail2ban jail, auditd rules.
 
 ## List backups
 
+Backups are created **automatically** by `harden`/`fix` before every
+config change (issue #70) — you do not need to create them yourself.
+In the GUI, the Backups browser shows the full path, lets you inspect
+the backup content ("Show Details" in the restore confirmation) and
+restores with consent.
+
 ```bash
 sudo bash scripts/rollback.sh --list
 ```

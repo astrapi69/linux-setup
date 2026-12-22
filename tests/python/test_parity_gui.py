@@ -31,12 +31,14 @@ def test_run_process_check_invokes_script_and_returns_report(monkeypatch):
 
         class P:
             returncode = 1
+            stdout = ""
+            stderr = ""
 
         return P()
 
     monkeypatch.setattr(linux_setup_backend.subprocess, "run", fake_run)
     result = linux_setup_backend.run_process_check()
-    assert result == REPORT
+    assert result["findings"] == REPORT["findings"]
     assert any("verify-processes.sh" in str(c) for c in captured["cmd"])
 
 

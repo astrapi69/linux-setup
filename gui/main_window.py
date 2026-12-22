@@ -1,12 +1,13 @@
 # gui/main_window.py
 import asyncio
+import datetime
 import html
 import json
 import os
 import pwd
 import subprocess
-from PySide6 import QtWidgets, QtCore
-from . import consent
+from PySide6 import QtWidgets, QtCore, QtGui
+from . import consent, findings_logic
 from .backend_client import BackendClient
 
 
@@ -24,6 +25,15 @@ class MainWindow(QtWidgets.QWidget):
         self.status_label = QtWidgets.QLabel("Loading latest report...")
         self.main_layout.addWidget(self.status_label)
 
+        # Shell-like output log (issue #128): monospace, read-only.
+        self.output_view = QtWidgets.QPlainTextEdit()
+        self.output_view.setReadOnly(True)
+        self.output_view.setMaximumHeight(220)
+        font = QtGui.QFont("Monospace")
+        font.setStyleHint(QtGui.QFont.StyleHint.TypeWriter)
+        self.output_view.setFont(font)
+        self.main_layout.addWidget(self.output_view)
+
         # Scroll area for findings
         self.scroll = QtWidgets.QScrollArea()
         self.scroll.setWidgetResizable(True)
@@ -31,26 +41,35 @@ class MainWindow(QtWidgets.QWidget):
         self.findings_layout = QtWidgets.QVBoxLayout(self.scroll_content)
         self.scroll.setWidget(self.scroll_content)
         self.main_layout.addWidget(self.scroll)
+        self._current_findings = []
+        self._detail_labels = []
 
-        # Buttons
+        # Buttons (two rows, issue #128)
         btn_row = QtWidgets.QHBoxLayout()
         self.btn_audit = QtWidgets.QPushButton("Run Quick Audit")
         self.btn_processes = QtWidgets.QPushButton("Check Processes")
         self.btn_aide = QtWidgets.QPushButton("AIDE Check")
         self.btn_compliance = QtWidgets.QPushButton("Compliance Scan")
         self.btn_backups = QtWidgets.QPushButton("Backups")
-        self.btn_harden = QtWidgets.QPushButton("Apply All Safe Fixes")
-        self.btn_open_report = QtWidgets.QPushButton("Open Full Report")
-        self.btn_settings = QtWidgets.QPushButton("Settings")
         btn_row.addWidget(self.btn_audit)
         btn_row.addWidget(self.btn_processes)
         btn_row.addWidget(self.btn_aide)
         btn_row.addWidget(self.btn_compliance)
         btn_row.addWidget(self.btn_backups)
-        btn_row.addWidget(self.btn_harden)
-        btn_row.addWidget(self.btn_open_report)
-        btn_row.addWidget(self.btn_settings)
         self.main_layout.addLayout(btn_row)
+
+        btn_row2 = QtWidgets.QHBoxLayout()
+        self.btn_harden = QtWidgets.QPushButton("Apply All Safe Fixes")
+        self.btn_apply_all_fixes = QtWidgets.QPushButton("Apply All Fixes")
+        self.btn_show_details = QtWidgets.QPushButton("Show All Details")
+        self.btn_open_report = QtWidgets.QPushButton("Open Full Report")
+        self.btn_settings = QtWidgets.QPushButton("Settings")
+        btn_row2.addWidget(self.btn_harden)
+        btn_row2.addWidget(self.btn_apply_all_fixes)
+        btn_row2.addWidget(self.btn_show_details)
+        btn_row2.addWidget(self.btn_open_report)
+        btn_row2.addWidget(self.btn_settings)
+        self.main_layout.addLayout(btn_row2)
 
         # Connect buttons
         self.btn_audit.clicked.connect(lambda: asyncio.create_task(self.run_audit()))
@@ -59,6 +78,8 @@ class MainWindow(QtWidgets.QWidget):
         self.btn_compliance.clicked.connect(lambda: asyncio.create_task(self.run_compliance_scan()))
         self.btn_backups.clicked.connect(lambda: asyncio.create_task(self.open_backups()))
         self.btn_harden.clicked.connect(lambda: asyncio.create_task(self.apply_all_safe()))
+        self.btn_apply_all_fixes.clicked.connect(self._apply_all_fixes)
+        self.btn_show_details.clicked.connect(self._show_all_details)
         self.btn_open_report.clicked.connect(self.open_report)
         self.btn_settings.clicked.connect(self.open_settings)
 
@@ -71,9 +92,17 @@ class MainWindow(QtWidgets.QWidget):
             if child.widget():
                 child.widget().deleteLater()
 
+    def append_output(self, text):
+        """Append shell-like output to the central log (issue #128)."""
+        if not text:
+            return
+        ts = datetime.datetime.now().strftime("%H:%M:%S")
+        self.output_view.appendPlainText(f"[{ts}] {str(text).rstrip()}")
+
     def _begin_action(self, text):
         """Central progress feedback while an action runs (issue #120)."""
         self.status_label.setText(f"⏳ {text}...")
+        self.append_output(f"$ {text} ...")
         self.clear_findings()
         label = QtWidgets.QLabel(f"⏳ {text} — please wait…")
         label.setStyleSheet("color: gray; font-size: 14px;")
@@ -102,6 +131,8 @@ class MainWindow(QtWidgets.QWidget):
 
     def display_findings(self, findings):
         self.clear_findings()
+        self._current_findings = findings
+        self._detail_labels = []
         if not findings:
             self.findings_layout.addWidget(QtWidgets.QLabel("No security findings. System looks good! 🛡️"))
             return
@@ -127,13 +158,25 @@ class MainWindow(QtWidgets.QWidget):
         desc = QtWidgets.QLabel(finding.get("description", ""))
         desc.setWordWrap(True)
 
-        # Fix button
-        btn_fix = QtWidgets.QPushButton("Apply Fix")
-        btn_fix.clicked.connect(lambda _, fid=finding["id"]: self._confirm_fix(fid))
-
         layout.addWidget(title)
         layout.addWidget(desc)
-        layout.addWidget(btn_fix)
+
+        # Details toggle (issue #128)
+        detail_label = QtWidgets.QLabel(findings_logic.format_finding_details(finding))
+        detail_label.setWordWrap(True)
+        detail_label.setStyleSheet("color: #444; font-size: 12px;")
+        detail_label.hide()
+        self._detail_labels.append(detail_label)
+        btn_details = QtWidgets.QPushButton("Details")
+        btn_details.clicked.connect(lambda _, lbl=detail_label: lbl.setVisible(not lbl.isVisible()))
+        layout.addWidget(btn_details)
+        layout.addWidget(detail_label)
+
+        # Fix button only for findings with an implemented fix (issue #128)
+        if findings_logic.is_fixable(finding.get("id", "")):
+            btn_fix = QtWidgets.QPushButton("Apply Fix")
+            btn_fix.clicked.connect(lambda _, fid=finding["id"]: self._confirm_fix(fid))
+            layout.addWidget(btn_fix)
 
         # Links (optional)
         links = finding.get("links", [])
@@ -143,6 +186,64 @@ class MainWindow(QtWidgets.QWidget):
             layout.addWidget(link_label)
 
         return frame
+
+    def _show_all_details(self):
+        """Expand/collapse all finding details (issue #128)."""
+        if not self._detail_labels:
+            return
+        show = not any(lbl.isVisible() for lbl in self._detail_labels)
+        for lbl in self._detail_labels:
+            lbl.setVisible(show)
+        self.btn_show_details.setText("Hide All Details" if show else "Show All Details")
+
+    def _apply_all_fixes(self):
+        """Consent + sequential apply of all fixable findings (issue #128).
+
+        Sync slot: the modal consent dialog must not run in an async task.
+        """
+        fixable = [f for f in self._current_findings if findings_logic.is_fixable(f.get("id", ""))]
+        if not fixable:
+            QtWidgets.QMessageBox.information(
+                self, "Apply All Fixes",
+                "No fixable findings in the current view.\n"
+                "Informational findings (process, sysctl, SSH, AIDE, compliance, ...)\n"
+                "have no automatic fix — see the Hardening Guide.",
+            )
+            return
+        listing = "\n".join(f"- {f['id']}: {f.get('title', '')}" for f in fixable)
+        confirm = QtWidgets.QMessageBox.question(
+            self, "Apply All Fixes",
+            f"Apply {len(fixable)} fix(es) with root privileges?\n\n{listing}\n\n"
+            "Backups are created before changes; each fix is validated.",
+        )
+        if confirm != QtWidgets.QMessageBox.StandardButton.Yes:
+            self.status_label.setText("Cancelled — nothing was changed.")
+            return
+        asyncio.create_task(self._apply_fixes_loop([f["id"] for f in fixable]))
+
+    async def _apply_fixes_loop(self, fix_ids):
+        self._begin_action(f"Applying {len(fix_ids)} fix(es)")
+        last_meta = {}
+        succeeded = 0
+        for fid in fix_ids:
+            try:
+                meta = await self.client.fix(fid)
+            except Exception as e:
+                self.append_output(f"fix {fid} FAILED: {e}")
+                continue
+            last_meta = meta
+            ok = meta.get("ok")
+            succeeded += 1 if ok else 0
+            self.append_output(f"fix {fid}: {'ok' if ok else 'failed'}")
+            if meta.get("output"):
+                self.append_output(meta["output"])
+        if succeeded == 0:
+            self.display_error("All fixes failed — see the output log above.")
+            return
+        self.status_label.setText(f"✅ Applied {succeeded}/{len(fix_ids)} fix(es)")
+        if last_meta:
+            QtCore.QTimer.singleShot(0, lambda: self._show_applied_report(last_meta))
+        asyncio.create_task(self.load_latest())
 
     def _confirm_fix(self, fix_id: str):
         # Sync context: modal dialogs must not run inside async tasks
@@ -193,6 +294,7 @@ class MainWindow(QtWidgets.QWidget):
             )
             return
         findings = report.get("findings", [])
+        self.append_output(report.get("output", ""))
         self.display_findings(findings)
         self.status_label.setText(
             f"✅ Process check: {report.get('checked', '?')} processes | {len(findings)} findings"
@@ -209,6 +311,7 @@ class MainWindow(QtWidgets.QWidget):
             self.display_error(f"AIDE check: {report['error']}\n{report.get('stderr', '')}")
             return
         findings = report.get("findings", [])
+        self.append_output(report.get("output", ""))
         self.display_findings(findings)
         self.status_label.setText(f"✅ AIDE check: {len(findings)} findings")
 
@@ -225,6 +328,7 @@ class MainWindow(QtWidgets.QWidget):
             )
             return
         findings = report.get("findings", [])
+        self.append_output(report.get("output", ""))
         self.display_findings(findings)
         self.status_label.setText(f"✅ Compliance scan: {len(findings)} failed rules")
 
@@ -242,15 +346,26 @@ class MainWindow(QtWidgets.QWidget):
 
     def _choose_backup(self, backups):
         if not backups:
-            QtWidgets.QMessageBox.information(self, "Backups", "No config backups yet.")
+            QtWidgets.QMessageBox.information(
+                self, "Backups",
+                "No config backups yet.\n\n"
+                "Backups are created automatically by harden/fix before every\n"
+                "config change, in /var/backups/linux-setup/.",
+            )
             return
+        # Show the full location so the user knows where backups live.
+        items = [f"/var/backups/linux-setup/{b}" for b in backups]
         item, ok = QtWidgets.QInputDialog.getItem(
-            self, "Backups", "Select a backup to restore:", backups, 0, False
+            self, "Backups",
+            "Backups in /var/backups/linux-setup/ (created automatically\n"
+            "before config changes). Select one to inspect and restore:",
+            items, 0, False,
         )
         if not ok or not item:
             return
+        name = item.rsplit("/", 1)[-1]
         # Derive the target from the backup name (<name>_<timestamp>).
-        base = item.rsplit("_", 2)[0]
+        base = name.rsplit("_", 2)[0]
         targets = {
             "sshd_config": "/etc/ssh/sshd_config",
             "00-linux-setup.conf": "/etc/ssh/sshd_config.d/00-linux-setup.conf",
@@ -261,19 +376,40 @@ class MainWindow(QtWidgets.QWidget):
         target = targets.get(base)
         if not target:
             QtWidgets.QMessageBox.warning(
-                self, "Backups", f"No known restore target for {item}; use the CLI."
+                self, "Backups", f"No known restore target for {name}; use the CLI."
             )
             return
-        confirm = QtWidgets.QMessageBox.question(
-            self,
-            "Confirm restore",
-            f"Restore {item} -> {target} with root privileges?\n"
-            "sshd_config restores are validated before reload.",
+        asyncio.create_task(self._preview_backup(name, target))
+
+    async def _preview_backup(self, name, target):
+        try:
+            data = await self.client.read_backup(name)
+        except Exception as e:
+            self.display_error(f"Could not read backup: {e}")
+            return
+        if data.get("error"):
+            self.display_error(f"Could not read backup: {data['error']}")
+            return
+        QtCore.QTimer.singleShot(0, lambda: self._confirm_restore(name, target, data))
+
+    def _confirm_restore(self, name, target, data):
+        box = QtWidgets.QMessageBox(self)
+        box.setWindowTitle("Confirm restore")
+        box.setText(
+            f"Restore {data.get('path', name)}\n-> {target}\n\n"
+            "Use 'Show Details' to inspect the backup content before restoring.\n"
+            "sshd_config restores are validated before reload."
         )
-        if confirm != QtWidgets.QMessageBox.StandardButton.Yes:
+        box.setDetailedText(data.get("content", "(empty)"))
+        box.setStandardButtons(
+            QtWidgets.QMessageBox.StandardButton.Ok
+            | QtWidgets.QMessageBox.StandardButton.Cancel
+        )
+        box.button(QtWidgets.QMessageBox.StandardButton.Ok).setText("Restore")
+        if box.exec() != QtWidgets.QMessageBox.StandardButton.Ok:
             self.status_label.setText("Cancelled — nothing was changed.")
             return
-        asyncio.create_task(self._restore_backup(item, target))
+        asyncio.create_task(self._restore_backup(name, target))
 
     async def _restore_backup(self, item, target):
         try:
@@ -282,6 +418,7 @@ class MainWindow(QtWidgets.QWidget):
             self.display_error(f"Restore failed: {e}")
             return
         if result.get("ok"):
+            self.append_output(result.get("output", f"Restored {item} -> {target}"))
             self.status_label.setText(f"✅ Restored {item} -> {target}")
         else:
             self.display_error(f"Restore failed: {result.get('output', '')[:200]}")
@@ -324,6 +461,7 @@ class MainWindow(QtWidgets.QWidget):
             self.display_error(f"Harden failed: {e}")
             return
         findings = meta.get("findings", [])
+        self.append_output(meta.get("output", ""))
         self.display_findings(findings)
         self.status_label.setText(f"✅ Harden finished: {len(findings)} findings")
         QtCore.QTimer.singleShot(0, lambda: self._show_applied_report(meta))
@@ -343,6 +481,7 @@ class MainWindow(QtWidgets.QWidget):
             self.display_error(f"Audit failed: {e}")
             return
         findings = meta.get("findings", [])
+        self.append_output(meta.get("output", ""))
         self.display_findings(findings)
         self.status_label.setText(f"✅ Audit finished: {len(findings)} findings")
 
