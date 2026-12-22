@@ -441,8 +441,15 @@ EOF
   systemctl enable --now auditd fail2ban apparmor
 
   # --- baselines
-  log "Updating rkhunter signatures"
-  rkhunter --update || true
+  # Debian/Ubuntu disable rkhunter self-updates by policy
+  # (WEB_CMD=/bin/false); data files update via apt there (issue #143).
+  RK_WEB_CMD="$(grep -m1 '^WEB_CMD=' /etc/rkhunter.conf 2>/dev/null | cut -d= -f2 | tr -d '"' || true)"
+  if [[ -z "$RK_WEB_CMD" || "$RK_WEB_CMD" == "/bin/false" ]]; then
+    log "rkhunter self-update disabled by distro policy (WEB_CMD=$RK_WEB_CMD); data files update via apt"
+  else
+    log "Updating rkhunter signatures"
+    rkhunter --update || true
+  fi
   rkhunter --propupd || true
 
   log "Quick chkrootkit run (non-fatal)"
