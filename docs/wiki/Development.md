@@ -30,6 +30,9 @@ make deps                   # tooling deps where applicable
 4. **Quality gates** — `make test`, `make lint` (shellcheck severity=error,
    shfmt, bash -n); CI additionally runs CodeQL, gitleaks, GitGuardian, Socket.
 5. **Docs** — update `docs/wiki/` in the same PR when behavior changes.
+   Every page ends with the standard navigation footer
+   (⬅️ Previous · 🏠 Home · ➡️ Next) following the reading order in
+   `_Sidebar.md`; keep it when adding pages.
 
 ## Running tests
 
@@ -45,3 +48,7 @@ make test-python   # python tests
 - Keep Qt-free logic in separate modules (`gui/consent.py`,
   `gui/settings_logic.py`) so it stays testable in CI (no PySide6 there).
 - Use async/await for backend calls; the event loop is qasync.
+
+---
+
+🧭 **Navigation:** ⬅️ [Previous: GUI Dashboard (Qt)](GUI-Dashboard-(Qt).md) · 🏠 [Home](Home.md) · ➡️ [Next: FAQ & Troubleshooting](FAQ-&-Troubleshooting.md)

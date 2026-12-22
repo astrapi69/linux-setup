@@ -274,3 +274,7 @@ Failed rules become findings (`source: openscap`) in
 `~/tmp/linux_setup_compliance_report.json`; `verify-security-json.sh`
 merges the last report, so results surface in the GUI and reports.
 Parse an existing XCCDF results file with `--parse-only <results.xml>`.
+
+---
+
+🧭 **Navigation:** ⬅️ [Previous: Quick Start](Quick-Start.md) · 🏠 [Home](Home.md) · ➡️ [Next: Hardening Guide](Hardening-Guide.md)
