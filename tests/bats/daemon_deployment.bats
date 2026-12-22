@@ -79,3 +79,7 @@ run_harden() {
   [ ! -d "$REPO_ROOT/backend/polkit" ]
   [ -f "$REPO_ROOT/packaging/polkit/org.astrapi.linux-setup.policy" ]
 }
+
+@test "venv pip install is skipped when dbus_next is already present" {
+  grep -q 'import dbus_next' "$REPO_ROOT/scripts/provision-security.sh"
+}
