@@ -22,6 +22,10 @@
     <method name="ListBackups">
         <arg direction="out" name="json" type="s"/>
     </method>
+    <method name="ReadBackup">
+        <arg direction="in" name="name" type="s"/>
+        <arg direction="out" name="json" type="s"/>
+    </method>
     <method name="RestoreBackup">
         <arg direction="in" name="backup" type="s"/>
         <arg direction="in" name="target" type="s"/>

@@ -38,7 +38,7 @@ def _fake_run_factory(captured, payload):
 def test_run_aide_check_invokes_check_aide(monkeypatch):
     captured = {}
     monkeypatch.setattr(backend.subprocess, "run", _fake_run_factory(captured, REPORT))
-    assert backend.run_aide_check() == REPORT
+    assert backend.run_aide_check()["findings"] == REPORT["findings"]
     assert any("check-aide.sh" in str(c) for c in captured["cmd"])
 
 

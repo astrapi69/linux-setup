@@ -26,4 +26,10 @@ else
   echo "(no findings data)"
 fi
 
-exit "$rc"
+# An audit that finds problems is a SUCCESSFUL audit (issue #133):
+# findings belong in the report, not in the service exit code. The JSON
+# script keeps its 1-on-findings semantics for CI pipelines.
+if [[ "$rc" -gt 1 ]]; then
+  exit "$rc"
+fi
+exit 0

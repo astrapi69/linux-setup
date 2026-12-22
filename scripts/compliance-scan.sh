@@ -27,9 +27,14 @@ while [[ $# -gt 0 ]]; do
 done
 mkdir -p -- "$(dirname -- "$JSON_OUT")"
 
-if ! command -v python3 >/dev/null 2>&1; then
-  echo "python3 not found; cannot write JSON." >&2
+emit_error() {
+  printf '{"source":"openscap","error":"%s","findings":[]}\n' "$1" > "$JSON_OUT"
+  echo "$1" >&2
   exit 3
+}
+
+if ! command -v python3 >/dev/null 2>&1; then
+  emit_error "python3 not found; cannot write JSON."
 fi
 
 TMPDIR="$(mktemp -d)"
@@ -40,14 +45,12 @@ if [[ -n "$PARSE_ONLY" ]]; then
   RESULTS_XML="$PARSE_ONLY"
 else
   if ! command -v oscap >/dev/null 2>&1; then
-    echo "oscap not found; install it with scripts/install-openscap.sh" >&2
-    exit 3
+    emit_error "oscap not found; install it with scripts/install-openscap.sh"
   fi
   if [[ -z "$DATASTREAM" ]]; then
     DATASTREAM="$(ls /usr/share/xml/scap/ssg/content/*-ds.xml 2>/dev/null | head -1 || true)"
     if [[ -z "$DATASTREAM" ]]; then
-      echo "No SCAP datastream found; pass --datastream (see install-openscap.sh)" >&2
-      exit 3
+      emit_error "No SCAP datastream found; run scripts/install-openscap.sh (downloads the content) or pass --datastream"
     fi
   fi
   RESULTS_XML="$TMPDIR/results.xml"
@@ -56,8 +59,7 @@ else
 fi
 
 if [[ ! -f "$RESULTS_XML" ]]; then
-  echo "No results file produced: $RESULTS_XML" >&2
-  exit 3
+  emit_error "No results file produced: $RESULTS_XML"
 fi
 
 python3 - "$JSON_OUT" "$RESULTS_XML" <<'PY'

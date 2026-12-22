@@ -36,6 +36,7 @@ The GUI has a **Settings** dialog (issue #88) with two tabs:
 Root-change consent (preview + confirm + polkit) is **not disableable**.
 
 CLI: `linux-setup config list|get|set` manages the user-level store.
+Full field reference with effects: [GUI Dashboard — Settings](GUI-Dashboard-(Qt).md#️-settings-dialog--field-reference).
 
 ## Backups
 

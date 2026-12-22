@@ -44,6 +44,10 @@ class BackendClient:
         reply = await self.iface.call_list_backups()
         return json.loads(reply)
 
+    async def read_backup(self, name: str):
+        reply = await self.iface.call_read_backup(name)
+        return json.loads(reply)
+
     async def restore_backup(self, backup: str, target: str):
         reply = await self.iface.call_restore_backup(backup, target)
         return json.loads(reply)
