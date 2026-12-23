@@ -7,7 +7,9 @@ After=network-online.target
 Type=oneshot
 EnvironmentFile=/etc/default/linux-setup
 WorkingDirectory=/usr/local/lib/linux-setup/scripts
-ExecStart=/usr/bin/env bash /usr/local/lib/linux-setup/scripts/verify-security.sh
-StandardOutput=append:${LOG_DIR}/security_check_%Y-%m-%d.log
-StandardError=append:${LOG_DIR}/security_check_%Y-%m-%d.log
+# systemd takes append: only with an absolute path, expands no variables in
+# it and knows no date specifiers, so the dated file is opened by the shell
+# (systemd.service(5): "$$" is a literal dollar, systemd.unit(5): "%%" a
+# literal percent). LOG_DIR comes from EnvironmentFile above.
+ExecStart=/usr/bin/env bash -c 'exec bash /usr/local/lib/linux-setup/scripts/verify-security.sh >>"$${LOG_DIR:-/var/log/linux-setup}/security_check_$$(date +%%F).log" 2>&1'
 User=root
