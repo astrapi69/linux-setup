@@ -6,9 +6,6 @@ provision-security.sh is replaced by a stand-in that records its arguments
 and writes the run JSON a test asks for, in the shape the script writes it
 (json_add stores fix_applied as the string "true" or "false"). The real
 script runs in tests/bats/fix_through_backend.bats.
-
-RL-002 commit 1: these tests pin today's behaviour; the fix turns the
-assertions marked PIN.
 """
 
 import json
@@ -87,28 +84,23 @@ def test_report_path_under_sudo_for_a_known_user(monkeypatch):
     me = pwd.getpwuid(os.getuid())
     monkeypatch.setenv("SUDO_USER", me.pw_name)
     monkeypatch.setenv("HOME", "/root")
-    # PIN: the lookup of the invoking user fails, the module does not import pwd.
-    with pytest.raises(NameError):
-        backend._report_path()
+    assert backend._report_path() == os.path.join(
+        me.pw_dir, "linux-setup-report", "latest.md")
 
 
 def test_report_path_under_sudo_for_an_unknown_user(monkeypatch):
     monkeypatch.setenv("SUDO_USER", "no-such-user-linux-setup-test")
     monkeypatch.setenv("HOME", "/root")
-    # PIN: as above, before the fallback to /root can apply.
-    with pytest.raises(NameError):
-        backend._report_path()
+    assert backend._report_path() == "/root/linux-setup-report/latest.md"
 
 
 # --- which arguments reach the script ---------------------------------------
 
 def test_fix_arguments(stand_in):
     backend.run_provision("fix", profile="lynis.KRNL-5830")
-    # PIN: the fix id is also passed as --profile, which the script rejects
-    # as an unknown profile before it reaches the fix handler.
-    assert stand_in.argv() == [
-        "fix", "--fix", "lynis.KRNL-5830", "--profile", "lynis.KRNL-5830",
-    ]
+    # The fix id is no profile: passed as --profile too, the script stops
+    # at its profile check before it reaches the fix handler.
+    assert stand_in.argv() == ["fix", "--fix", "lynis.KRNL-5830"]
 
 
 def test_audit_arguments_carry_the_profile(stand_in):
@@ -123,44 +115,68 @@ def test_harden_arguments_carry_the_profile(stand_in):
 
 # --- what the caller learns about a fix -------------------------------------
 
+# The script exits 0 in all four cases; only its run JSON tells them apart.
 FIX_OUTCOMES = [
     pytest.param(
         {"mode": "fix", "fix_applied": "true", "fix_note": "UFW enabled"},
+        True, None,
         id="applied",
     ),
     pytest.param(
         {"mode": "fix", "fix_applied": "false", "fix_error": "sshd validation failed"},
+        False, "sshd validation failed",
         id="handler-reports-failure",
     ),
     pytest.param(
         {"mode": "fix", "fix_error": "unknown target"},
+        False, "unknown target",
         id="unknown-fix-id",
     ),
     pytest.param(
         {"mode": "fix"},
+        False, "the script did not report the fix as applied",
         id="no-handler-ran",
     ),
 ]
 
 
-@pytest.mark.parametrize("run_json", FIX_OUTCOMES)
-def test_fix_outcome(stand_in, run_json):
+@pytest.mark.parametrize("run_json, applied, problem", FIX_OUTCOMES)
+def test_fix_outcome(stand_in, run_json, applied, problem):
     stand_in.will_write(run_json)
     ok, meta = backend.run_provision("fix", profile="some.fix")
-    # PIN: the backend reports success whatever the script recorded about
-    # the fix, because the script exits 0 in all four cases.
-    assert ok is True
-    assert meta["ok"] is True
-    assert "fix_applied" not in meta
-    assert "fix_error" not in meta
+    assert ok is applied
+    assert meta["ok"] is applied
+    assert meta["fix_applied"] is applied
+    assert meta["fix_id"] == "some.fix"
+    assert meta.get("fix_error") == problem
+    assert meta.get("error") == problem
+
+
+def test_fix_note_reaches_the_caller(stand_in):
+    stand_in.will_write({"mode": "fix", "fix_applied": "true", "fix_note": "UFW enabled"})
+    _, meta = backend.run_provision("fix", profile="firewall.disabled")
+    assert meta["fix_note"] == "UFW enabled"
+
+
+def test_stored_state_carries_the_fix_outcome(stand_in):
+    stand_in.will_write({"mode": "fix", "fix_error": "unknown target"})
+    backend.run_provision("fix", profile="no.such.fix")
+    state = backend.get_latest()["state"]
+    assert state["ok"] is False
+    assert state["fix_applied"] is False
+    assert state["fix_error"] == "unknown target"
 
 
 def test_fix_fails_when_the_script_fails(stand_in, monkeypatch):
+    # A non-zero exit wins over a run JSON that claims success: that file
+    # may be an earlier run's.
     stand_in.will_write({"mode": "fix", "fix_applied": "true"})
     monkeypatch.setenv("LS_TEST_EXIT", "3")
     ok, meta = backend.run_provision("fix", profile="some.fix")
     assert ok is False
     assert meta["returncode"] == 3
+    assert meta["fix_applied"] is False
+    assert meta["fix_error"] == "provision-security.sh failed (rc=3)"
 
 
 def test_audit_outcome_needs_no_fix_result(stand_in):

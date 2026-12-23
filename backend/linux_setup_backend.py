@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
-import json, os, glob, subprocess, datetime, pathlib, tempfile
+import json, os, glob, subprocess, datetime, pathlib, pwd, tempfile
 
 LOG_BASE   = "/var/log/linux-setup"
 REPORT_DIR = "/var/lib/linux-setup/reports"   # backend-owned
 STATE_DIR  = "/var/lib/linux-setup/state"     # backend-owned
+FIX_NOT_REPORTED = "the script did not report the fix as applied"
 # Optional: per-user copies can be added later
 
 def _ts():
@@ -267,10 +268,13 @@ def run_provision(mode: str, profile: str = "", quick: bool=False, extra_env=Non
 
     # Build command
     cmd = [ "bash", str(script), mode ]
-    # Inside run_provision()
-    if mode == "fix" and profile:  # profile holds fix_id
-        cmd += ["--fix", profile]
-    if profile:
+    if mode == "fix":
+        # In fix mode `profile` holds the fix id. It goes to the script as
+        # --fix only: passed as --profile as well, the script stops at its
+        # profile check before it reaches the fix handler.
+        if profile:
+            cmd += ["--fix", profile]
+    elif profile:
         cmd += ["--profile", profile]
     if quick and mode == "audit":
         cmd += ["--quick"]
@@ -308,11 +312,14 @@ def run_provision(mode: str, profile: str = "", quick: bool=False, extra_env=Non
 
     # Surface the run's findings so the GUI dashboard can show them.
     findings: list = []
+    run_json: dict = {}
     json_path = meta["artifacts"]["json"]
     if json_path and os.path.exists(json_path):
         try:
             with open(json_path, encoding="utf-8") as jf:
-                run_json = json.load(jf)
+                loaded = json.load(jf)
+            if isinstance(loaded, dict):
+                run_json = loaded
             findings = run_json.get("findings", [])
             if not isinstance(findings, list):
                 findings = []
@@ -330,6 +337,26 @@ def run_provision(mode: str, profile: str = "", quick: bool=False, extra_env=Non
     # Summarize success/failure
     meta["returncode"] = proc.returncode
     meta["ok"] = (proc.returncode == 0)
+
+    # A fix counts as done only when the script says so. It exits 0 also
+    # when the fix failed or the id is unknown, and records the outcome in
+    # its run JSON (fix_applied, fix_note, fix_error).
+    if mode == "fix":
+        meta["fix_id"] = profile
+        if proc.returncode != 0:
+            applied = False
+            problem = f"provision-security.sh failed (rc={proc.returncode})"
+        else:
+            applied = str(run_json.get("fix_applied", "")).lower() == "true"
+            problem = None if applied else (
+                run_json.get("fix_error") or FIX_NOT_REPORTED)
+            if run_json.get("fix_note"):
+                meta["fix_note"] = run_json["fix_note"]
+        meta["fix_applied"] = applied
+        meta["ok"] = applied
+        if problem:
+            meta["fix_error"] = problem
+            meta["error"] = problem
 
     # Persist a lightweight state snapshot
     state_file = os.path.join(STATE_DIR, "latest.json")

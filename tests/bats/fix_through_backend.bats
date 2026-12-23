@@ -3,9 +3,6 @@
 # says, calls the backend, which runs the real provision-security.sh.
 # Runs as root on the disposable CI runner with a stubbed PATH; skipped
 # everywhere else, because it writes below /var/log and /var/lib.
-#
-# RL-002 commit 1: the tests pin today's behaviour; the fix turns the
-# assertions marked PIN.
 
 setup() {
   [ -n "${GITHUB_ACTIONS:-}" ] || skip "runs as root, only on the CI runner"
@@ -33,18 +30,23 @@ cli_fix() {
   run sudo env PATH="$STUB:$PATH" python3 "$REPO_ROOT/backend/linux_setup_cli.py" fix "$1" --yes
 }
 
+state() {
+  sudo jq -r "$1" "$STATE"
+}
+
 @test "the CLI fix action as root reaches the fix handler of the script" {
   cli_fix lynis.KRNL-5830
-  # PIN: the backend stops with a NameError before it starts the script.
-  [ "$status" -ne 0 ]
-  [[ "$output" == *"NameError"* ]]
-  [ ! -f "$STATE" ]
+  [ "$status" -eq 0 ]
+  [ "$(state .ok)" = "true" ]
+  [ "$(state .fix_applied)" = "true" ]
+  [ "$(state .fix_note)" = "Reboot required" ]
 }
 
 @test "the CLI fix action fails for a fix id the script does not know" {
   cli_fix no.such.fix
-  # PIN: fails, but for the NameError above and not for the unknown id.
-  [ "$status" -ne 0 ]
-  [[ "$output" == *"NameError"* ]]
-  [ ! -f "$STATE" ]
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"unknown target"* ]]
+  [ "$(state .ok)" = "false" ]
+  [ "$(state .fix_applied)" = "false" ]
+  [ "$(state .fix_error)" = "unknown target" ]
 }
