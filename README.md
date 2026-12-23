@@ -75,6 +75,8 @@ This command installs and configures (idempotent, backups before every config ch
 
 Profiles: `desktop` (default), `server` (egress deny + allowlist), `minimal` (no Falco/AIDE).
 
+harden runs no scanner: Lynis and chkrootkit run in `audit`. A repeated harden skips `apt update` and `rkhunter --propupd` while their effect is fresh; see [What harden skips, and what always runs fresh](docs/wiki/Hardening-Guide.md#what-harden-skips-and-what-always-runs-fresh).
+
 ---
 
 ## 🖥️ GUI Dashboard (Qt)

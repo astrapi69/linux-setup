@@ -6,15 +6,14 @@ default profile from settings instead of a hardcoded value.
 
 import asyncio
 import json
-import sys
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
-REPO_ROOT = Path(__file__).resolve().parents[2]
-sys.path.insert(0, str(REPO_ROOT / "backend"))
+from backend import auth
+from backend import linux_setup_backend
+from backend import linux_setupd
 
-import linux_setup_backend  # noqa: E402
-import linux_setupd  # noqa: E402
+REPO_ROOT = Path(__file__).resolve().parents[2]
 
 REPORT = {"source": "processes", "checked": 3, "findings": [
     {"id": "proc.tmp_exec", "title": "Executable in world-writable directory",
@@ -43,6 +42,10 @@ def test_run_process_check_invokes_script_and_returns_report(monkeypatch):
 
 
 def test_daemon_process_check_delegates(monkeypatch):
+    async def allow(bus, action_id=auth.ACTION_ID):
+        return True
+
+    monkeypatch.setattr(auth, "require_authorization", allow)
     monkeypatch.setattr(linux_setupd, "run_process_check", lambda: REPORT)
     svc = linux_setupd.LinuxSetupService(bus=None)
 

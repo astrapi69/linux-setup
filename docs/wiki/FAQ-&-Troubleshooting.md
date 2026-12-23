@@ -345,9 +345,10 @@ ps -eo pid,etime,pcpu,cmd | grep -E "chkrootkit|chkdirs|rkhunter" | grep -v grep
 sudo kill <pid>                 # e.g. the chkdirs child; parent finishes
 ```
 
-Since issue #147, `harden` and the daily cron job run chkrootkit under
-`timeout` (120s in harden / 1800s in cron), so a blocking chkdirs can no longer hang
-provisioning or the cron scan.
+Since issue #147, chkrootkit runs under `timeout`: 120 seconds in an
+audit, 1800 seconds in the daily cron job, so a blocking chkdirs can no
+longer hang an audit or the cron scan. harden runs no chkrootkit since
+issue #151, and a quick audit (`--quick`) leaves it out.
 
 To run only specific checks instead of the full sweep, call chkrootkit
 with the check names (see `chkrootkit -h`), or run rkhunter with

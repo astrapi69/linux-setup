@@ -1,8 +1,12 @@
 # 🖥️ GUI Dashboard (Qt) — Visual Security Control
 
-The GUI runs **without root privileges**. All system changes go through
-the D-Bus daemon (`org.astrapi.LinuxSetup1`) with polkit authentication
-and the consent flow below.
+The GUI runs **without root privileges**. Everything it shows or changes
+goes through the D-Bus daemon (`org.astrapi.LinuxSetup1`), which asks
+polkit to authenticate the caller for every call except the version and
+the plan preview of the consent flow (see the D-Bus interface overview
+below); system changes also go through the consent flow below. Loading the last run when the window
+opens is the first such call, so the authentication dialog can appear at
+start.
 
 ## 📦 Setup & Launch
 
@@ -11,7 +15,8 @@ poetry install --with gui
 poetry run linux-setup-gui      # or: make gui
 ```
 
-(Alternative venv: `pip install PySide6 dbus-next qasync`, then `python gui/app.py`.)
+(Alternative venv: `pip install PySide6 dbus-next qasync`, then `python -m gui.app` from the
+repository root; `gui` and `backend` are packages and are imported from there.)
 
 ## 🪟 Window layout
 
@@ -27,9 +32,10 @@ poetry run linux-setup-gui      # or: make gui
 ### Run Quick Audit
 Read-only audit via the daemon (`Audit`): packages, services, Falco
 rules, sysctl/SSH baselines, automatic updates, AppArmor, AIDE database,
-plus the process snapshot check. Uses your **default profile** from
-Settings. The shell output streams into the output log; findings render
-as cards. Nothing is changed.
+plus Lynis and the process snapshot check. As a quick audit it leaves the
+chkrootkit run out; `linux-setup audit` without `--quick` runs it. Uses
+your **default profile** from Settings. The shell output streams into the
+output log; findings render as cards. Nothing is changed.
 
 ### Check Processes
 Snapshot analysis of running processes (`ProcessCheck`): executables in
@@ -64,7 +70,9 @@ Opens the backup browser:
 Full hardening with the consent flow: **Preview** (read-only plan) →
 report dialog → explicit **Apply changes** → polkit authentication →
 apply → outcome report. The daemon binds the consent to the exact
-previewed plan (refuses if the plan changed meanwhile).
+previewed plan (refuses if the plan changed meanwhile). Hardening runs no
+scanner: Lynis and chkrootkit belong to the audit, see
+[What harden skips, and what always runs fresh](Hardening-Guide.md#what-harden-skips-and-what-always-runs-fresh).
 
 ### Apply All Fixes
 Applies every **fixable** finding currently shown, sequentially:
@@ -112,7 +120,10 @@ Stored in `~/.config/linux-setup/settings.json`, applied immediately.
 Root-change consent (preview + confirm + polkit) is **not disableable**.
 
 ### System tab (root-level, via daemon)
-Stored in `/etc/linux-setup/settings.json`. Changes show **old → new**,
+Stored in `/etc/linux-setup/settings.json`. Reading them (`GetSettings`)
+needs the polkit authentication too; until they are loaded the fields take
+no input, and when the authentication is refused or cancelled the tab says
+so, shows no values and saves nothing. Changes show **old → new**,
 require explicit confirmation, then polkit (`SetSettings`), and are
 **applied live**:
 
@@ -120,9 +131,19 @@ require explicit confirmation, then polkit (`SetSettings`), and are
 |-------|------|---------|----------------|
 | Automatic security updates | bool | on | writes `/etc/apt/apt.conf.d/20auto-upgrades` (1/0) |
 | Timer schedule | daily-07:00 / weekly-sun-03:00 | daily-07:00 | systemd drop-in override for security-check.timer |
-| Mail recipient | string | empty | `CHKROOTKIT_MAIL_TO` in `/etc/linux-setup/security.env` |
+| Mail recipient | empty or one e-mail address | empty | `CHKROOTKIT_MAIL_TO` in `/etc/linux-setup/security.env` |
 | Process allowlist | list of paths/comms | [] | merged into verify-processes.sh allowlist |
 | Expected listeners | list of comms | [] | merged into the expected listener set |
+
+The mail recipient is empty (no mail) or one e-mail address: ASCII letters,
+digits, `.`, `_`, `+` and `-` before exactly one `@` (the first a letter or
+digit, no empty part between dots), then a domain of ASCII letters, digits
+and `-` in labels joined by single dots; at most 64 characters before the
+`@` and 254 in all. Any other value is refused. A stored value that does
+not pass, from an earlier version or edited by hand, is read as empty;
+`harden` does not write it into `security.env` but empties
+`CHKROOTKIT_MAIL_TO` there, so no mail goes out, and reports the finding
+`settings.mail_recipient_invalid` until the recipient is set again.
 
 CLI equivalent: `linux-setup config list|get|set` (user-level).
 
@@ -130,20 +151,30 @@ CLI equivalent: `linux-setup config list|get|set` (user-level).
 
 1. **Preview** — read-only `Preview` returns the plan (packages, config
    writes with create/update/unchanged, services, firewall per profile).
+   An action can carry a note in words, shown on its own line: the SSH
+   baseline's drop-in says that it switches off password login and root
+   login over SSH, and that key login as a user other than root must work
+   before applying.
 2. **Report + consent** — the plan is shown; nothing is applied before an
    explicit click on *Apply changes*.
 3. **Authentication** — polkit (`org.astrapi.linux-setup.manage`,
    `auth_admin_keep`) authorizes the caller.
 4. **Plan binding** — the daemon remembers the previewed plan hash per
-   caller; `Harden` refuses if the plan changed since consent.
+   caller; `Harden` refuses if the plan changed since consent. Only a plan
+   binds: a preview that returned an error keeps no binding (and ends an
+   earlier one), and `Harden` refuses when it cannot compute the plan.
 5. **Outcome report** — after the run: what was applied, status, findings.
 
 ## 🔌 D-Bus interface (overview)
 
-Read-only (no polkit): `Version`, `Preview`, `ProcessCheck`, `AideCheck`,
-`ComplianceScan`, `ListBackups`, `ReadBackup`, `GetLatest`, `GetSettings`.
-Guarded (polkit): `Audit`, `Harden` (plan-bound), `Fix`, `RestoreBackup`,
-`SetSettings`. Contract: `backend/dbus-interfaces/org.astrapi.LinuxSetup1.xml`.
+Without polkit: `Version` (tells only the version) and `Preview` (the
+plan of the consent flow, shown before the authentication).
+Guarded (polkit, `org.astrapi.linux-setup.manage`), asked before the
+method does anything: `ProcessCheck`, `AideCheck`, `ComplianceScan`,
+`ListBackups`, `ReadBackup`, `GetLatest`, `GetSettings`, `Audit`, `Harden`
+(plan-bound), `Fix`, `RestoreBackup`, `SetSettings`. A refused or
+cancelled authentication ends the call with `AccessDenied`; the GUI shows
+it as an error card. Contract: `backend/dbus-interfaces/org.astrapi.LinuxSetup1.xml`.
 
 > **PySide6** needs a working Qt platform plugin (xcb on X11/Wayland).
 
@@ -153,9 +184,11 @@ Guarded (polkit): `Audit`, `Harden` (plan-bound), `Fix`, `RestoreBackup`,
 installed and started by `harden` (issue #108). Manual start (root):
 
 ```bash
-sudo /usr/local/lib/linux-setup/venv/bin/python \
-  /usr/local/lib/linux-setup/backend/linux_setupd.py
+cd /usr/local/lib/linux-setup && sudo venv/bin/python -m backend.linux_setupd
 ```
+
+The daemon is the module `backend.linux_setupd` of the installed tree, started there as the
+unit `linux-setupd.service` does (`WorkingDirectory=/usr/local/lib/linux-setup`).
 
 Check: `systemctl status linux-setupd.service`.
 

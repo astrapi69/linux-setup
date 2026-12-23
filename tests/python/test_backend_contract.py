@@ -7,13 +7,8 @@ like the real one, so no real provisioning runs here.
 
 import json
 import os
-import sys
-from pathlib import Path
 
-REPO_ROOT = Path(__file__).resolve().parents[2]
-sys.path.insert(0, str(REPO_ROOT / "backend"))
-
-import linux_setup_backend as backend  # noqa: E402
+from backend import linux_setup_backend as backend
 
 FINDINGS_DOC = {
     "findings": [
@@ -44,7 +39,7 @@ def _stub_tree(tmp_path, monkeypatch):
     stub.write_text(
         "#!/usr/bin/env bash\n"
         'mkdir -p "$LS_TEST_LOG_BASE"\n'
-        "cat > \"$LS_TEST_LOG_BASE/provision-security_9999-01-01_000000.json\" <<'JSON'\n"
+        "cat > \"$LS_TEST_LOG_BASE/provision-security_$LS_RUN_STAMP.json\" <<'JSON'\n"
         + json.dumps(FINDINGS_DOC)
         + "\nJSON\nexit 0\n",
         encoding="utf-8",

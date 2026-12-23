@@ -1,8 +1,8 @@
 """Tests for issue #88 part 2: settings via D-Bus and CLI.
 
-System-level settings are exposed by the daemon (GetSettings read-only,
-SetSettings guarded by polkit). The CLI config subcommand manages the
-user-level store directly (no root).
+System-level settings are exposed by the daemon (GetSettings reads,
+SetSettings writes; both are guarded by polkit). The CLI config subcommand
+manages the user-level store directly (no root).
 """
 
 import asyncio
@@ -12,14 +12,13 @@ import xml.etree.ElementTree as ET
 from pathlib import Path
 
 import pytest
+from dbus_next.errors import DBusError
+
+from backend import auth
+from backend import linux_setupd
+from backend import settings
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
-sys.path.insert(0, str(REPO_ROOT / "backend"))
-
-import auth  # noqa: E402
-import linux_setupd  # noqa: E402
-import settings  # noqa: E402
-from dbus_next.errors import DBusError  # noqa: E402
 
 
 @pytest.fixture
@@ -39,7 +38,7 @@ def svc(monkeypatch, sys_store):
 
 
 def test_get_settings_returns_system_store(svc, sys_store):
-    reply = svc.GetSettings.__wrapped__(svc)
+    reply = asyncio.run(svc.GetSettings.__wrapped__(svc))
     data = json.loads(reply)
     assert data["timer.schedule"] == "daily-07:00"
     assert "process.allowlist" in data
@@ -100,7 +99,7 @@ def test_backend_client_has_settings_methods():
 
 
 def _cli(monkeypatch, argv, store):
-    import linux_setup_cli as cli
+    from backend import linux_setup_cli as cli
 
     monkeypatch.setattr(settings, "user_store", lambda: store)
     monkeypatch.setattr(sys, "argv", ["linux-setup-cli"] + argv)

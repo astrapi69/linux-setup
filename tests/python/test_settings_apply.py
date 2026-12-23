@@ -2,17 +2,12 @@
 
 import json
 import os
-import sys
-from pathlib import Path
 
 import pytest
 
-REPO_ROOT = Path(__file__).resolve().parents[2]
-sys.path.insert(0, str(REPO_ROOT / "backend"))
-
-import linux_setup_backend as backend  # noqa: E402
-import linux_setupd  # noqa: E402
-import settings  # noqa: E402
+from backend import linux_setup_backend as backend
+from backend import linux_setupd
+from backend import settings
 
 
 def test_updates_auto_writes_periodic_config(tmp_path, monkeypatch):
@@ -65,7 +60,7 @@ def test_set_settings_applies_the_value(tmp_path, monkeypatch):
     async def allow(bus, action_id=None):
         return True
 
-    import auth
+    from backend import auth
 
     monkeypatch.setattr(auth, "require_authorization", allow)
     svc = linux_setupd.LinuxSetupService(bus=None)

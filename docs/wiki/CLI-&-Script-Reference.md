@@ -4,7 +4,7 @@
 
 | Subcommand | Function |
 |------------|----------|
-| `audit [--profile P] [--quick]` | Read-only checks + Lynis + process snapshot + report |
+| `audit [--profile P] [--quick]` | Read-only checks + Lynis + chkrootkit (left out with `--quick`) + process snapshot + report |
 | `plan [--profile P] [--json]` | Read-only preview of what harden would do (no root) |
 | `harden [--profile P] [--yes]` | Provision the baseline; interactive consent unless `--yes`/non-TTY |
 | `fix <id> [--yes]` | Targeted fix (e.g. `ssh.password_auth_enabled`, `firewall.disabled`) |
@@ -32,13 +32,17 @@
 
 ```bash
 bash scripts/provision-security.sh plan --profile server     # preview, no root
-sudo bash scripts/provision-security.sh audit --quick        # read-only
+sudo bash scripts/provision-security.sh audit --quick        # read-only, without chkrootkit
 sudo bash scripts/provision-security.sh harden --profile server
 sudo bash scripts/provision-security.sh fix --fix firewall.disabled
 ```
 
-`audit` is truly read-only (checks + Lynis + process snapshot + report);
-`harden` provisions; `fix` applies only the targeted fix.
+`audit` is truly read-only (checks + Lynis + chkrootkit + process snapshot +
+report); `--quick` gives it one meaning: the audit leaves the chkrootkit run
+out. `harden` provisions and runs no scanner; a repeated harden skips the
+setup steps whose effect is still fresh, see
+[What harden skips, and what always runs fresh](Hardening-Guide.md#what-harden-skips-and-what-always-runs-fresh).
+`fix` applies only the targeted fix.
 
 ## JSON outputs
 
@@ -52,14 +56,14 @@ sudo bash scripts/provision-security.sh fix --fix firewall.disabled
 | Backend state | `/var/lib/linux-setup/state/latest.json` |
 
 All findings share the schema `id`, `title`, `severity`, `status`, `source`
-(sources: lynis, processes, ufw, sysctl, ssh, updates, apparmor, usbguard, aide, openscap).
+(sources: lynis, processes, ufw, sysctl, ssh, updates, apparmor, usbguard, aide, openscap, scan).
 
 ## Fixable findings (issue #128)
 
 Only these findings have an automatic fix (GUI "Apply Fix" / "Apply All
 Fixes", CLI `fix <id>`); all others are informational:
 
-- `ssh.password_auth_enabled` — disables SSH password authentication
+- `ssh.password_auth_enabled`: the baseline check reports it when the effective sshd configuration (`sshd -T`) allows password login. The fix sets `PasswordAuthentication no` in `/etc/ssh/sshd_config` after a backup, validates with `sshd -t` and reloads sshd only when `sshd -T` then reports `passwordauthentication no`. When another file of the sshd configuration, such as a drop-in in `/etc/ssh/sshd_config.d`, keeps password login on (sshd takes the first value it reads, and the drop-ins come first), sshd_config is restored, sshd is not reloaded and the fix is reported as not applied, naming that drop-in.
 - `firewall.disabled`: adds the UFW rule for the SSH server's port, then enables UFW; not applied when the rule cannot be added or UFW is not active afterwards
 - `lynis.KRNL-5830` — notes that a reboot applies kernel patches
 

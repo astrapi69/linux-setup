@@ -106,12 +106,13 @@ run_json() {
   init="$(first_call '^aide .*--init')"
   [ -n "$init" ]
   # Every systemctl call of harden that changes something (the units, the
-  # daemon, the timers, the services) and the baselines of rkhunter and
-  # chkrootkit come before it.
+  # daemon, the timers, the services) and the property update of rkhunter
+  # come before it; chkrootkit does not run in harden (issue #151).
   [ "$init" -gt "$(last_systemctl_change)" ]
   [ "$init" -gt "$(last_call '^rkhunter')" ]
-  [ "$init" -gt "$(last_call '^chkrootkit')" ]
   [ "$(cat "$DB")" = "new-baseline" ]
+  run grep -e '^chkrootkit' "$CALLS"
+  [ "$status" -ne 0 ]
 }
 
 @test "a later harden records the changes against the old baseline, then renews it at its end" {
