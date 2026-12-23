@@ -13,8 +13,10 @@ FIX_DESCRIPTIONS = {
         "validated with sshd -t before reload and restored on failure."
     ),
     "firewall.disabled": (
-        "Enables the UFW firewall (ufw --force enable). A backup of the "
-        "previous state is created first."
+        "Adds a UFW rule for the port the SSH server listens on, then "
+        "enables the UFW firewall (ufw --force enable). When the rule "
+        "cannot be added, the firewall is not enabled. Existing UFW rules "
+        "are kept. No backup is made."
     ),
     "lynis.KRNL-5830": (
         "Notes that a reboot is required to apply kernel security patches. "
@@ -27,13 +29,33 @@ def format_fix_plan(fix_id):
     """Consent text for a targeted fix (issue #113)."""
     desc = FIX_DESCRIPTIONS.get(
         fix_id,
-        "Applies the targeted fix reported by the audit. A backup of "
-        "affected config files is created before changes.",
+        "No handler is known for this fix. It would be reported as not "
+        "applied and changes nothing.",
     )
     return (
         f"Fix: {fix_id}\n\n{desc}\n\n"
         "Nothing has been changed yet. Confirm to apply (authentication required)."
     )
+
+
+def format_apply_all_plan(fixable):
+    """Consent text for 'Apply All Fixes' (what each fix does is in its own plan)."""
+    listing = "\n".join(f"- {f['id']}: {f.get('title', '')}" for f in fixable)
+    return (
+        f"Apply {len(fixable)} fix(es) with root privileges?\n\n{listing}\n\n"
+        "Each fix is reported as applied or not applied. Config changes of the "
+        "SSH fix are backed up and validated first; the firewall fix makes no "
+        "backup."
+    )
+
+
+def harden_review_texts(plan):
+    """(header, body) of the harden consent dialog, both visible at once.
+
+    The body is the full plan: the user sees every change before agreeing,
+    without opening a details section (issue #86).
+    """
+    return "Review the planned changes. Nothing has been applied yet.", format_plan(plan)
 
 
 def format_plan(plan):
@@ -66,19 +88,33 @@ def format_applied(meta):
     """Human-readable outcome report after a harden/fix run."""
     ok = meta.get("ok", False)
     findings = meta.get("findings", [])
-    status = "ok" if ok else f"failed (rc={meta.get('returncode', '?')})"
+    is_fix = meta.get("mode") == "fix"
+    rc = meta.get("returncode")
+    if ok:
+        status = "ok"
+    elif isinstance(rc, int) and rc != 0:
+        status = f"failed (rc={rc})"
+    else:
+        # A fix that was not applied exits 0: no return code to show.
+        status = "failed"
     lines = [
         f"Mode: {meta.get('mode', '?')} | Profile: {meta.get('profile', '?')}",
         f"Status: {status}",
-        f"Findings: {len(findings)}",
     ]
-    for f in findings[:20]:
-        lines.append(f"  [{f.get('severity', '?').upper()}] {f.get('title', '?')}")
-    if len(findings) > 20:
-        lines.append(f"  … and {len(findings) - 20} more (see the full report)")
+    if is_fix:
+        lines.append(f"Fix: {meta.get('fix_id', meta.get('profile', '?'))}")
+        if meta.get("fix_note"):
+            lines.append(f"Note: {meta['fix_note']}")
+    else:
+        lines.append(f"Findings: {len(findings)}")
+        for f in findings[:20]:
+            lines.append(f"  [{f.get('severity', '?').upper()}] {f.get('title', '?')}")
+        if len(findings) > 20:
+            lines.append(f"  … and {len(findings) - 20} more (see the full report)")
     art = meta.get("artifacts", {})
     if art.get("report_md"):
         lines.append(f"Report: {art['report_md']}")
-    if meta.get("error"):
-        lines.append(f"Error: {meta['error']}")
+    reason = meta.get("error") or meta.get("fix_error")
+    if reason:
+        lines.append(f"Error: {reason}")
     return "\n".join(lines)
