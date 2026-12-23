@@ -138,3 +138,32 @@ plan_actions_of() {
   [[ "$output" == *"older than 6 hours"* ]]
   [ "$(plan_actions_of database | grep rkhunter)" = "conditional rkhunter-properties" ]
 }
+
+@test "plan does not stop at a UFW sysctl file it cannot read" {
+  # The plan runs without root; the consent of every harden depends on it.
+  local conf="$FIXTURE/ufw-sysctl.conf"
+  printf 'net/ipv4/conf/all/log_martians=0\n' > "$conf"
+  chmod 000 "$conf"
+  if [ -r "$conf" ]; then
+    chmod 600 "$conf"
+    skip "this user reads a file without permission (root)"
+  fi
+  run env LS_PLAN_OUT="$PLAN" LS_UFW_SYSCTL_CONF="$conf" \
+    bash "$REPO_ROOT/scripts/provision-security.sh" plan
+  chmod 600 "$conf"
+  [ "$status" -eq 0 ]
+  jq -e '.mode == "plan" and (.actions | type == "array")' "$PLAN"
+  # What it could not read it does not plan to change.
+  run jq -r --arg dst "$conf" '[.actions[] | select(.target == $dst)] | length' "$PLAN"
+  [ "$output" = "0" ]
+}
+
+@test "plan names the keys of a readable UFW sysctl file that the baseline would change" {
+  local conf="$FIXTURE/ufw-sysctl.conf"
+  printf 'net/ipv4/conf/all/log_martians=0\n' > "$conf"
+  run env LS_PLAN_OUT="$PLAN" LS_UFW_SYSCTL_CONF="$conf" \
+    bash "$REPO_ROOT/scripts/provision-security.sh" plan
+  [ "$status" -eq 0 ]
+  run jq -r --arg dst "$conf" '.actions[] | select(.target == $dst) | .action + " " + .detail' "$PLAN"
+  [[ "$output" == "update "*"net.ipv4.conf.all.log_martians"* ]]
+}

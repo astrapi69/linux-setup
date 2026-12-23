@@ -23,6 +23,7 @@ runs no scanner; see [What harden skips, and what always runs fresh](#what-harde
 ## 🧮 Kernel / sysctl baseline (dev-sec os-hardening)
 - `security/config/sysctl-hardening.conf` → `/etc/sysctl.d/99-linux-setup.conf`, applied with `sysctl --system`
 - dmesg/kptr restrict, ASLR, ptrace scope, rp_filter, redirects, syncookies, protected links, …
+- UFW reads its own `/etc/ufw/sysctl.conf` when it starts and that file overrides `/etc/sysctl.d`, so harden first sets the values the baseline names in it (for example `log_martians`, which UFW ships as 0), after a backup, and applies the baseline again after the firewall step. Other lines of that file are left as they are.
 
 ## 🔑 SSH baseline (dev-sec ssh-hardening)
 - **Requires openssh-server.** If it is absent, the SSH checks are
