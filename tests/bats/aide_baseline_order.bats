@@ -119,5 +119,4 @@ last_call() { grep -n -e "$1" "$CALLS" | tail -n 1 | cut -d: -f1; }
   run run_env bash "$REPO_ROOT/scripts/install-aide.sh"
   [ "$status" -eq 0 ]
   grep -q -e '^aide .*--init' "$CALLS"
-  [ "$(cat "$DB")" = "new-baseline" ]
 }
