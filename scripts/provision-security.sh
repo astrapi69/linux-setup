@@ -407,24 +407,26 @@ if [[ "$MODE" == "harden" ]]; then
   # Automatic security updates (issue #67): enable what dpkg-reconfigure
   # would set, idempotently.
   log "Enabling automatic security updates (unattended-upgrades)"
-  install -d -m 0755 /etc/apt/apt.conf.d
-  cat >/etc/apt/apt.conf.d/20auto-upgrades <<'EOF'
-APT::Periodic::Update-Package-Lists "1";
-APT::Periodic::Unattended-Upgrade "1";
-EOF
-  chmod 0644 /etc/apt/apt.conf.d/20auto-upgrades
-
-  # Apply system settings (issue #109): updates.auto, timer.schedule,
-  # mail.recipient from /etc/linux-setup/settings.json (LS_SETTINGS_FILE seam).
+  # The setting updates.auto decides the content, and the file is written
+  # once, after one backup of what was there before this run (issue #70).
   SETTINGS_FILE="${LS_SETTINGS_FILE:-/etc/linux-setup/settings.json}"
+  AUTO_UPGRADES_VALUE=1
+  if [[ -f "$SETTINGS_FILE" ]] && command -v jq >/dev/null 2>&1 \
+    && [[ "$(jq -r 'if has("updates.auto") then .["updates.auto"] else true end' "$SETTINGS_FILE")" == "false" ]]; then
+    log "System settings: disabling automatic updates"
+    AUTO_UPGRADES_VALUE=0
+  fi
+  install -d -m 0755 /etc/apt/apt.conf.d
+  AUTO_UPGRADES_NEW="$(mktemp)"
+  printf 'APT::Periodic::Update-Package-Lists "%s";\nAPT::Periodic::Unattended-Upgrade "%s";\n' \
+    "$AUTO_UPGRADES_VALUE" "$AUTO_UPGRADES_VALUE" >"$AUTO_UPGRADES_NEW"
+  backup_config_if_changed /etc/apt/apt.conf.d/20auto-upgrades "$AUTO_UPGRADES_NEW"
+  install -m 0644 "$AUTO_UPGRADES_NEW" /etc/apt/apt.conf.d/20auto-upgrades
+  rm -f -- "$AUTO_UPGRADES_NEW"
+
+  # Apply system settings (issue #109): updates.auto (above), timer.schedule,
+  # mail.recipient from /etc/linux-setup/settings.json (LS_SETTINGS_FILE seam).
   if [[ -f "$SETTINGS_FILE" ]] && command -v jq >/dev/null 2>&1; then
-    if [[ "$(jq -r 'if has("updates.auto") then .["updates.auto"] else true end' "$SETTINGS_FILE")" == "false" ]]; then
-      log "System settings: disabling automatic updates"
-      cat >/etc/apt/apt.conf.d/20auto-upgrades <<'EOF'
-APT::Periodic::Update-Package-Lists "0";
-APT::Periodic::Unattended-Upgrade "0";
-EOF
-    fi
     if [[ "$(jq -r '.["timer.schedule"] // "daily-07:00"' "$SETTINGS_FILE")" == "weekly-sun-03:00" ]]; then
       log "System settings: weekly timer schedule (Sun 03:00)"
       install -d -m 0755 /etc/systemd/system/security-check.timer.d
@@ -522,6 +524,13 @@ EOF
 
   # --- UFW
   log "Configuring UFW"
+  # ufw writes these itself (ufw/backend.py, backend_iptables.py): back them
+  # up first, and drop the backups of the files it left alone.
+  UFW_FILES=(/etc/ufw/ufw.conf /etc/default/ufw /etc/ufw/user.rules /etc/ufw/user6.rules)
+  UFW_BACKUPS=()
+  for f in "${UFW_FILES[@]}"; do
+    UFW_BACKUPS+=("$(backup_config "$f")")
+  done
   # The rule for SSH comes before everything else: enabling the firewall
   # or denying incoming connections without it locks a remote host out
   # (issue #9). When the rule cannot be added, UFW stays as it is.
@@ -554,6 +563,9 @@ EOF
     warn "The UFW rule for SSH could not be added; leaving the firewall as it is"
     json_append "findings" '{"id":"firewall.ssh_rule_missing","title":"UFW was left unchanged: the rule for SSH could not be added","severity":"high","status":"unfixed","source":"ufw"}'
   fi
+  for i in "${!UFW_FILES[@]}"; do
+    backup_drop_unchanged "${UFW_BACKUPS[$i]}" "${UFW_FILES[$i]}"
+  done
   # ufw --force enable runs "ufw-init start", which returns at once with
   # "Firewall already started" when UFW was active before this run
   # (ufw-init-functions, ufw_start), so it does not read the aligned file

@@ -11,6 +11,13 @@ set -euo pipefail
 # Restoring an sshd_config validates with sshd -t and reverts on failure;
 # after a successful sshd_config restore the service is reloaded.
 # LS_BACKUP_DIR overrides the backup location (test seam).
+#
+# A copied file does nothing until the program that reads it is told, so a
+# restore also applies it, chosen by the target path: the sysctl drop-in
+# (sysctl --system), the fail2ban jail (fail2ban-client reload) and the
+# audit rules (augenrules --load). A failed apply step makes the restore
+# exit non-zero and leaves the restored file in place. Any other target is
+# only copied.
 
 BACKUP_DIR="${LS_BACKUP_DIR:-/var/backups/linux-setup}"
 
@@ -57,6 +64,20 @@ case "${1:-}" in
     esac
     [[ -n "$PREV" ]] && rm -f -- "$PREV"
     echo "Restored $BACKUP -> $TARGET"
+    APPLY=()
+    case "$TARGET" in
+      */sysctl.d/99-linux-setup.conf) APPLY=(sysctl --system) ;;
+      */fail2ban/jail.d/linux-setup.local) APPLY=(fail2ban-client reload) ;;
+      */audit/rules.d/linux-setup.rules) APPLY=(augenrules --load) ;;
+    esac
+    if ((${#APPLY[@]} > 0)); then
+      if "${APPLY[@]}"; then
+        echo "Applied: ${APPLY[*]}"
+      else
+        echo "${APPLY[*]} failed: the restored file $TARGET is left in place but is not applied" >&2
+        exit 1
+      fi
+    fi
     ;;
   *)
     usage
