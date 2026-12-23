@@ -55,12 +55,17 @@ def _summarize_report(path):
 def _confirm_before_apply(profile):
     """Preview + explicit consent on interactive terminals (issue #86).
 
-    Non-interactive runs (pipes, CI) proceed without prompting; use
-    --yes to skip the prompt explicitly in automation.
+    Consent needs a terminal on standard input: without one the run ends
+    with exit code 2 before a plan is computed (_require_terminal); --yes
+    skips the prompt in automation. A preview that failed goes to stderr
+    and ends the run with exit code 1: nothing is asked about a plan that
+    could not be shown, nothing is applied.
     """
-    if not sys.stdin.isatty():
-        return True
+    _require_terminal("harden")
     plan = run_plan(profile)
+    if plan.get("error"):
+        print(format_plan(plan), file=sys.stderr)
+        sys.exit(1)
     print(format_plan(plan))
     print()
     answer = input("Apply these changes with root privileges? [y/N] ")
@@ -71,9 +76,11 @@ def _confirm_before_apply(profile):
 
 
 def _confirm_fix(fix_id):
-    """Fix-specific consent (issue #113): show what the fix does."""
-    if not sys.stdin.isatty():
-        return True
+    """Fix-specific consent (issue #113): show what the fix does.
+
+    Like harden, it needs a terminal on standard input or --yes.
+    """
+    _require_terminal("fix")
     print(format_fix_plan(fix_id))
     print()
     answer = input("Apply this fix with root privileges? [y/N] ")
@@ -81,6 +88,19 @@ def _confirm_fix(fix_id):
         print("Cancelled — nothing was changed.")
         return False
     return True
+
+
+def _require_terminal(cmd):
+    """End the run with exit code 2 when nobody can be asked.
+
+    The consent prompt reads its answer from standard input. A pipe, cron
+    or a systemd unit gives no terminal there, so nobody sees the preview
+    and nobody agrees: such a run applies nothing unless --yes says so.
+    """
+    if not sys.stdin.isatty():
+        print(f"linux-setup {cmd}: consent needs a terminal on standard input, or --yes; nothing was changed.",
+              file=sys.stderr)
+        sys.exit(2)
 
 
 def main():
@@ -172,10 +192,13 @@ def main():
         return
     if args.cmd == "plan":
         plan = run_plan(args.profile)
+        failed = bool(plan.get("error"))
         if args.json:
             print(json.dumps(plan, indent=2))
         else:
-            print(format_plan(plan))
+            print(format_plan(plan), file=sys.stderr if failed else sys.stdout)
+        if failed:
+            sys.exit(1)
         return
     if args.cmd == "audit":
         ok, meta = run_provision("audit", profile=args.profile, quick=args.quick)

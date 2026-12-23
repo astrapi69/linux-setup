@@ -45,7 +45,7 @@ def test_cli_fix_passes_fix_id(tmp_path, monkeypatch):
     stub.chmod(0o755)
     monkeypatch.setattr(backend, "__file__", str(fake_backend))
 
-    monkeypatch.setattr(sys, "argv", ["linux-setup-cli", "fix", "ssh.password_auth_enabled"])
+    monkeypatch.setattr(sys, "argv", ["linux-setup-cli", "fix", "ssh.password_auth_enabled", "--yes"])
     try:
         linux_setup_cli.main()
     except SystemExit as exc:

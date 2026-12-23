@@ -1,7 +1,10 @@
 """Tests for issue #86 phase C: CLI plan subcommand + consent prompt.
 
 Interactive terminals get a preview + confirmation before harden/fix;
-non-interactive runs (pipes, CI) and --yes proceed without prompting.
+--yes proceeds without prompting. Without a terminal on standard input
+(a pipe, cron, a systemd unit) and without --yes, harden and fix apply
+nothing and end with exit code 2. A preview that failed ends harden and
+plan with exit code 1, nothing asked and nothing applied.
 """
 
 import json
@@ -164,13 +167,19 @@ def test_harden_yes_skips_prompt(monkeypatch):
 
 @pytest.mark.parametrize("argv, applied", APPLY_COMMANDS)
 def test_no_terminal_without_yes(monkeypatch, capsys, argv, applied):
-    """Standard input is no terminal (a pipe, cron, a unit) and no --yes."""
+    """Standard input is no terminal (a pipe, cron, a unit) and no --yes:
+    nobody can agree, so nothing is computed or applied."""
     run = _cli(monkeypatch, capsys, argv, stdin_tty=False)
     assert run.prompts == []
     assert run.plans == []
-    assert run.code == 0  # PIN: applies although nobody agreed
-    assert run.provisions == [applied]  # PIN
-    assert run.err == ""  # PIN
+    assert run.code == 2
+    assert run.provisions == []
+    assert run.out == ""
+    lines = run.err.splitlines()
+    assert len(lines) == 1
+    assert lines[0].startswith(f"linux-setup {applied[0]}: ")
+    assert "terminal" in lines[0]
+    assert "--yes" in lines[0]
 
 
 @pytest.mark.parametrize("argv, applied", APPLY_COMMANDS)
@@ -187,20 +196,20 @@ def test_yes_applies_without_a_terminal(monkeypatch, capsys, argv, applied):
 def test_harden_on_a_terminal_with_a_failed_preview(monkeypatch, capsys, plan):
     run = _cli(monkeypatch, capsys, ["harden"], stdin_tty=True, answer="y", plan=plan)
     assert run.plans == ["desktop"]
-    assert len(run.prompts) == 1  # PIN: asks about a plan it could not show
-    assert run.provisions == [("harden", "desktop")]  # PIN
-    assert run.code == 0  # PIN
-    assert plan["error"] in run.out  # PIN
-    assert run.err == ""  # PIN
+    assert run.prompts == []
+    assert run.provisions == []
+    assert run.code == 1
+    assert plan["error"] not in run.out
+    assert plan["error"] in run.err
 
 
 @pytest.mark.parametrize("plan", PREVIEW_ERRORS)
 def test_plan_text_with_a_failed_preview(monkeypatch, capsys, plan):
     run = _cli(monkeypatch, capsys, ["plan"], stdin_tty=False, plan=plan)
     assert run.provisions == []
-    assert run.code == 0  # PIN
-    assert plan["error"] in run.out  # PIN
-    assert run.err == ""  # PIN
+    assert run.code == 1
+    assert run.out == ""
+    assert plan["error"] in run.err
 
 
 @pytest.mark.parametrize("plan", PREVIEW_ERRORS)
@@ -208,7 +217,8 @@ def test_plan_json_with_a_failed_preview(monkeypatch, capsys, plan):
     run = _cli(monkeypatch, capsys, ["plan", "--json"], stdin_tty=False, plan=plan)
     assert run.provisions == []
     assert json.loads(run.out) == plan
-    assert run.code == 0  # PIN
+    assert run.err == ""
+    assert run.code == 1
 
 
 def test_fix_interactive_cancel_does_not_apply(monkeypatch):
