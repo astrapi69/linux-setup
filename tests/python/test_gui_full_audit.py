@@ -3,8 +3,8 @@
 Issue #78 makes every security capability reachable from the GUI as from
 the CLI. Since issue #151 the scanners run only in audit, and a quick audit
 (--quick) leaves chkrootkit out (scripts/provision-security.sh). The CLI
-runs it with `audit` without --quick; the GUI's one audit button asks for a
-quick audit only.
+runs it with `audit` without --quick; the GUI with Run Full Audit, next to
+Run Quick Audit. The two actions are gui/audit_actions.py (Qt-free).
 
 main_window.py needs PySide6, which CI does not install, so what each
 audit button sends is read from its source with ast. The way from the
@@ -128,11 +128,34 @@ def _audit_buttons(src, modules=None):
 def test_the_audit_buttons_and_what_each_sends():
     buttons = _audit_buttons(MAIN_WINDOW)
     sent = {attr: (label, quick) for attr, (label, quick, _) in buttons.items()}
-    # PIN: one audit button, and it always asks for a quick audit, which
-    # leaves chkrootkit out: the GUI cannot run chkrootkit.
-    assert sent == {"btn_audit": ("Run Quick Audit", True)}
-    # PIN: its progress text.
+    # Turned by the fix: Run Quick Audit stays as it was, Run Full Audit
+    # asks for an audit without --quick, which runs chkrootkit.
+    assert sent == {"btn_audit": ("Run Quick Audit", True),
+                    "btn_full_audit": ("Run Full Audit", False)}
+    # Each shows its own progress text; the quick one is unchanged.
     assert buttons["btn_audit"][2] == "Running quick audit"
+    assert "chkrootkit" in buttons["btn_full_audit"][2]
+
+
+# --- the actions themselves (gui/audit_actions.py, Qt-free) -------------------
+
+def test_the_gui_offers_a_quick_and_a_full_audit():
+    from gui import audit_actions
+
+    assert [(a.label, a.quick) for a in audit_actions.ACTIONS] == [
+        ("Run Quick Audit", True), ("Run Full Audit", False)]
+    assert audit_actions.ACTIONS == (audit_actions.QUICK, audit_actions.FULL)
+
+
+def test_each_audit_action_has_its_own_texts():
+    from gui import audit_actions
+
+    for field in ("label", "progress", "name"):
+        values = [getattr(a, field) for a in audit_actions.ACTIONS]
+        assert len(set(values)) == len(values), field
+    # The progress text says why the full audit takes longer.
+    assert "chkrootkit" in audit_actions.FULL.progress
+    assert "chkrootkit" not in audit_actions.QUICK.progress
 
 
 # --- the reader above sees a broken wiring ------------------------------------

@@ -84,7 +84,7 @@ Every capability is reachable from CLI, GUI and TUI:
 
 | Capability | CLI (`linux-setup …`) | GUI | TUI |
 |------------|----------------------|-----|-----|
-| Audit | `audit [--quick]` | Run Quick Audit | verify |
+| Audit | `audit [--quick]` | Run Full Audit, Run Quick Audit (`--quick`) | verify |
 | Preview / plan | `plan [--json]` | shown before Apply | — (read-only, CLI) |
 | Harden | `harden [--yes]` | Apply All Safe Fixes (consent) | apply / install |
 | Targeted fix | `fix <id> [--yes]` | Apply Fix per finding (consent) | apply |

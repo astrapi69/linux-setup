@@ -83,7 +83,7 @@ profiles) and the renewal of the AIDE baseline at the end.
 
 Not run by harden: the scanners. Lynis and chkrootkit run in `audit`
 (`sudo bash scripts/provision-security.sh audit`, or `linux-setup audit`);
-a quick audit (`--quick`, the GUI's Run Quick Audit) leaves chkrootkit out.
+a quick audit (`--quick`, the GUI's Run Quick Audit) leaves chkrootkit out, the GUI's Run Full Audit runs it.
 A harden run says so in its output and with the finding
 `scan.not_run_in_harden` (severity info): before, its findings held Lynis'
 warnings, and a shorter list is no improvement.

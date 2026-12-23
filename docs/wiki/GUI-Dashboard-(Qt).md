@@ -29,9 +29,21 @@ repository root; `gui` and `backend` are packages and are imported from there.)
 Read-only audit via the daemon (`Audit`): packages, services, Falco
 rules, sysctl/SSH baselines, automatic updates, AppArmor, AIDE database,
 plus Lynis and the process snapshot check. As a quick audit it leaves the
-chkrootkit run out; `linux-setup audit` without `--quick` runs it. Uses
+chkrootkit run out; **Run Full Audit** runs it. Uses
 your **default profile** from Settings. The shell output streams into the
 output log; findings render as cards. Nothing is changed.
+
+### Run Full Audit
+The same audit without `--quick`, as `linux-setup audit`: the daemon's
+`Audit` with `quick` false runs everything Run Quick Audit runs, plus
+chkrootkit. The script bounds chkrootkit to 120 seconds (its chkdirs check
+can block, issue #147), so a full audit takes up to about two minutes
+longer than a quick one. The daemon gives any run 30 minutes, and the GUI
+waits for its answer without a time limit. chkrootkit adds no finding
+cards: its output goes to the run's log
+(`/var/log/linux-setup/provision-security_<time>.log`), whose last 200
+lines the output log shows. Profile, finding cards and status line as for
+the quick audit. Nothing is changed.
 
 ### Check Processes
 Snapshot analysis of running processes (`ProcessCheck`): executables in
