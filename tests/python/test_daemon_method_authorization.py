@@ -156,20 +156,9 @@ def test_every_method_but_version_and_preview_is_refused_without_authorization(r
     not_refused = sorted(name for name, (_, error, _) in outcomes.items()
                          if error != auth.ACCESS_DENIED)
     started_work = {name: work for name, (_, _, work) in outcomes.items() if work}
-    # PIN: today these methods answer without asking; the fix makes each list empty.
-    today = ["AideCheck", "ComplianceScan", "GetLatest", "GetSettings", "ListBackups",
-             "ProcessCheck", "ReadBackup"]
-    assert not_asked == today  # PIN
-    assert not_refused == today  # PIN
-    assert started_work == {  # PIN
-        "AideCheck": ["run_aide_check"],
-        "ComplianceScan": ["run_compliance_scan"],
-        "GetLatest": ["get_latest"],
-        "GetSettings": ["settings.system_store"],
-        "ListBackups": ["list_backups"],
-        "ProcessCheck": ["run_process_check"],
-        "ReadBackup": ["read_backup"],
-    }
+    assert not_asked == []
+    assert not_refused == []
+    assert started_work == {}
 
 
 def test_version_and_preview_answer_without_authorization(refused, started):

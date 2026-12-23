@@ -5,8 +5,30 @@ summary (old -> new) and allowlist editing.
 """
 
 
+SYSTEM_LOADING = ("Loading the system settings from the daemon "
+                  "(authentication may be required)...")
+
+
+def system_load_failed(error):
+    """Text for the System tab when the daemon did not return the settings.
+
+    No values are shown in their place, and the tab saves nothing: without
+    the current values there is no old -> new to confirm.
+    """
+    return (f"The system settings could not be loaded: {error}\n"
+            "No values are shown and nothing on this tab is saved. "
+            "Open Settings again to retry.")
+
+
 def changed_keys(old, new):
-    """Return [(key, old_value, new_value)] for differing entries."""
+    """Return [(key, old_value, new_value)] for differing entries.
+
+    old is None while the current values are not known (not loaded yet, or
+    loading failed): then nothing can be shown as old -> new, and no
+    change is returned.
+    """
+    if old is None:
+        return []
     changes = []
     for key in sorted(new):
         if key not in old or old[key] != new[key]:
