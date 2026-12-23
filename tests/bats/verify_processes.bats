@@ -205,46 +205,62 @@ EOF
 # character in it is a finding of its own, and the process's other
 # findings are reported as well.
 
+# field_of <id> <field>: the field of the one finding with that id.
+field_of() {
+  jq -r --arg id "$1" --arg f "$2" '.findings[] | select(.id == $id) | .[$f]' "$OUT"
+}
+
 @test "a tab in a process name keeps the process's findings" {
   make_proc 800 $'ev\til' /tmp/evil 1000 1
   run_verify
   [ "$status" -eq 1 ]
-  [ "$(jq '.findings | length' "$OUT")" -eq 0 ] # PIN
+  [ "$(findings_with_id proc.tmp_exec)" -eq 1 ]
+  [ "$(findings_with_id proc.control_characters)" -eq 1 ]
+  [ "$(field_of proc.tmp_exec comm)" = 'ev\til' ]
+  [ "$(field_of proc.control_characters severity)" = "high" ]
 }
 
 @test "a newline in an executable path keeps the process's findings" {
   make_proc 801 evil $'/tmp/ev\nil' 1000 1
   run_verify
   [ "$status" -eq 1 ]
-  [ "$(jq '.findings | length' "$OUT")" -eq 0 ] # PIN
+  [ "$(findings_with_id proc.tmp_exec)" -eq 1 ]
+  [ "$(findings_with_id proc.control_characters)" -eq 1 ]
+  [ "$(field_of proc.tmp_exec exe)" = '/tmp/ev\nil' ]
 }
 
 @test "a process name is read with its own trailing newline" {
   make_proc 802 $'special\n' /usr/bin/special 1000 1
   run_verify
-  [ "$status" -eq 0 ] # PIN
-  [ "$(jq '.findings | length' "$OUT")" -eq 0 ] # PIN
+  [ "$status" -eq 1 ]
+  [ "$(jq '.findings | length' "$OUT")" -eq 1 ]
+  [ "$(field_of proc.control_characters comm)" = 'special\n' ]
 }
 
 @test "an escape character in a process name is reported escaped" {
   make_proc 803 $'\033[1mok' /usr/bin/ok 1000 1
   run_verify
-  [ "$status" -eq 0 ] # PIN
-  [ "$(jq '.findings | length' "$OUT")" -eq 0 ] # PIN
+  [ "$status" -eq 1 ]
+  [ "$(jq '.findings | length' "$OUT")" -eq 1 ]
+  [ "$(field_of proc.control_characters comm)" = '\x1b[1mok' ]
 }
 
 @test "a path that is not UTF-8 is reported escaped" {
   make_proc 804 evil $'/tmp/ev\377il' 1000 1
   run_verify
   [ "$status" -eq 1 ]
-  [ ! -e "$OUT" ] # PIN
+  [ "$(findings_with_id proc.tmp_exec)" -eq 1 ]
+  [ "$(findings_with_id proc.control_characters)" -eq 0 ]
+  [ "$(field_of proc.tmp_exec exe)" = '/tmp/ev\xffil' ]
 }
 
 @test "a control character next to a byte that is not UTF-8 is found" {
   make_proc 805 evil $'/tmp/\377\tx' 1000 1
   run_verify
   [ "$status" -eq 1 ]
-  [ ! -e "$OUT" ] # PIN
+  [ "$(findings_with_id proc.tmp_exec)" -eq 1 ]
+  [ "$(findings_with_id proc.control_characters)" -eq 1 ]
+  [ "$(field_of proc.control_characters exe)" = '/tmp/\xff\tx' ]
 }
 
 # --- Allowlisted names and expected listeners -------------------------------
@@ -273,16 +289,16 @@ run_verify_listeners() {
   make_proc 810 special "$FIXTURE/home/special" 0 1
   printf '%s\n' "special" > "$FIXTURE/allow"
   run_verify --allowlist "$FIXTURE/allow"
-  [ "$status" -eq 0 ] # PIN
-  [ "$(jq '.findings | length' "$OUT")" -eq 0 ] # PIN
+  [ "$status" -eq 1 ]
+  [ "$(findings_with_id proc.root_unexpected)" -eq 1 ]
 }
 
 @test "an allowlisted name holds only for the executable of that file name" {
   make_proc 815 special /etc/other 0 1
   printf '%s\n' "special" > "$FIXTURE/allow"
   run_verify --allowlist "$FIXTURE/allow"
-  [ "$status" -eq 0 ] # PIN
-  [ "$(jq '.findings | length' "$OUT")" -eq 0 ] # PIN
+  [ "$status" -eq 1 ]
+  [ "$(findings_with_id proc.root_unexpected)" -eq 1 ]
 }
 
 @test "an allowlisted name is compared with the file name byte by byte" {
@@ -294,8 +310,8 @@ run_verify_listeners() {
   make_proc 816 "$long" "/etc/$long" 0 1
   printf '%s\n' "$long" > "$FIXTURE/allow"
   run_verify --allowlist "$FIXTURE/allow"
-  [ "$status" -eq 0 ] # PIN
-  [ "$(jq '.findings | length' "$OUT")" -eq 0 ] # PIN
+  [ "$status" -eq 1 ]
+  [ "$(findings_with_id proc.root_unexpected)" -eq 1 ]
 }
 
 @test "an allowlisted name holds for a file name cut to its first 15 bytes" {
@@ -322,14 +338,14 @@ run_verify_listeners() {
   make_proc 811 sshd "$FIXTURE/home/sshd" 1000 1
   make_ss 'tcp LISTEN 0 128 0.0.0.0:2222 0.0.0.0:* users:(("sshd",pid=811,fd=3))'
   run_verify_listeners
-  [ "$(findings_with_id proc.unexpected_listener)" -eq 0 ] # PIN
+  [ "$(findings_with_id proc.unexpected_listener)" -eq 1 ]
 }
 
 @test "an expected listener holds only for the executable of that file name" {
   make_proc 819 sshd /usr/bin/env 0 1
   make_ss 'tcp LISTEN 0 128 0.0.0.0:2222 0.0.0.0:* users:(("sshd",pid=819,fd=3))'
   run_verify_listeners
-  [ "$(findings_with_id proc.unexpected_listener)" -eq 0 ] # PIN
+  [ "$(findings_with_id proc.unexpected_listener)" -eq 1 ]
 }
 
 @test "an expected listener holds for a file name cut to its first 15 bytes" {
@@ -353,7 +369,7 @@ run_verify_listeners() {
   make_ss 'tcp LISTEN 0 128 0.0.0.0:7000 0.0.0.0:* users:(("myd",pid=812,fd=3))'
   printf '%s\n' "myd" > "$FIXTURE/allow"
   run_verify_listeners --allowlist "$FIXTURE/allow"
-  [ "$(findings_with_id proc.unexpected_listener)" -eq 0 ] # PIN
+  [ "$(findings_with_id proc.unexpected_listener)" -eq 1 ]
 }
 
 @test "an allowlisted name holds for a listener only for the executable of that file name" {
@@ -361,7 +377,7 @@ run_verify_listeners() {
   make_ss 'tcp LISTEN 0 128 0.0.0.0:7000 0.0.0.0:* users:(("myd",pid=822,fd=3))'
   printf '%s\n' "myd" > "$FIXTURE/allow"
   run_verify_listeners --allowlist "$FIXTURE/allow"
-  [ "$(findings_with_id proc.unexpected_listener)" -eq 0 ] # PIN
+  [ "$(findings_with_id proc.unexpected_listener)" -eq 1 ]
 }
 
 @test "an allowlisted name holds for a listener running the file of that name in a directory only root can write" {
@@ -377,5 +393,5 @@ run_verify_listeners() {
   make_ss 'tcp LISTEN 0 128 0.0.0.0:7000 0.0.0.0:* users:(("myd",pid=814,fd=3))'
   printf '%s\n' "/usr/bin/myd" > "$FIXTURE/allow"
   run_verify_listeners --allowlist "$FIXTURE/allow"
-  [ "$(findings_with_id proc.unexpected_listener)" -eq 1 ] # PIN
+  [ "$(findings_with_id proc.unexpected_listener)" -eq 0 ]
 }
