@@ -18,4 +18,5 @@ def test_gui_connect_is_guarded_with_user_guidance():
     assert "except Exception" in src
     assert "QMessageBox" in src
     assert "provision-security.sh harden" in src, "must tell the user how to deploy the daemon"
+    # PIN: the manual start runs the daemon's file (issue #146 starts the module).
     assert "linux_setupd.py" in src, "must offer the manual daemon start"

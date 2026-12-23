@@ -48,6 +48,7 @@ run_harden() {
   [ -f "$unit" ]
   run grep "^ExecStart=" "$unit"
   [[ "$output" == *"/usr/local/lib/linux-setup/venv/bin/python"* ]]
+  # PIN: the unit runs the daemon's file (issue #146 starts the module).
   [[ "$output" == *"/usr/local/lib/linux-setup/backend/linux_setupd.py"* ]]
   [[ "$output" != *"$REPO_ROOT"* ]]
 }
@@ -72,6 +73,36 @@ run_harden() {
   [ -f /usr/local/lib/linux-setup/backend/linux_setupd.py ]
   [ -f /usr/local/lib/linux-setup/backend/auth.py ]
   [ "$(stat -c '%U' /usr/local/lib/linux-setup/backend/linux_setupd.py)" = "root" ]
+}
+
+# The tracked python files and interface XML below backend/, relative to
+# backend/, one per line. A git pathspec's * also matches the directory
+# separator (gitglossary(7)), so this reaches every sub-package.
+tracked_backend_files() {
+  git -C "$REPO_ROOT" ls-files -- 'backend/*.py' 'backend/*.xml' | sed 's|^backend/||' | sort
+}
+
+@test "harden installs the tracked backend tree root-owned and no byte-code cache" {
+  [ -n "${GITHUB_ACTIONS:-}" ] || skip "runs as root, only on the CI runner"
+  # A copy of the checkout with the byte-code cache a python run leaves there.
+  local checkout="$STUB/checkout"
+  mkdir -p "$checkout"
+  cp -a "$REPO_ROOT/." "$checkout/"
+  mkdir -p "$checkout/backend/__pycache__"
+  : > "$checkout/backend/__pycache__/auth.cpython-312.pyc"
+  sudo rm -rf /usr/local/lib/linux-setup/backend
+  run sudo env PATH="$STUB:$PATH" bash "$checkout/scripts/provision-security.sh" harden
+  [ "$status" -eq 0 ]
+  local base=/usr/local/lib/linux-setup/backend installed expected
+  installed="$(cd "$base" && find . -type f | sed 's|^\./||' | sort)"
+  # PIN: the interface XML below backend/dbus-interfaces/ is not installed.
+  expected="$(tracked_backend_files | grep '\.py$')"
+  [ -n "$expected" ]
+  [ "$installed" = "$expected" ]
+  # Directories 0755, files 0644, everything owned by root.
+  run find "$base" \( -type d ! -perm 0755 \) -o \( -type f ! -perm 0644 \) -o ! -user root -o ! -group root
+  [ "$status" -eq 0 ]
+  [ -z "$output" ]
 }
 
 @test "harden creates the daemon venv and enables the service" {
