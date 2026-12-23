@@ -18,7 +18,9 @@ Profiles are defined in `security/profiles/<name>.conf` and applied by
 All profiles keep the core hardening: UFW, fail2ban, auditd, sysctl and
 SSH baselines, automatic updates, and the audit tooling.
 
-Unknown profile names are rejected. The selected profile is recorded in
+A profile is given by its name only, never as a path: 1 to 64 ASCII
+letters, digits, `_` and `-`, starting with a letter or digit. Any other
+value and unknown profile names are rejected. The selected profile is recorded in
 the JSON report and in `/etc/default/linux-setup` (`LS_PROFILE`).
 
 ## Settings
