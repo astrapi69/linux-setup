@@ -351,6 +351,33 @@ else
 fi
 echo
 
+# ---------- Firewall ----------
+# The ufw package and ufw.service say nothing about the firewall: the unit
+# is active (exited) whether UFW is enabled or not. `ufw status` prints
+# "Status: active" or "Status: inactive" for root and an error for
+# everyone else; LC_ALL=C keeps the line in English (ufw builds it through
+# gettext). A missing ufw is the business of the package check.
+echo "== Checking firewall =="
+firewall_inactive=0
+if command -v ufw >/dev/null 2>&1; then
+  ufw_state="$(LC_ALL=C ufw status 2>/dev/null || true)"
+  case "$ufw_state" in
+    "Status: active"*)
+      ok "UFW is active"
+      ;;
+    "Status: inactive"*)
+      firewall_inactive=1
+      err "UFW is not active"
+      ;;
+    *)
+      warn "UFW state not readable (ufw status needs root); skipping firewall check"
+      ;;
+  esac
+else
+  warn "ufw not found; skipping firewall check"
+fi
+echo
+
 # ---------- Summary ----------
 echo "== Summary =="
 ((${#ok_pkgs[@]}))          && ok   "Installed packages: ${ok_pkgs[*]}"
@@ -405,6 +432,7 @@ write_list "$TMPDIR/usbguard_findings.txt" "${usbguard_findings[@]}"
 
 printf '%s' "$falco_rules_validation" > "$TMPDIR/falco_val.txt"
 printf '%s' "$aide_missing_db" > "$TMPDIR/aide_missing_db.txt"
+printf '%s' "$firewall_inactive" > "$TMPDIR/firewall_inactive.txt"
 printf '%s' "$AIDE_REPORT" > "$TMPDIR/aide_report_path.txt"
 printf '%s' "$COMPLIANCE_REPORT" > "$TMPDIR/compliance_report_path.txt"
 printf '%s' "$install_cmd"            > "$TMPDIR/install_cmd.txt"
@@ -557,7 +585,17 @@ doc = {
       "source": "packages",
     }
     for pkg in read_list("missing_pkgs.txt")
-  ],
+  ] + ([
+    # Same id, title, severity and source as provision-security.sh records
+    # for audit and harden: it is the finding of the fix firewall.disabled.
+    {
+      "id": "firewall.disabled",
+      "title": "UFW firewall is not active",
+      "severity": "high",
+      "status": "unfixed",
+      "source": "ufw",
+    }
+  ] if read_str("firewall_inactive.txt") == "1" else []),
   "commands": {
     "install_packages": (read_str("install_cmd.txt") or None),
     "enable_services":  read_list("enable_cmds.txt"),
@@ -578,7 +616,7 @@ fi
 
 # ---------- Exit code ----------
 rc=0
-if ((${#missing_pkgs[@]})) || ((${#services_stopped[@]})) || ((${#sysctl_deviations[@]})) || ((${#ssh_deviations[@]})) || ((${#updates_deviations[@]})) || ((aide_missing_db)) || ((${#apparmor_findings[@]})) || ((${#usbguard_findings[@]})); then
+if ((${#missing_pkgs[@]})) || ((${#services_stopped[@]})) || ((${#sysctl_deviations[@]})) || ((${#ssh_deviations[@]})) || ((${#updates_deviations[@]})) || ((aide_missing_db)) || ((${#apparmor_findings[@]})) || ((${#usbguard_findings[@]})) || ((firewall_inactive)); then
   rc=1
 fi
 exit "$rc"
