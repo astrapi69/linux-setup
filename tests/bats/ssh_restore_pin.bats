@@ -65,8 +65,14 @@ run_provision() {
   run sudo env PATH="$STUB:$PATH" bash "$REPO_ROOT/scripts/provision-security.sh" "$@"
 }
 
-latest_json() {
-  ls -t /var/log/linux-setup/provision-security_*.json | head -1
+# The JSON of the run that just finished, taken from that run's own output
+# (it logs "JSON:   <path>") and not from the newest file in the shared log
+# directory, which another test may have written.
+run_json() {
+  local j
+  j="$(printf '%s\n' "$output" | grep -oE '/var/log/linux-setup/provision-security_[0-9_-]+\.json' | tail -n 1)"
+  [ -n "$j" ]
+  printf '%s\n' "$j"
 }
 
 @test "SSH fix restores the original config when validation fails across a second boundary" {
@@ -80,7 +86,7 @@ latest_json() {
   run_provision fix --fix ssh.password_auth_enabled
   [ "$status" -eq 0 ]
   local j
-  j="$(latest_json)"
+  j="$(run_json)"
   run jq -r '.fix_applied' "$j"
   [ "$output" = "false" ]
   run jq -r '.fix_error' "$j"
