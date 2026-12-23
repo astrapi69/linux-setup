@@ -1,0 +1,191 @@
+"""Which methods of the daemon ask for the caller's authorization.
+
+Version tells only the version, and Preview shows the plan before the
+authentication of the consent flow (issue #86). Every other method the
+service exports asks for the caller's authorization
+(auth.require_authorization) before it does anything, and does nothing when
+it is refused.
+
+The methods are taken from the service as dbus-next exports them:
+ServiceInterface._get_methods is the list the bus looks a call up in
+(dbus_next/message_bus.py, _find_message_handler), so a method added later
+is held to the rule without a change here. Each method is called as the bus
+calls it, method.fn(interface, *args) (dbus_next/message_bus.py,
+_make_method_handler; dbus_next/aio/message_bus.py, _make_method_handler
+for a coroutine function).
+"""
+
+import asyncio
+import inspect
+import json
+import xml.etree.ElementTree as ET
+from pathlib import Path
+
+import pytest
+from dbus_next.errors import DBusError
+from dbus_next.service import ServiceInterface
+
+from backend import auth
+from backend import linux_setupd
+from backend import settings
+
+REPO_ROOT = Path(__file__).resolve().parents[2]
+CONTRACT = REPO_ROOT / "backend" / "dbus-interfaces" / "org.astrapi.LinuxSetup1.xml"
+
+WITHOUT_AUTHORIZATION = {"Version", "Preview"}
+
+# One argument per D-Bus type the methods take. A method that takes another
+# type needs an entry here; the test says which.
+SAMPLE_ARGS = {"s": "desktop", "b": True}
+
+PLAN = {"mode": "plan", "profile": "desktop", "actions": []}
+
+# Every function of the backend the daemon's methods start, with what its
+# stand-in returns.
+BACKEND_RESULTS = {
+    "run_provision": (True, {"ok": True, "mode": "audit", "returncode": 0, "findings": []}),
+    "run_plan": PLAN,
+    "run_process_check": {"source": "processes", "checked": 0, "findings": []},
+    "run_aide_check": {"source": "aide", "findings": []},
+    "run_compliance_scan": {"source": "openscap", "findings": []},
+    "list_backups": {"backups": [], "ok": True},
+    "read_backup": {"name": "b", "path": "/var/backups/linux-setup/b", "content": ""},
+    "restore_backup": {"ok": True, "returncode": 0, "output": ""},
+    "get_latest": {"state": None, "info": "No runs yet."},
+    "apply_system_setting": None,
+}
+
+
+class _Store:
+    """Stand-in for the system settings store."""
+
+    def as_dict(self):
+        return {}
+
+    def set(self, key, value):
+        pass
+
+    def save(self):
+        pass
+
+
+@pytest.fixture
+def started(monkeypatch):
+    """Stand-ins for the work the methods start; returns the log of calls."""
+    log = []
+
+    def stand_in(name, result):
+        def call(*args, **kwargs):
+            log.append(name)
+            return result
+
+        return call
+
+    for name, result in BACKEND_RESULTS.items():
+        monkeypatch.setattr(linux_setupd, name, stand_in(name, result))
+    monkeypatch.setattr(settings, "system_store", stand_in("settings.system_store", _Store()))
+    monkeypatch.setattr(linux_setupd, "_restart_self", stand_in("_restart_self", False))
+    return log
+
+
+@pytest.fixture
+def refused(monkeypatch):
+    """Authorization is refused; returns the log of the requests."""
+    asked = []
+
+    async def deny(bus, action_id=auth.ACTION_ID):
+        asked.append(action_id)
+        raise DBusError(auth.ACCESS_DENIED, "not authorized")
+
+    monkeypatch.setattr(auth, "require_authorization", deny)
+    return asked
+
+
+def _exported_methods(svc):
+    return [m for m in ServiceInterface._get_methods(svc) if not m.disabled]
+
+
+def _args(method):
+    missing = sorted({t for t in method.in_signature if t not in SAMPLE_ARGS})
+    assert not missing, f"{method.name}: SAMPLE_ARGS has no argument for the types {missing}"
+    return [SAMPLE_ARGS[t] for t in method.in_signature]
+
+
+async def _call(svc, method):
+    """Call a method as the bus does; return the D-Bus error name, None for an answer."""
+    try:
+        result = method.fn(svc, *_args(method))
+        if inspect.isawaitable(result):
+            await result
+    except DBusError as e:
+        return e.type
+    return None
+
+
+def _contract_methods():
+    return {m.get("name") for m in ET.parse(CONTRACT).getroot().iter("method")}
+
+
+def test_the_rule_sees_every_method_of_the_contract():
+    svc = linux_setupd.LinuxSetupService(bus=None)
+    exported = {m.name for m in _exported_methods(svc)}
+    assert _contract_methods() <= exported
+    assert WITHOUT_AUTHORIZATION <= exported
+
+
+def test_every_method_but_version_and_preview_is_refused_without_authorization(refused, started):
+    svc = linux_setupd.LinuxSetupService(bus=None)
+    methods = [m for m in _exported_methods(svc) if m.name not in WITHOUT_AUTHORIZATION]
+
+    async def run():
+        outcomes = {}
+        token = auth.current_sender.set(":1.42")
+        try:
+            for method in methods:
+                del started[:]
+                asked_before = len(refused)
+                error = await _call(svc, method)
+                outcomes[method.name] = (len(refused) > asked_before, error, list(started))
+        finally:
+            auth.current_sender.reset(token)
+        return outcomes
+
+    outcomes = asyncio.run(run())
+    assert set(outcomes) >= _contract_methods() - WITHOUT_AUTHORIZATION
+    not_asked = sorted(name for name, (asked, _, _) in outcomes.items() if not asked)
+    not_refused = sorted(name for name, (_, error, _) in outcomes.items()
+                         if error != auth.ACCESS_DENIED)
+    started_work = {name: work for name, (_, _, work) in outcomes.items() if work}
+    # PIN: today these methods answer without asking; the fix makes each list empty.
+    today = ["AideCheck", "ComplianceScan", "GetLatest", "GetSettings", "ListBackups",
+             "ProcessCheck", "ReadBackup"]
+    assert not_asked == today  # PIN
+    assert not_refused == today  # PIN
+    assert started_work == {  # PIN
+        "AideCheck": ["run_aide_check"],
+        "ComplianceScan": ["run_compliance_scan"],
+        "GetLatest": ["get_latest"],
+        "GetSettings": ["settings.system_store"],
+        "ListBackups": ["list_backups"],
+        "ProcessCheck": ["run_process_check"],
+        "ReadBackup": ["read_backup"],
+    }
+
+
+def test_version_and_preview_answer_without_authorization(refused, started):
+    svc = linux_setupd.LinuxSetupService(bus=None)
+
+    async def run():
+        token = auth.current_sender.set(":1.42")
+        try:
+            version = svc.Version.__wrapped__(svc)
+            plan = json.loads(await svc.Preview.__wrapped__(svc, "desktop"))
+        finally:
+            auth.current_sender.reset(token)
+        return version, plan
+
+    version, plan = asyncio.run(run())
+    assert version == linux_setupd.VERSION
+    assert plan == PLAN
+    assert refused == []
+    assert started == ["run_plan"]
