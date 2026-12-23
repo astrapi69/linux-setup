@@ -14,7 +14,13 @@ setup() {
     printf '#!/usr/bin/env bash\nexit 0\n' > "$STUB/$cmd"
     chmod +x "$STUB/$cmd"
   done
-  printf '#!/usr/bin/env bash\nexec cat\n' > "$STUB/tee"
+  # tee passes the output through and records the arguments it got: the
+  # run's log file, which the run hands to tee before anything can stop it.
+  cat > "$STUB/tee" <<EOF
+#!/usr/bin/env bash
+printf '%s\n' "\$*" >> "$STUB/tee.args"
+exec cat
+EOF
   chmod +x "$STUB/tee"
   printf '#!/usr/bin/env bash\nexec "$@"\n' > "$STUB/sudo"
   chmod +x "$STUB/sudo"
@@ -71,10 +77,20 @@ provision() {
 @test "a run that stops early leaves a run JSON without finished" {
   # An unknown profile stops the script after it created its run JSON.
   run sudo env PATH="$STUB:$PATH" bash "$REPO_ROOT/scripts/provision-security.sh" audit --profile no-such-profile
-  [ "$status" -ne 0 ]
-  local newest
-  newest="$(sudo bash -c 'ls /var/log/linux-setup/provision-security_*.json | sort | tail -n 1')"
-  [ -n "$newest" ]
-  run sudo jq -e 'has("finished")' "$newest"
-  [ "$status" -ne 0 ]
+  # die() in provision-security.sh: exit 1 with the reason
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"Unknown profile: no-such-profile"* ]]
+  # This run's JSON, not the newest one in the shared directory. A run that
+  # stops this early does not log the path of its JSON, so it is taken from
+  # the log file the run gave to tee: provision-security.sh names both
+  # provision-security_<time stamp> (LOG_FILE, JSON_FILE).
+  local log j
+  log="$(grep -oE '/var/log/linux-setup/provision-security_[0-9_-]+\.log' "$STUB/tee.args" | tail -n 1)"
+  [ -n "$log" ]
+  j="${log%.log}.json"
+  sudo test -f "$j"
+  # jq -e: exit 1 when the last value is false
+  run sudo jq -e 'has("finished")' "$j"
+  [ "$status" -eq 1 ]
+  [ "$output" = "false" ]
 }
