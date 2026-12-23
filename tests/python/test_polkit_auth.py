@@ -225,3 +225,182 @@ def test_daemon_readonly_methods_do_not_require_authorization(monkeypatch):
     monkeypatch.setattr(auth, "require_authorization", deny)
     svc = linux_setupd.LinuxSetupService(bus=FakeBus())
     assert svc.Version.__wrapped__(svc) == linux_setupd.VERSION
+
+
+# What counts as a grant. dbus_next's MessageBus.call hands back the reply
+# message for a method return and for an error reply alike (the branch
+# "An ERROR or a METHOD_RETURN" in message_bus.py); only its proxy objects
+# raise an error reply as DBusError. The stand-in replies below are built
+# the way the library builds them (Message.new_error, new_method_return).
+# polkit answers CheckAuthorization with one struct of signature (bba{ss}):
+# is_authorized, is_challenge, details.
+
+POLKIT_RESULT_SIGNATURE = "(bba{ss})"
+CALLER = ":1.42"
+
+
+def error_reply(name="org.freedesktop.DBus.Error.ServiceUnknown",
+                text="The name org.freedesktop.PolicyKit1 was not provided by any .service files"):
+    return Message(
+        message_type=MessageType.ERROR,
+        error_name=name,
+        reply_serial=1,
+        signature="s",
+        body=[text],
+    )
+
+
+def method_return(signature, body):
+    return Message(
+        message_type=MessageType.METHOD_RETURN,
+        reply_serial=1,
+        signature=signature,
+        body=body,
+    )
+
+
+async def authorization_outcome(bus):
+    """Ask require_authorization on behalf of CALLER and name the outcome.
+
+    "granted" for a True result, "denied" for DBusError(AccessDenied),
+    otherwise the name of whatever else came out of it.
+    """
+    token = auth.current_sender.set(CALLER)
+    try:
+        try:
+            granted = await auth.require_authorization(bus)
+        except DBusError as e:
+            return "denied" if e.type == auth.ACCESS_DENIED else e.type
+        except Exception as e:
+            return type(e).__name__
+        return "granted" if granted is True else repr(granted)
+    finally:
+        auth.current_sender.reset(token)
+
+
+def test_an_error_reply_returned_by_the_bus_is_not_a_grant():
+    bus = FakeBus(reply=error_reply())
+    outcome = asyncio.run(authorization_outcome(bus))
+    assert len(bus.calls) == 1, "the outcome must come from the polkit call"
+    assert outcome == "granted"  # PIN
+
+
+GRANT = [True, False, {}]
+
+NOT_A_GRANT = [
+    pytest.param(dict(reply=None), "AttributeError", id="no-reply-message"),
+    pytest.param(
+        dict(reply=error_reply("org.freedesktop.DBus.Error.AccessDenied", "Rejected send message")),
+        "granted",
+        id="error-reply-from-the-bus-policy",
+    ),
+    pytest.param(dict(reply=error_reply(text="")), "IndexError", id="error-reply-with-empty-text"),
+    pytest.param(dict(reply=method_return("", [GRANT])), "granted", id="method-return-without-signature"),
+    pytest.param(dict(reply=method_return("(bb)", [[True, False]])), "granted",
+                 id="method-return-of-another-signature"),
+    pytest.param(dict(reply=method_return(POLKIT_RESULT_SIGNATURE, [])), "IndexError",
+                 id="method-return-with-empty-body"),
+    pytest.param(dict(reply=method_return(POLKIT_RESULT_SIGNATURE, ["true"])), "granted",
+                 id="result-is-a-string-not-a-struct"),
+    pytest.param(dict(reply=method_return(POLKIT_RESULT_SIGNATURE, [[1, False, {}]])), "granted",
+                 id="first-field-is-an-int-not-a-bool"),
+    pytest.param(dict(reply=method_return(POLKIT_RESULT_SIGNATURE, [["false", False, {}]])), "granted",
+                 id="first-field-is-a-string-not-a-bool"),
+    pytest.param(dict(reply=method_return(POLKIT_RESULT_SIGNATURE, [[True]])), "granted",
+                 id="struct-with-one-field"),
+    pytest.param(dict(reply=method_return(POLKIT_RESULT_SIGNATURE, [GRANT, "more"])), "granted",
+                 id="body-with-a-second-value"),
+    pytest.param(
+        dict(reply=Message(
+            message_type=MessageType.SIGNAL,
+            path=auth.POLKIT_PATH,
+            interface=auth.POLKIT_IFACE,
+            member="Changed",
+            signature=POLKIT_RESULT_SIGNATURE,
+            body=[GRANT],
+        )),
+        "granted",
+        id="signal-instead-of-a-method-return",
+    ),
+    pytest.param(dict(reply=method_return(POLKIT_RESULT_SIGNATURE, [[False, False, {}]])), "denied",
+                 id="polkit-says-not-authorized"),
+    pytest.param(dict(reply=method_return(POLKIT_RESULT_SIGNATURE, [[False, True, {}]])), "denied",
+                 id="polkit-says-a-challenge-is-needed"),
+    pytest.param(dict(error=EOFError()), "EOFError", id="connection-closed-while-waiting"),
+    pytest.param(dict(error=ConnectionResetError("connection reset")), "ConnectionResetError",
+                 id="connection-reset"),
+]
+
+
+@pytest.mark.parametrize("fake_bus, today", NOT_A_GRANT)
+def test_only_a_polkit_result_with_is_authorized_true_is_a_grant(fake_bus, today):
+    bus = FakeBus(**fake_bus)
+    outcome = asyncio.run(authorization_outcome(bus))
+    assert len(bus.calls) == 1, "the outcome must come from the polkit call"
+    assert outcome == today  # PIN
+
+
+@pytest.mark.parametrize(
+    "result",
+    [
+        pytest.param([True, False, {}], id="authorized"),
+        pytest.param([True, False, {"polkit.retains_authorization_after_challenge": "1"}],
+                     id="authorized-with-details"),
+    ],
+)
+def test_a_polkit_result_with_is_authorized_true_is_a_grant(result):
+    bus = FakeBus(reply=method_return(POLKIT_RESULT_SIGNATURE, [result]))
+    assert asyncio.run(authorization_outcome(bus)) == "granted"
+
+
+@pytest.mark.parametrize(
+    "exc_type",
+    [
+        pytest.param(asyncio.CancelledError, id="cancelled"),
+        pytest.param(KeyboardInterrupt, id="keyboard-interrupt"),
+        pytest.param(SystemExit, id="system-exit"),
+    ],
+)
+def test_cancellation_and_interpreter_exit_pass_through_the_check(exc_type):
+    async def run():
+        token = auth.current_sender.set(CALLER)
+        try:
+            with pytest.raises(exc_type):
+                await auth.require_authorization(FakeBus(error=exc_type()))
+        finally:
+            auth.current_sender.reset(token)
+
+    asyncio.run(run())
+
+
+STATE_CHANGING_CALLS = [
+    pytest.param(lambda svc: svc.Audit.__wrapped__(svc, "desktop", True), id="Audit"),
+    pytest.param(lambda svc: svc.Fix.__wrapped__(svc, "firewall.disabled"), id="Fix"),
+    pytest.param(lambda svc: svc.RestoreBackup.__wrapped__(svc, "sshd_config.20261201", "/etc/ssh/sshd_config"),
+                 id="RestoreBackup"),
+]
+
+
+@pytest.mark.parametrize("call", STATE_CHANGING_CALLS)
+def test_a_daemon_method_does_not_run_when_polkit_answers_with_an_error(call, monkeypatch):
+    started = []
+    monkeypatch.setattr(linux_setupd, "run_provision",
+                        lambda *a, **k: started.append(("run_provision",) + a) or (True, {"ok": True}))
+    monkeypatch.setattr(linux_setupd, "restore_backup",
+                        lambda *a, **k: started.append(("restore_backup",) + a) or {"ok": True})
+    svc = linux_setupd.LinuxSetupService(bus=FakeBus(reply=error_reply()))
+
+    async def run():
+        token = auth.current_sender.set(CALLER)
+        try:
+            try:
+                await call(svc)
+            except DBusError as e:
+                return e.type
+            return "ran"
+        finally:
+            auth.current_sender.reset(token)
+
+    outcome = asyncio.run(run())
+    assert outcome == "ran"  # PIN
+    assert len(started) == 1  # PIN
