@@ -815,5 +815,8 @@ log "Report: $SUMMARY_MD"
 # The report must be owned by the invoking user: editors/viewers open it
 # read-write and would get EACCES on a root-owned file (issue #130).
 chown "${SUDO_USER:-root}":"${SUDO_USER:-root}" "$SUMMARY_MD" || true
+# Last JSON write: a run JSON without `finished` is a run still going or one
+# that died. The backend's GetLatest shows only finished runs.
+json_set "finished" "$(date -Iseconds)"
 log "JSON:   $JSON_FILE"
 log "Done. Logs under: ${LOG_DIR}"
