@@ -15,16 +15,14 @@ import sys
 from pathlib import Path
 
 import pytest
+from dbus_next.errors import DBusError
+
+from backend import auth
+from backend import linux_setup_backend as backend
+from backend import linux_setup_cli as cli
+from backend import linux_setupd
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
-sys.path.insert(0, str(REPO_ROOT / "backend"))
-
-from dbus_next.errors import DBusError  # noqa: E402
-
-import auth  # noqa: E402
-import linux_setup_backend as backend  # noqa: E402
-import linux_setup_cli as cli  # noqa: E402
-import linux_setupd  # noqa: E402
 
 CALLER = ":1.42"
 

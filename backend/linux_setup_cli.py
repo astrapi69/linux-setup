@@ -1,15 +1,32 @@
 #!/usr/bin/env python3
+"""The unified CLI (issue #110).
+
+Runs as the entry point linux-setup, as the module backend.linux_setup_cli
+and as the file backend/linux_setup_cli.py of a checkout or the installed
+tree.
+"""
+
+if __name__ == "__main__" and not __package__:
+    # Started as a file: python put backend/ first on sys.path, not the tree
+    # root, and the relative imports below need the package. Run the
+    # package's module with the tree root on the path instead (PEP 366).
+    import runpy
+    import sys
+    from pathlib import Path
+
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+    runpy.run_module("backend.linux_setup_cli", run_name="__main__", alter_sys=True)
+    sys.exit()
+
 import argparse, json, os, subprocess, sys
 from pathlib import Path
 
-# gui/ lives at the repo root; make it importable when run as a script.
-REPO_ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(REPO_ROOT))
-
-from linux_setup_backend import run_provision, get_latest, run_plan, check_profile_name
 from gui.consent import format_plan, format_applied, format_fix_plan
-import settings
 
+from . import settings
+from .linux_setup_backend import run_provision, get_latest, run_plan, check_profile_name
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
 SCRIPTS_DIR = REPO_ROOT / "scripts"
 PROCESSES_REPORT = os.path.expanduser("~/tmp/linux_setup_processes_report.json")
 COMPLIANCE_REPORT = os.path.expanduser("~/tmp/linux_setup_compliance_report.json")

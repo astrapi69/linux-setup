@@ -2,18 +2,13 @@
 
 import asyncio
 import sys
-from pathlib import Path
 
 import pytest
 
-REPO_ROOT = Path(__file__).resolve().parents[2]
-sys.path.insert(0, str(REPO_ROOT / "backend"))
-sys.path.insert(0, str(REPO_ROOT))
-
-import linux_setup_cli as cli  # noqa: E402
-import linux_setup_backend as backend  # noqa: E402
-import linux_setupd  # noqa: E402
-from gui import consent  # noqa: E402
+from backend import linux_setup_cli as cli
+from backend import linux_setup_backend as backend
+from backend import linux_setupd
+from gui import consent
 
 
 def test_format_fix_plan_describes_known_fixes():
@@ -77,7 +72,7 @@ def test_run_provision_timeout_is_generous(monkeypatch, tmp_path):
 def test_preview_hash_store_is_bounded(monkeypatch):
     monkeypatch.setattr(linux_setupd, "run_plan", lambda profile: {"actions": []})
     svc = linux_setupd.LinuxSetupService(bus=None)
-    import auth
+    from backend import auth
 
     async def run():
         for i in range(300):
