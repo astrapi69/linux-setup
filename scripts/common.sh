@@ -144,7 +144,7 @@ is_profile_name() {
 # in all (RFC 5321 section 4.5.3.1). Empty is not an address. The letters
 # are listed, not given as ranges, which follow the locale's collating
 # sequence (bash(1), Pattern Matching). The same rule for Python:
-# is_mail_address in backend/settings.py.
+# is_mail_address in backend/validation/settings.py.
 is_mail_address() {
   local value="${1-}"
   local an='ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789'
