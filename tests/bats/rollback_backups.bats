@@ -57,35 +57,35 @@ teardown() {
 }
 
 @test "rollback.sh --restore restores the target content" {
-  mkdir -p "$BACKUPS"
-  printf 'good\n' > "$BACKUPS/myconf_2026-01-01_000000"
-  printf 'broken\n' > "$FIXTURE/myconf"
-  run env LS_BACKUP_DIR="$BACKUPS" bash "$REPO_ROOT/scripts/rollback.sh" \
-    --restore "$BACKUPS/myconf_2026-01-01_000000" "$FIXTURE/myconf"
+  mkdir -p "$BACKUPS" "$FIXTURE/etc/apt/apt.conf.d"
+  printf 'good\n' > "$BACKUPS/20auto-upgrades_2026-01-01_000000"
+  printf 'broken\n' > "$FIXTURE/etc/apt/apt.conf.d/20auto-upgrades"
+  run env LS_BACKUP_DIR="$BACKUPS" LS_RESTORE_ROOT="$FIXTURE" bash "$REPO_ROOT/scripts/rollback.sh" \
+    --restore 20auto-upgrades_2026-01-01_000000 "$FIXTURE/etc/apt/apt.conf.d/20auto-upgrades"
   [ "$status" -eq 0 ]
-  run cat "$FIXTURE/myconf"
+  run cat "$FIXTURE/etc/apt/apt.conf.d/20auto-upgrades"
   [ "$output" = "good" ]
 }
 
 @test "rollback.sh validates sshd_config and reverts on failed validation" {
-  mkdir -p "$BACKUPS"
+  mkdir -p "$BACKUPS" "$FIXTURE/etc/ssh"
   printf 'bad-backup\n' > "$BACKUPS/sshd_config_2026-01-01_000000"
-  printf 'current-good\n' > "$FIXTURE/sshd_config"
+  printf 'current-good\n' > "$FIXTURE/etc/ssh/sshd_config"
   printf '#!/usr/bin/env bash\nexit 1\n' > "$STUB/sshd"
   chmod +x "$STUB/sshd"
-  run env PATH="$STUB:$PATH" LS_BACKUP_DIR="$BACKUPS" bash "$REPO_ROOT/scripts/rollback.sh" \
-    --restore "$BACKUPS/sshd_config_2026-01-01_000000" "$FIXTURE/sshd_config"
+  run env PATH="$STUB:$PATH" LS_BACKUP_DIR="$BACKUPS" LS_RESTORE_ROOT="$FIXTURE" bash "$REPO_ROOT/scripts/rollback.sh" \
+    --restore sshd_config_2026-01-01_000000 "$FIXTURE/etc/ssh/sshd_config"
   [ "$status" -eq 1 ]
-  run cat "$FIXTURE/sshd_config"
+  run cat "$FIXTURE/etc/ssh/sshd_config"
   [ "$output" = "current-good" ]
 }
 
 @test "rollback.sh reloads sshd after a successful sshd_config restore" {
-  mkdir -p "$BACKUPS"
+  mkdir -p "$BACKUPS" "$FIXTURE/etc/ssh"
   printf 'good\n' > "$BACKUPS/sshd_config_2026-01-01_000000"
-  printf 'old\n' > "$FIXTURE/sshd_config"
-  run env PATH="$STUB:$PATH" LS_BACKUP_DIR="$BACKUPS" bash "$REPO_ROOT/scripts/rollback.sh" \
-    --restore "$BACKUPS/sshd_config_2026-01-01_000000" "$FIXTURE/sshd_config"
+  printf 'old\n' > "$FIXTURE/etc/ssh/sshd_config"
+  run env PATH="$STUB:$PATH" LS_BACKUP_DIR="$BACKUPS" LS_RESTORE_ROOT="$FIXTURE" bash "$REPO_ROOT/scripts/rollback.sh" \
+    --restore sshd_config_2026-01-01_000000 "$FIXTURE/etc/ssh/sshd_config"
   [ "$status" -eq 0 ]
   grep -q "systemctl reload sshd" "$CALLS"
 }

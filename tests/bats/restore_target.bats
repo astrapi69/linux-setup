@@ -96,26 +96,46 @@ restore() {
   [ "$(cat "$AUTO")" = "from-backup" ]
 }
 
+# Nothing was written: the marker, the other listed file and the place
+# outside the list are as fresh left them, no apply step ran, and the
+# target is still the file, or in the case of a link the link, it was.
+nothing_written() {
+  [ "$(cat "$MARKER")" = "marker" ]
+  [ "$(cat "$SSHD")" = "current" ]
+  [ ! -e "$ELSEWHERE" ]
+  [ ! -s "$CALLS" ]
+  if [ "$1" = "a target that is a link" ]; then
+    [ -L "$AUTO" ]
+    [ "$(readlink -- "$AUTO")" = "$MARKER" ]
+  else
+    [ ! -L "$AUTO" ]
+    [ "$(cat "$AUTO")" = "current" ]
+  fi
+}
+
 @test "a restore copies nothing for a backup or a target that do not belong together" {
-  local entry name backup target
-  # <case>|<backup argument>|<target argument>
+  local entry name backup target reason
+  local by_name="a backup is given by its name as --list prints it"
+  local not_listed="the target is not one of the files linux-setup backs up"
+  local not_its="the backup was not taken of /etc/apt/apt.conf.d/20auto-upgrades"
+  # <case>|<backup argument>|<target argument>|<reason on stderr>
   for entry in \
-    "a backup given as a path into the backup directory|$BACKUPS/20auto-upgrades_2026-01-01_000000|$AUTO" \
-    "a backup given as a path to another file|$MARKER|$AUTO" \
-    "a backup name that leaves the backup directory|../marker|$AUTO" \
-    "a backup name that is a link in the backup directory|20auto-upgrades_2026-01-02_000000|$AUTO" \
-    "a backup name that starts with a dash|-20auto-upgrades_2026-01-01_000000|$AUTO" \
-    "an empty backup name||$AUTO" \
-    "the backup name .|.|$AUTO" \
-    "the backup name ..|..|$AUTO" \
-    "a backup name that does not exist|20auto-upgrades_2026-01-03_000000|$AUTO" \
-    "a backup whose name only begins like one of the target|20auto-upgrades_2026-01-01_000000.bak|$AUTO" \
-    "a backup of one listed file onto another|sshd_config_2026-01-01_000000|$AUTO" \
-    "a target outside the list|20auto-upgrades_2026-01-01_000000|$MARKER" \
-    "a target outside the list that does not exist yet|20auto-upgrades_2026-01-01_000000|$ELSEWHERE" \
-    "a listed target written with a dot segment|20auto-upgrades_2026-01-01_000000|$ROOT/etc/apt/./apt.conf.d/20auto-upgrades" \
-    "a target that is a link|20auto-upgrades_2026-01-01_000000|$AUTO"; do
-    IFS='|' read -r name backup target <<< "$entry"
+    "a backup given as a path into the backup directory|$BACKUPS/20auto-upgrades_2026-01-01_000000|$AUTO|$by_name" \
+    "a backup given as a path to another file|$MARKER|$AUTO|$by_name" \
+    "a backup name that leaves the backup directory|../marker|$AUTO|$by_name" \
+    "a backup name that is a link in the backup directory|20auto-upgrades_2026-01-02_000000|$AUTO|the backup is a link" \
+    "a backup name that starts with a dash|-20auto-upgrades_2026-01-01_000000|$AUTO|$by_name" \
+    "an empty backup name||$AUTO|$by_name" \
+    "the backup name .|.|$AUTO|$by_name" \
+    "the backup name ..|..|$AUTO|$by_name" \
+    "a backup name that does not exist|20auto-upgrades_2026-01-03_000000|$AUTO|no such backup in $BACKUPS" \
+    "a backup whose name only begins like one of the target|20auto-upgrades_2026-01-01_000000.bak|$AUTO|$not_its" \
+    "a backup of one listed file onto another|sshd_config_2026-01-01_000000|$AUTO|$not_its" \
+    "a target outside the list|20auto-upgrades_2026-01-01_000000|$MARKER|$not_listed" \
+    "a target outside the list that does not exist yet|20auto-upgrades_2026-01-01_000000|$ELSEWHERE|$not_listed" \
+    "a listed target written with a dot segment|20auto-upgrades_2026-01-01_000000|$ROOT/etc/apt/./apt.conf.d/20auto-upgrades|$not_listed" \
+    "a target that is a link|20auto-upgrades_2026-01-01_000000|$AUTO|the target is a link"; do
+    IFS='|' read -r name backup target reason <<< "$entry"
     echo "case: $name"
     fresh
     case "$name" in
@@ -134,13 +154,11 @@ restore() {
         ;;
     esac
     restore "$backup" "$target"
-    case "$name" in
-      "an empty backup name" | "the backup name ." | "the backup name .." | "a backup name that does not exist")
-        [ "$status" -eq 2 ]
-        ;;
-      *)
-        [ "$status" -eq 0 ] # PIN
-        ;;
-    esac
+    [ "$status" -eq 2 ]
+    [ -z "$output" ]
+    cat "$ERR"
+    [ "$(wc -l < "$ERR")" -eq 1 ]
+    [[ "$(cat "$ERR")" == "Restore refused: $reason ("* ]]
+    nothing_written "$name"
   done
 }

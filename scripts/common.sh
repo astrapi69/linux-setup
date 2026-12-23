@@ -97,6 +97,29 @@ SERVICES=(
 
 BINARIES=(falco lynis rkhunter chkrootkit ufw fail2ban-client auditctl ss lsof mail)
 
+# The files linux-setup backs up before it changes them (issue #70): every
+# path the scripts pass to backup_config or backup_config_if_changed, the
+# default where a script takes the path from a variable. A restore
+# (rollback.sh) copies a backup back onto one of these only, and only a
+# backup of that file. backup_config names a backup by the file's name and
+# the time, so no two of these may share a file name. A test compares this
+# list with the scripts.
+BACKED_UP_FILES=(
+  /etc/ssh/sshd_config
+  /etc/ssh/sshd_config.d/00-linux-setup.conf
+  /etc/sysctl.d/99-linux-setup.conf
+  /etc/fail2ban/jail.d/linux-setup.local
+  /etc/audit/rules.d/linux-setup.rules
+  /etc/apt/apt.conf.d/20auto-upgrades
+  /etc/ufw/sysctl.conf
+  /etc/ufw/ufw.conf
+  /etc/default/ufw
+  /etc/ufw/user.rules
+  /etc/ufw/user6.rules
+  /etc/falco/falco_rules.local.yaml
+  /etc/aide/aide.conf
+)
+
 # is_profile_name <value>: true when the value is a profile name. A profile
 # is a name, never a path: 1 to 64 ASCII letters, digits, "_" and "-", the
 # first a letter or digit. Whether security/profiles/<name>.conf exists is
@@ -115,7 +138,9 @@ is_profile_name() {
 
 # backup_config <path>: copy a config file to the backup dir before it is
 # changed (issue #70). Prints the created backup path; missing files are
-# skipped silently. LS_BACKUP_DIR overrides the location (test seam).
+# skipped silently. LS_BACKUP_DIR overrides the location (test seam). The
+# backup is named <file name>_<YYYY-MM-DD>_<HHMMSS>; a file passed here
+# belongs in BACKED_UP_FILES, or rollback.sh will not restore its backups.
 backup_config() {
   local src="$1"
   [[ -f "$src" ]] || return 0
