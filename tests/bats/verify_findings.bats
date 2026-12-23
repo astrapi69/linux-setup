@@ -6,9 +6,6 @@
 #
 # The tests run the script with stubs first in PATH and write only into
 # a temp directory.
-#
-# RL-002 commit 1: the tests pin today's behaviour; the fix turns the
-# assertions marked PIN.
 
 setup() {
   REPO_ROOT="$(cd "$BATS_TEST_DIRNAME/../.." && pwd)"
@@ -86,15 +83,22 @@ finding() {
   unit auditd.service loaded enabled inactive
   run_verify_json
   [ "$(jq -r '.services.stopped | index("auditd.service") != null' "$OUT")" = "true" ]
-  # PIN: the stopped service is listed, but it is no finding.
-  [ "$(finding service.not_running.auditd.service | jq 'length')" -eq 0 ]
+  local found
+  found="$(finding service.not_running.auditd.service)"
+  [ "$(jq 'length' <<<"$found")" -eq 1 ]
+  [ "$(jq -r '.[0].severity' <<<"$found")" = "high" ]
+  [ "$(jq -r '.[0].status' <<<"$found")" = "unfixed" ]
+  [ "$(jq -r '.[0].source' <<<"$found")" = "services" ]
+  [ "$(jq -r '.[0].title' <<<"$found")" = "auditd.service is installed but not running" ]
 }
 
 @test "a timer that is not active is a medium finding" {
   unit security-check.timer loaded enabled inactive
   run_verify_json
-  # PIN: no finding.
-  [ "$(finding service.not_running.security-check.timer | jq 'length')" -eq 0 ]
+  local found
+  found="$(finding service.not_running.security-check.timer)"
+  [ "$(jq 'length' <<<"$found")" -eq 1 ]
+  [ "$(jq -r '.[0].severity' <<<"$found")" = "medium" ]
 }
 
 @test "Falco without an active driver is one finding, for the unit to start" {
@@ -102,8 +106,8 @@ finding() {
   unit falco-bpf.service loaded masked inactive
   unit falco-modern-bpf.service loaded enabled inactive
   run_verify_json
-  # PIN: no finding.
-  [ "$(jq '[.findings[] | select(.source == "services")] | length' "$OUT")" -eq 0 ]
+  [ "$(jq '[.findings[] | select(.source == "services")] | length' "$OUT")" -eq 1 ]
+  [ "$(finding service.not_running.falco-modern-bpf.service | jq 'length')" -eq 1 ]
 }
 
 @test "running, masked and not installed units are no findings" {
@@ -119,8 +123,13 @@ finding() {
   missing lynis
   run_verify_json
   [ "$(jq -r '.packages.missing | index("lynis") != null' "$OUT")" = "true" ]
-  # PIN: the missing package is listed, but it is no finding.
-  [ "$(finding package.missing.lynis | jq 'length')" -eq 0 ]
+  local found
+  found="$(finding package.missing.lynis)"
+  [ "$(jq 'length' <<<"$found")" -eq 1 ]
+  [ "$(jq -r '.[0].severity' <<<"$found")" = "medium" ]
+  [ "$(jq -r '.[0].status' <<<"$found")" = "unfixed" ]
+  [ "$(jq -r '.[0].source' <<<"$found")" = "packages" ]
+  [ "$(jq -r '.[0].title' <<<"$found")" = "lynis is not installed" ]
 }
 
 @test "installed packages are no findings" {
@@ -136,8 +145,28 @@ finding() {
   unit falco-bpf.service notfound - -
   unit falco-modern-bpf.service notfound - -
   run_verify_json
-  # PIN: the profile is not looked at, Falco counts as missing.
-  [ "$(jq -r '.packages.missing | index("falco") != null' "$OUT")" = "true" ]
+  [ "$(jq -r '.packages.missing | index("falco") == null' "$OUT")" = "true" ]
+  [ "$(jq '[.findings[] | select(.id | test("falco"))] | length' "$OUT")" -eq 0 ]
+  [ "$(jq '[.services[] | .[] | select(test("falco"))] | length' "$OUT")" -eq 0 ]
+  [ "$(jq -r '.falco_rules_validation' "$OUT")" = "skipped" ]
+}
+
+@test "a profile without Falco still reports the other packages" {
+  profile minimal
+  missing falco
+  missing fail2ban
+  run_verify_json
+  [ "$(jq -r '.packages.missing | join(",")' "$OUT")" = "fail2ban" ]
+  [ "$(finding package.missing.fail2ban | jq 'length')" -eq 1 ]
+}
+
+@test "the profile of the environment decides before the defaults file" {
+  profile desktop
+  missing falco
+  run env LS_PROFILE=minimal PATH="$STUB:$PATH" LS_DEFAULTS_FILE="$DEFAULTS" \
+    bash "$REPO_ROOT/scripts/verify-security-json.sh" --json-out "$OUT"
+  [ "$status" -le 1 ]
+  [ "$(jq -r '.packages.missing | index("falco") == null' "$OUT")" = "true" ]
 }
 
 @test "a profile with Falco reports a missing Falco" {
@@ -145,12 +174,14 @@ finding() {
   missing falco
   run_verify_json
   [ "$(jq -r '.packages.missing | index("falco") != null' "$OUT")" = "true" ]
-  # PIN: listed, but no finding.
-  [ "$(finding package.missing.falco | jq 'length')" -eq 0 ]
+  [ "$(finding package.missing.falco | jq 'length')" -eq 1 ]
 }
 
-@test "without a recorded profile Falco is expected" {
+@test "without a recorded profile, or with an unknown one, Falco is expected" {
   missing falco
+  run_verify_json
+  [ "$(jq -r '.packages.missing | index("falco") != null' "$OUT")" = "true" ]
+  profile no-such-profile
   run_verify_json
   [ "$(jq -r '.packages.missing | index("falco") != null' "$OUT")" = "true" ]
 }
