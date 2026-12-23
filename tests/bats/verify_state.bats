@@ -75,16 +75,14 @@ EOF
   stub_aa_status 0
   run_verify_json
   run jq -r '[.findings[] | select(.id == "apparmor.complain_profiles")] | length' "$OUT"
-  # PIN: today one line of output counts as one profile, so the finding exists
-  [ "$output" = "1" ]
+  [ "$output" = "0" ]
 }
 
 @test "AppArmor: the complain finding reports the printed number" {
   stub_aa_status 3
   run_verify_json
   run jq -r '.findings[] | select(.id == "apparmor.complain_profiles") | .title' "$OUT"
-  # PIN: today the line count (1) is reported instead of 3
-  [ "$output" = "1 profiles in complain mode" ]
+  [ "$output" = "3 profiles in complain mode" ]
 }
 
 # ---------- Services: masked, not installed, Falco drivers ----------
@@ -95,10 +93,11 @@ EOF
   unit falco-modern-bpf.service loaded enabled active
   run_verify_json
   run jq -r '.services.stopped | join(",")' "$OUT"
-  # PIN: today the masked driver is reported as stopped
-  [ "$output" = "falco-bpf.service" ]
+  [ "$output" = "" ]
+  run jq -r '.services.running | join(",")' "$OUT"
+  [[ "$output" == *"falco-modern-bpf.service"* ]]
   run jq -r '.commands.enable_services | join(",")' "$OUT"
-  [ "$output" = "sudo systemctl enable falco-bpf.service" ]
+  [ "$output" = "" ]
 }
 
 @test "services: Falco with no active driver is stopped once, not once per driver" {
@@ -107,16 +106,20 @@ EOF
   unit falco-modern-bpf.service loaded disabled inactive
   run_verify_json
   run jq -r '[.services.stopped[] | select(startswith("falco"))] | length' "$OUT"
-  # PIN: today every driver unit that is not active is listed, the masked one too
-  [ "$output" = "3" ]
+  [ "$output" = "1" ]
+  # the installed driver that is enabled is the one to start, never the masked one
+  run jq -r '.commands.enable_services | join(",")' "$OUT"
+  [[ "$output" == *"falco.service"* ]]
+  [[ "$output" != *"falco-bpf.service"* ]]
 }
 
 @test "services: a masked unit is not reported as stopped" {
   unit auditd.service loaded masked inactive
   run_verify_json
   run jq -r '[.services.stopped[] | select(. == "auditd.service")] | length' "$OUT"
-  # PIN: today a masked unit is reported as stopped
-  [ "$output" = "1" ]
+  [ "$output" = "0" ]
+  run jq -r '.services.masked | join(",")' "$OUT"
+  [ "$output" = "auditd.service" ]
 }
 
 @test "services: an installed inactive unit is still reported as stopped" {
@@ -136,6 +139,5 @@ EOF
   # a stale report from an earlier run must not make the run look good
   echo '{"findings": []}' > "$OUT"
   run env PATH="$STUB:$PATH" LS_SECURITY_REPORT="$OUT" bash "$STUB/lib/verify-security.sh"
-  # PIN: today the exit code 1 of the failed source is taken for "findings" and the run exits 0
-  [ "$status" -eq 0 ]
+  [ "$status" -ne 0 ]
 }
