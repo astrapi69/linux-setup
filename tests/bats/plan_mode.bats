@@ -35,8 +35,34 @@ run_plan() {
   [ "$status" -eq 0 ]
   run jq -r '[.actions[] | select(.type == "config")] | length' "$PLAN"
   [ "$output" -ge 4 ]
-  run jq -r '.actions[] | select(.type == "config") | .action' "$PLAN"
-  [[ "$output" == *"create"* ]]
+  # Each is one of the three, whatever state other test files left in /etc.
+  run jq -r '[.actions[] | select(.type == "config") | .action
+              | select(. != "create" and . != "update" and . != "unchanged")] | length' "$PLAN"
+  [ "$output" = "0" ]
+}
+
+# The action of the config whose destination is $1, from the plan in $PLAN.
+config_action() {
+  jq -r --arg dst "$1" '.actions[] | select(.type == "config" and .target == $dst) | .action' "$PLAN"
+}
+
+@test "plan tells create, unchanged and update apart by the destination file" {
+  [ -n "${GITHUB_ACTIONS:-}" ] || skip "writes below /etc, only on the CI runner"
+  local src="$REPO_ROOT/security/config/sysctl-hardening.conf"
+  local dst=/etc/sysctl.d/99-linux-setup.conf
+  sudo rm -f "$dst"
+  run_plan
+  [ "$status" -eq 0 ]
+  [ "$(config_action "$dst")" = "create" ]
+  sudo install -D -m 0644 "$src" "$dst"
+  run_plan
+  [ "$status" -eq 0 ]
+  [ "$(config_action "$dst")" = "unchanged" ]
+  echo "# changed by the test" | sudo tee -a "$dst" >/dev/null
+  run_plan
+  [ "$status" -eq 0 ]
+  [ "$(config_action "$dst")" = "update" ]
+  sudo rm -f "$dst"
 }
 
 @test "plan lists package install actions only for missing packages" {
