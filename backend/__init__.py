@@ -1,11 +1,7 @@
-"""linux-setup backend package.
+"""linux-setup backend package (issues #110, #146).
 
-The modules historically use flat sibling imports (run as scripts from a
-checkout). Make those work when imported as a package (installed entry
-point) by putting this directory on sys.path (issue #110).
+The modules import each other relative to this package. The daemon runs
+as the module backend.linux_setupd (security/systemd/linux-setupd.service),
+the CLI as the entry point linux-setup, as the module
+backend.linux_setup_cli or as the file backend/linux_setup_cli.py.
 """
-
-import os
-import sys
-
-sys.path.insert(0, os.path.dirname(__file__))

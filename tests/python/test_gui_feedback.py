@@ -1,12 +1,10 @@
 """Tests for issue #120: diagnosable backend errors + central GUI feedback."""
 
-import sys
 from pathlib import Path
 
-REPO_ROOT = Path(__file__).resolve().parents[2]
-sys.path.insert(0, str(REPO_ROOT / "backend"))
+from backend import linux_setup_backend as backend
 
-import linux_setup_backend as backend  # noqa: E402
+REPO_ROOT = Path(__file__).resolve().parents[2]
 
 
 def test_report_script_error_includes_returncode_and_stderr(monkeypatch):

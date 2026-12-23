@@ -3,30 +3,24 @@ daemon call it): which arguments reach provision-security.sh, and what the
 caller learns about the outcome.
 
 provision-security.sh is replaced by a stand-in that records its arguments
-and writes the run JSON a test asks for, in the shape the script writes it
-(json_add stores fix_applied as the string "true" or "false"). The real
+and writes the run JSON a test asks for under the stamp the backend hands
+it (LS_RUN_STAMP), in the shape the script writes it (json_add stores
+fix_applied as the string "true" or "false"). The real
 script runs in tests/bats/fix_through_backend.bats.
 """
 
 import json
 import os
 import pwd
-import sys
-from pathlib import Path
 
 import pytest
 
-REPO_ROOT = Path(__file__).resolve().parents[2]
-sys.path.insert(0, str(REPO_ROOT / "backend"))
-
-import linux_setup_backend as backend  # noqa: E402
-
-RUN_JSON_NAME = "provision-security_2026-01-01_000000.json"
+from backend import linux_setup_backend as backend
 
 STAND_IN = """#!/usr/bin/env bash
 printf '%s\\n' "$@" > "$LS_TEST_ARGV_FILE"
 if [ -n "${LS_TEST_RUN_JSON:-}" ]; then
-  printf '%s' "$LS_TEST_RUN_JSON" > "$LS_TEST_LOG_DIR/$LS_TEST_RUN_JSON_NAME"
+  printf '%s' "$LS_TEST_RUN_JSON" > "$LS_TEST_LOG_DIR/provision-security_$LS_RUN_STAMP.json"
 fi
 exit "${LS_TEST_EXIT:-0}"
 """
@@ -64,7 +58,6 @@ def stand_in(tmp_path, monkeypatch):
     argv_file = tmp_path / "argv.txt"
     monkeypatch.setenv("LS_TEST_ARGV_FILE", str(argv_file))
     monkeypatch.setenv("LS_TEST_LOG_DIR", str(log_dir))
-    monkeypatch.setenv("LS_TEST_RUN_JSON_NAME", RUN_JSON_NAME)
     monkeypatch.delenv("LS_TEST_RUN_JSON", raising=False)
     monkeypatch.delenv("LS_TEST_EXIT", raising=False)
     monkeypatch.delenv("SUDO_USER", raising=False)
