@@ -6,7 +6,8 @@
 # error, but the restored file stays.
 # Uses fixture directories and stubs only, so it needs no root. The apply
 # step is chosen by the target's path below sysctl.d, fail2ban/jail.d or
-# audit/rules.d, so a fixture tree can stand in for /etc.
+# audit/rules.d, so a fixture tree can stand in for /etc: LS_RESTORE_ROOT
+# puts it in front of the files a restore may write.
 
 setup() {
   REPO_ROOT="$(cd "$BATS_TEST_DIRNAME/../.." && pwd)"
@@ -45,7 +46,8 @@ restore() {
   printf 'broken\n' > "$target"
   TARGET_FILE="$target"
   run env PATH="$STUB:$PATH" TARGET_FILE="$target" LS_BACKUP_DIR="$BACKUPS" \
-    bash "$REPO_ROOT/scripts/rollback.sh" --restore "$BACKUPS/$name" "$target"
+    LS_RESTORE_ROOT="$FIXTURE" \
+    bash "$REPO_ROOT/scripts/rollback.sh" --restore "$name" "$target"
 }
 
 @test "restoring the sysctl drop-in runs sysctl --system after the copy" {
@@ -108,16 +110,16 @@ restore() {
 }
 
 @test "a target without a known apply step is restored and nothing is applied" {
-  restore myconf_2026-01-01_000000 "$FIXTURE/etc/myconf"
+  restore 20auto-upgrades_2026-01-01_000000 "$FIXTURE/etc/apt/apt.conf.d/20auto-upgrades"
   [ "$status" -eq 0 ]
-  run cat "$FIXTURE/etc/myconf"
+  run cat "$FIXTURE/etc/apt/apt.conf.d/20auto-upgrades"
   [ "$output" = "good" ]
   [ ! -s "$CALLS" ]
 }
 
 @test "the sysctl drop-in under another name is not applied" {
   restore other.conf_2026-01-01_000000 "$FIXTURE/etc/sysctl.d/50-other.conf"
-  [ "$status" -eq 0 ]
+  [ "$status" -eq 2 ]
   [ ! -s "$CALLS" ]
 }
 

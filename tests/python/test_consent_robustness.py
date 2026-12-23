@@ -70,7 +70,9 @@ def test_run_provision_timeout_is_generous(monkeypatch, tmp_path):
 
 
 def test_preview_hash_store_is_bounded(monkeypatch):
-    monkeypatch.setattr(linux_setupd, "run_plan", lambda profile: {"actions": []})
+    # A plan as `provision-security.sh plan` writes it; only a plan is stored.
+    monkeypatch.setattr(linux_setupd, "run_plan",
+                        lambda profile: {"mode": "plan", "profile": "desktop", "actions": []})
     svc = linux_setupd.LinuxSetupService(bus=None)
     from backend import auth
 
