@@ -83,6 +83,21 @@ run_env() {
 first_call() { grep -n -m1 -e "$1" "$CALLS" | cut -d: -f1; }
 last_call() { grep -n -e "$1" "$CALLS" | tail -n 1 | cut -d: -f1; }
 
+# Line number of the last systemctl call that changes something. Harden ends
+# with the baseline check, which asks systemctl for the state of units after
+# the AIDE step (list-unit-files, is-enabled, is-active in
+# verify-security-json.sh); those calls write nothing below the watched trees.
+last_systemctl_change() {
+  grep -n -e '^systemctl' "$CALLS" \
+    | grep -v -E '^[0-9]+:systemctl (list-unit-files|is-enabled|is-active)( |$)' \
+    | tail -n 1 | cut -d: -f1
+}
+
+# The run JSON of the provision-security.sh run in $output.
+run_json() {
+  echo "$output" | grep -oE '/var/log/linux-setup/provision-security_[0-9_-]+\.json' | tail -n 1
+}
+
 @test "a first harden takes the baseline once, after the last step that writes below /etc and /usr" {
   run run_env bash "$REPO_ROOT/scripts/provision-security.sh" harden
   [ "$status" -eq 0 ]
@@ -90,9 +105,10 @@ last_call() { grep -n -e "$1" "$CALLS" | tail -n 1 | cut -d: -f1; }
   local init
   init="$(first_call '^aide .*--init')"
   [ -n "$init" ]
-  # Every systemctl call of harden (the units, the daemon, the timers, the
-  # services) and the baselines of rkhunter and chkrootkit come before it.
-  [ "$init" -gt "$(last_call '^systemctl')" ]
+  # Every systemctl call of harden that changes something (the units, the
+  # daemon, the timers, the services) and the baselines of rkhunter and
+  # chkrootkit come before it.
+  [ "$init" -gt "$(last_systemctl_change)" ]
   [ "$init" -gt "$(last_call '^rkhunter')" ]
   [ "$init" -gt "$(last_call '^chkrootkit')" ]
   [ "$(cat "$DB")" = "new-baseline" ]
@@ -104,7 +120,7 @@ last_call() { grep -n -e "$1" "$CALLS" | tail -n 1 | cut -d: -f1; }
   [ "$status" -eq 0 ]
   [ "$(grep -c -e '^aide .*--update' "$CALLS")" -eq 1 ]
   [ "$(grep -c -e '^aide .*--init' "$CALLS")" -eq 0 ]
-  [ "$(first_call '^aide .*--update')" -gt "$(last_call '^systemctl')" ]
+  [ "$(first_call '^aide .*--update')" -gt "$(last_systemctl_change)" ]
   [ "$(cat "$DB")" = "updated-baseline" ]
   # What the check said against the old baseline stays in its own report, in
   # the finding shape of check-aide.sh.
@@ -114,6 +130,36 @@ last_call() { grep -n -e "$1" "$CALLS" | tail -n 1 | cut -d: -f1; }
   [ "$output" = "added: 3, removed: 0, changed: 4" ]
   # The report that verify reads no longer claims changes the baseline holds.
   run jq -r '.findings | length' "$ACTIVE_REPORT"
+  [ "$output" = "0" ]
+}
+
+@test "the baseline check of a later harden runs after the renewal and does not report what it accepted" {
+  echo old-baseline > "$DB"
+  # What the weekly check left behind, in the shape check-aide.sh writes.
+  cat > "$ACTIVE_REPORT" <<'EOF'
+{
+  "source": "aide",
+  "findings": [
+    {
+      "id": "aide.changes_detected",
+      "title": "AIDE found filesystem changes",
+      "severity": "high",
+      "status": "unfixed",
+      "source": "aide",
+      "detail": "added: 3, removed: 0, changed: 4"
+    }
+  ]
+}
+EOF
+  run run_env bash "$REPO_ROOT/scripts/provision-security.sh" harden
+  [ "$status" -eq 0 ]
+  local json
+  json="$(run_json)"
+  [ -n "$json" ]
+  # The baseline check ran (it is the step that reads the AIDE report) ...
+  [ "$(last_call '^systemctl is-active')" -gt "$(first_call '^aide .*--update')" ]
+  # ... and found the report the renewal had cleared.
+  run sudo jq -r '[.findings[] | select(.id == "aide.changes_detected")] | length' "$json"
   [ "$output" = "0" ]
 }
 

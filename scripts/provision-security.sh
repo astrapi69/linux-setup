@@ -555,9 +555,11 @@ EOF
 
   # AIDE baseline, last: every step above that writes below /etc and /usr is
   # done. It records what the check says against the old baseline, then
-  # renews it. The Lynis audit and the process check below write only below
-  # /var/log and the report directory, which aide.conf excludes or does not
-  # watch.
+  # renews it. The baseline check below only reads (its report goes to a
+  # temporary file), and it must come after this step: it reads the AIDE
+  # report that the renewal clears. The Lynis audit and the process check
+  # write only below /var/log and the report directory, which aide.conf
+  # excludes or does not watch.
   if [[ "$ENABLE_AIDE" == "true" ]]; then
     log "Taking the AIDE baseline"
     if ! bash "${SCRIPT_DIR}/install-aide.sh" --renew; then

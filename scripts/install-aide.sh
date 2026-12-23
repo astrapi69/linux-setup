@@ -89,7 +89,7 @@ renew_baseline() {
   printf '%s\n' '{"source": "aide", "findings": []}' > "$empty"
   sudo install -D -m 0644 -o root -g root "$empty" "$ACTIVE_REPORT"
   rm -f -- "$empty"
-  log "✅ AIDE baseline renewed: $AIDE_DB"
+  log "AIDE baseline renewed: $AIDE_DB"
 }
 
 if [[ "$MODE" == "renew" ]]; then
