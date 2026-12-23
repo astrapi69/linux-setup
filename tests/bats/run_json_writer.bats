@@ -72,17 +72,13 @@ call_json_set() {
 }
 
 @test "json_set with a key that is not a plain identifier" {
-  local key expected
-  # PIN: today each segment of a dotted key becomes a top-level key holding
-  # the value, and any other key is written as it is.
+  local key
+  # Refused with an error that says why, and the JSON stays as it was.
   for key in "a.b.c" "run-id" "run id"; do
     call_json_set "$key" "v"
-    [ "$status" -eq 0 ] || { echo "key '$key': status $status: $output"; return 1; } # PIN
-    case "$key" in
-      a.b.c) expected='{"x":"1","a":"v","b":"v","c":"v"}' ;;               # PIN
-      *) expected="{\"x\":\"1\",\"$key\":\"v\"}" ;;                       # PIN
-    esac
-    [ "$(jq -c . "$WORK/run.json")" = "$expected" ] \
-      || { echo "key '$key': $(jq -c . "$WORK/run.json")"; return 1; } # PIN
+    [ "$status" -ne 0 ] || { echo "key '$key': accepted, JSON now $(jq -c . "$WORK/run.json")"; return 1; }
+    [[ "$output" == *"plain identifier"* ]] || { echo "key '$key': no clear error: $output"; return 1; }
+    [ "$(jq -c . "$WORK/run.json")" = '{"x":"1"}' ] \
+      || { echo "key '$key': JSON changed to $(jq -c . "$WORK/run.json")"; return 1; }
   done
 }
