@@ -32,6 +32,12 @@ def test_read_backup_missing_file(tmp_path, monkeypatch):
 
 
 def test_daemon_read_backup_delegates(monkeypatch):
+    from backend import auth
+
+    async def allow(bus, action_id=auth.ACTION_ID):
+        return True
+
+    monkeypatch.setattr(auth, "require_authorization", allow)
     monkeypatch.setattr(linux_setupd, "read_backup", lambda name: {"path": "/x", "content": "y"})
     svc = linux_setupd.LinuxSetupService(bus=None)
 
