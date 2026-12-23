@@ -588,20 +588,36 @@ EOF
   # conf and a running daemon the GUI security model is non-functional.
   log "Deploying linux-setup D-Bus daemon"
   LS_BASE="/usr/local/lib/linux-setup"
-  install -d -m 0755 -o root -g root "$LS_BASE/backend"
-  install -m 0644 -o root -g root "${REPO_ROOT}/backend/"*.py "$LS_BASE/backend/"
-  # Full scripts + security trees: the installed backend resolves them
-  # relative to its own location (issue #120).
-  install -d -m 0755 -o root -g root "$LS_BASE/scripts" "$LS_BASE/security"
-  cp -a "${REPO_ROOT}/scripts/." "$LS_BASE/scripts/"
-  cp -a "${REPO_ROOT}/security/." "$LS_BASE/security/"
-  # gui/ completes the self-contained tree: the CLI imports gui.consent
-  # (issue #125). Qt-free modules only are imported by backend/CLI.
-  install -d -m 0755 -o root -g root "$LS_BASE/gui"
-  cp -a "${REPO_ROOT}/gui/." "$LS_BASE/gui/"
-  chown -R root:root "$LS_BASE/scripts" "$LS_BASE/security" "$LS_BASE/gui"
-  find "$LS_BASE/scripts" -type d -exec chmod 0755 {} +
-  find "$LS_BASE/scripts" -type f -name '*.sh' -exec chmod 0755 {} +
+  if [[ "$REPO_ROOT" -ef "$LS_BASE" ]]; then
+    # Started from the installed tree: the daemon and the installed CLI run
+    # this copy of the script, so the repository root is the tree itself.
+    # There is nothing to copy, and install and cp refuse a source that is
+    # its own destination. The tree is updated by a harden started in the
+    # checkout.
+    log "Running from the installed tree $LS_BASE: its files stay as installed"
+  else
+    install -d -m 0755 -o root -g root "$LS_BASE/backend"
+    install -m 0644 -o root -g root "${REPO_ROOT}/backend/"*.py "$LS_BASE/backend/"
+    # Full scripts + security trees: the installed backend resolves them
+    # relative to its own location (issue #120).
+    install -d -m 0755 -o root -g root "$LS_BASE/scripts" "$LS_BASE/security"
+    cp -a "${REPO_ROOT}/scripts/." "$LS_BASE/scripts/"
+    cp -a "${REPO_ROOT}/security/." "$LS_BASE/security/"
+    # gui/ completes the self-contained tree: the CLI imports gui.consent
+    # (issue #125). Qt-free modules only are imported by backend/CLI.
+    install -d -m 0755 -o root -g root "$LS_BASE/gui"
+    cp -a "${REPO_ROOT}/gui/." "$LS_BASE/gui/"
+    # What this script installs from below its repository root besides
+    # those trees: the polkit policy and the bus configuration (packaging/)
+    # and the logrotate entry. A harden started from the installed tree
+    # reads them there.
+    install -d -m 0755 -o root -g root "$LS_BASE/packaging" "$LS_BASE/etc/logrotate.d"
+    cp -a "${REPO_ROOT}/packaging/." "$LS_BASE/packaging/"
+    install -m 0644 -o root -g root "${REPO_ROOT}/etc/logrotate.d/linux-setup" "$LS_BASE/etc/logrotate.d/linux-setup"
+    chown -R root:root "$LS_BASE/scripts" "$LS_BASE/security" "$LS_BASE/gui" "$LS_BASE/packaging" "$LS_BASE/etc"
+    find "$LS_BASE/scripts" -type d -exec chmod 0755 {} +
+    find "$LS_BASE/scripts" -type f -name '*.sh' -exec chmod 0755 {} +
+  fi
   if [[ ! -x "$LS_BASE/venv/bin/python" ]]; then
     python3 -m venv "$LS_BASE/venv" || warn "daemon venv creation failed"
   fi
@@ -637,11 +653,16 @@ EOF
   # Install the timer-executed scripts to a root-owned location (issue #63):
   # the daily root timer must not run scripts from a user-writable checkout.
   LS_LIB="/usr/local/lib/linux-setup/scripts"
-  log "Installing timer scripts to $LS_LIB (root-owned)"
-  install -d -m 0755 -o root -g root "$LS_LIB"
-  install -m 0755 -o root -g root "${SCRIPT_DIR}/verify-security.sh" "$LS_LIB/verify-security.sh"
-  install -m 0755 -o root -g root "${SCRIPT_DIR}/verify-security-json.sh" "$LS_LIB/verify-security-json.sh"
-  install -m 0644 -o root -g root "${SCRIPT_DIR}/common.sh" "$LS_LIB/common.sh"
+  if [[ "$SCRIPT_DIR" -ef "$LS_LIB" ]]; then
+    # Started from the installed tree: these are the scripts of this run.
+    log "Timer scripts are in place in $LS_LIB (root-owned)"
+  else
+    log "Installing timer scripts to $LS_LIB (root-owned)"
+    install -d -m 0755 -o root -g root "$LS_LIB"
+    install -m 0755 -o root -g root "${SCRIPT_DIR}/verify-security.sh" "$LS_LIB/verify-security.sh"
+    install -m 0755 -o root -g root "${SCRIPT_DIR}/verify-security-json.sh" "$LS_LIB/verify-security-json.sh"
+    install -m 0644 -o root -g root "${SCRIPT_DIR}/common.sh" "$LS_LIB/common.sh"
+  fi
 
   SERVICE_DST="/etc/systemd/system/security-check.service"
   TIMER_DST="/etc/systemd/system/security-check.timer"
@@ -956,5 +977,8 @@ log "Report: $SUMMARY_MD"
 # The report must be owned by the invoking user: editors/viewers open it
 # read-write and would get EACCES on a root-owned file (issue #130).
 chown "${SUDO_USER:-root}":"${SUDO_USER:-root}" "$SUMMARY_MD" || true
+# Last JSON write: a run JSON without `finished` is a run still going or one
+# that died. The backend's GetLatest shows only finished runs.
+json_set "finished" "$(date -Iseconds)"
 log "JSON:   $JSON_FILE"
 log "Done. Logs under: ${LOG_DIR}"
