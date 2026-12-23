@@ -4,18 +4,19 @@
 
 setup() {
   REPO_ROOT="$(cd "$BATS_TEST_DIRNAME/../.." && pwd)"
-  if ! command -v falco >/dev/null 2>&1; then
-    skip "falco not installed"
-  fi
 }
 
 @test "falco rules validate without errors on the installed Falco" {
+  if ! command -v falco >/dev/null 2>&1; then
+    skip "falco not installed"
+  fi
   run falco --validate "$REPO_ROOT/security/config/falco_rules_local.yaml"
   [ "$status" -eq 0 ]
   [[ "$output" != *"Invalid"* ]]
 }
 
 @test "falco rules do not use removed fields (fd.dport) or deprecated evt.dir" {
-  ! grep -q "fd\.dport" "$REPO_ROOT/security/config/falco_rules_local.yaml"
+  run grep -q "fd\.dport" "$REPO_ROOT/security/config/falco_rules_local.yaml"
+  [ "$status" -eq 1 ]
   ! grep -q "evt\.dir" "$REPO_ROOT/security/config/falco_rules_local.yaml"
 }

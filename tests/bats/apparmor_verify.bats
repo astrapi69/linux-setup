@@ -38,7 +38,7 @@ teardown() {
 #!/usr/bin/env bash
 case "$1" in
   --enabled) exit 0 ;;
-  --complaining) printf 'usr.bin.foo\nusr.bin.bar\n' ;;
+  --complaining) echo 2 ;;   # aa-status(8): prints the number of non-enforcing policies
 esac
 exit 0
 EOF
@@ -55,7 +55,7 @@ EOF
 #!/usr/bin/env bash
 case "$1" in
   --enabled) exit 0 ;;
-  --complaining) exit 0 ;;
+  --complaining) echo 0 ;;   # aa-status(8): prints a number, 0 when nothing is non-enforcing
 esac
 exit 0
 EOF
@@ -68,6 +68,7 @@ EOF
 }
 
 @test "harden installs and enables apparmor" {
+  [ -n "${GITHUB_ACTIONS:-}" ] || skip "runs as root, only on the CI runner"
   run sudo env PATH="$STUB:$PATH" bash "$REPO_ROOT/scripts/provision-security.sh" harden
   [ "$status" -eq 0 ]
   grep "^apt install" "$CALLS" | grep -q "apparmor"

@@ -154,7 +154,10 @@ def test_gui_wires_preview_before_apply():
     """Pin: the GUI must preview and ask consent before harden/fix."""
     src = (REPO_ROOT / "gui" / "main_window.py").read_text(encoding="utf-8")
     assert "client.preview" in src, "GUI must fetch a preview before applying"
-    assert "format_plan" in src
+    # the consent dialog gets the plan through harden_review_texts, whose
+    # body is format_plan (tested in test_gui_truthful_status.py)
+    assert "harden_review_texts" in src
+    assert consent.harden_review_texts(PLAN)[1] == consent.format_plan(PLAN)
     assert "format_applied" in src
     assert "QMessageBox" in src
     # harden call must come after the consent dialog, not before

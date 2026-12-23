@@ -96,6 +96,7 @@ teardown() {
 }
 
 @test "wiki rollback page describes the implemented behavior" {
-  ! grep -q "Not implemented yet" "$REPO_ROOT/docs/wiki/Rollback-&-Recovery.md"
+  run grep -q "Not implemented yet" "$REPO_ROOT/docs/wiki/Rollback-&-Recovery.md"
+  [ "$status" -eq 1 ]
   grep -q "rollback.sh" "$REPO_ROOT/docs/wiki/Rollback-&-Recovery.md"
 }

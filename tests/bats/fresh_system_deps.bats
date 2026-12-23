@@ -20,11 +20,14 @@ setup() {
 }
 
 teardown() {
-  sudo rm -rf /usr/local/lib/linux-setup/gui
-  # Restore the invariant other tests rely on: harden here re-installs
-  # the Falco rules that falco_provisioning's teardown removed.
-  if [[ -f /etc/falco/falco_rules.local.yaml ]]; then
-    sudo rm -f /etc/falco/falco_rules.local.yaml
+  # Only the CI runner is disposable; a skipped test must not delete real files.
+  if [ -n "${GITHUB_ACTIONS:-}" ]; then
+    sudo rm -rf /usr/local/lib/linux-setup/gui
+    # Restore the invariant other tests rely on: harden here re-installs
+    # the Falco rules that falco_provisioning's teardown removed.
+    if [[ -f /etc/falco/falco_rules.local.yaml ]]; then
+      sudo rm -f /etc/falco/falco_rules.local.yaml
+    fi
   fi
   rm -rf "$STUB"
 }
@@ -46,6 +49,7 @@ teardown() {
 }
 
 @test "audit without jq fails fast with a clear message" {
+  [ -n "${GITHUB_ACTIONS:-}" ] || skip "runs as root, only on the CI runner"
   # Build a PATH that mirrors /usr/bin + /bin but without jq.
   mkdir -p "$STUB/nojq-bin"
   local f
@@ -58,6 +62,7 @@ teardown() {
 }
 
 @test "harden deploys gui/ root-owned into the install tree" {
+  [ -n "${GITHUB_ACTIONS:-}" ] || skip "runs as root, only on the CI runner"
   run sudo env PATH="$STUB:$PATH" bash "$REPO_ROOT/scripts/provision-security.sh" harden
   [ "$status" -eq 0 ]
   [ -f /usr/local/lib/linux-setup/gui/consent.py ]

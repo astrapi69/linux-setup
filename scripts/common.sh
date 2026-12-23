@@ -81,10 +81,15 @@ case "$(pm_detect)" in
 esac
 PKGS=("${PKGS_BASE[@]}" "${PKG_AUDIT[@]+"${PKG_AUDIT[@]}"}")
 
-SERVICES=(
+# The Falco driver units are alternatives: one of them runs Falco, the
+# others stay masked or disabled. Verification treats the group as one service.
+FALCO_SERVICES=(
   falco.service
   falco-bpf.service
   falco-modern-bpf.service
+)
+
+SERVICES=(
   auditd.service
   fail2ban.service
   security-check.timer

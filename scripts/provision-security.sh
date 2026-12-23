@@ -176,7 +176,7 @@ if [[ "$MODE" == "plan" ]]; then
   done
   plan_add timer security-check.timer install-enable "daily 07:00, root-owned scripts"
 
-  plan_add firewall ufw apply "allow OpenSSH (before enabling)"
+  plan_add firewall ufw apply "allow the SSH server's ports (before enabling)"
   plan_add firewall ufw apply "enable"
   plan_add firewall ufw apply "default deny incoming"
   if [[ "$UFW_DEFAULT_OUTGOING" == "deny" ]]; then
@@ -232,6 +232,71 @@ install_apt() {
   export DEBIAN_FRONTEND=noninteractive
   apt update -y
   apt install -y lynis rkhunter chkrootkit ufw fail2ban lsof iproute2 logrotate mailutils auditd audispd-plugins unattended-upgrades apt-listchanges apparmor apparmor-utils jq python3-venv curl gnupg
+}
+
+# --- firewall and remote access
+#
+# Print the TCP ports the SSH server listens on, one per line; nothing
+# when no SSH server is installed. sshd -T prints the effective
+# configuration: a "listenaddress ADDR:PORT" line per address it binds and
+# a "port N" line per Port option (sshd(8), sshd_config(5)). A
+# ListenAddress with a port of its own is not covered by Port, so the
+# listen addresses decide where sshd -T names them. When it names nothing,
+# 22 is assumed, the default of sshd_config(5).
+ssh_server_ports() {
+  command -v sshd >/dev/null 2>&1 || return 0
+  local ports
+  ports="$(sshd -T 2>/dev/null | awk '
+    tolower($1) == "listenaddress" {
+      n = split($2, part, ":")
+      if (part[n] ~ /^[0-9]+$/) { listen[part[n]] = 1; listening = 1 }
+      next
+    }
+    tolower($1) == "port" && $2 ~ /^[0-9]+$/ { port[$2] = 1 }
+    END {
+      if (listening) { for (p in listen) print p } else { for (p in port) print p }
+    }' | sort -un)" || true
+  printf '%s\n' "${ports:-22}"
+}
+
+# Add the UFW rule for every port the SSH server listens on and leave
+# their number in UFW_SSH_RULES. Fails when a rule could not be added;
+# succeeds without a rule when there is no SSH server.
+UFW_SSH_RULES=0
+ufw_allow_ssh() {
+  local port
+  UFW_SSH_RULES=0
+  while IFS= read -r port; do
+    [[ -n "$port" ]] || continue
+    if [[ "$port" == "22" ]]; then
+      # The OpenSSH application profile comes with openssh-server; the
+      # plain port is the fallback where the profile is missing.
+      ufw allow OpenSSH || ufw allow 22/tcp || return 1
+    else
+      ufw allow "${port}/tcp" || return 1
+    fi
+    UFW_SSH_RULES=$((UFW_SSH_RULES + 1))
+  done < <(ssh_server_ports)
+  return 0
+}
+
+# True when UFW is active. ufw status prints "Status: active" then;
+# LC_ALL=C keeps the line in English whatever the locale.
+ufw_is_active() {
+  command -v ufw >/dev/null 2>&1 || return 1
+  local state
+  state="$(LC_ALL=C ufw status 2>/dev/null)" || return 1
+  [[ "$state" == "Status: active"* ]]
+}
+
+# Record what UFW says about itself, never what a run hoped for. The id
+# firewall.disabled is the one the fix of that name belongs to.
+record_ufw_state() {
+  if ufw_is_active; then
+    json_append "findings" '{"id":"ufw.enabled","title":"UFW firewall enabled","severity":"info","status":"ok","source":"ufw"}'
+  else
+    json_append "findings" '{"id":"firewall.disabled","title":"UFW firewall is not active","severity":"high","status":"unfixed","source":"ufw"}'
+  fi
 }
 
 # --- provisioning: only harden changes the system; audit is read-only
@@ -307,6 +372,9 @@ EOF
     log "Installing audit rules"
     backup_config /etc/audit/rules.d/linux-setup.rules >/dev/null
     install -D -m 0640 "${CFG_DIR}/audit.rules" /etc/audit/rules.d/linux-setup.rules
+    # An older install-auditd.sh wrote the same rules under this name; both
+    # files would be merged by augenrules (augenrules(8)).
+    rm -f /etc/audit/rules.d/99-linux-setup.rules
   fi
 
   # sysctl baseline (issue #65; values follow dev-sec os-hardening, see #74)
@@ -330,14 +398,12 @@ EOF
     fi
   fi
 
-  # Falco runtime detection (issue #68): deploy local rules first, then
-  # install and enable via the dedicated installer. Without this, harden
-  # left runtime behavioral detection absent. Skipped in minimal profile.
+  # Falco runtime detection (issue #68): install-falco.sh installs the
+  # package, then deploys the local rules and restarts Falco. The rules file
+  # is a conffile of the package, so it must not exist before the install.
+  # Without this, harden left runtime behavioral detection absent. Skipped in
+  # minimal profile.
   if [[ "$ENABLE_FALCO" == "true" ]]; then
-    if [[ -f "${CFG_DIR}/falco_rules_local.yaml" ]]; then
-      log "Installing Falco local rules"
-      install -D -m 0644 "${CFG_DIR}/falco_rules_local.yaml" /etc/falco/falco_rules.local.yaml
-    fi
     log "Installing and enabling Falco"
     if ! bash "${SCRIPT_DIR}/install-falco.sh"; then
       warn "Falco installation failed; runtime detection may be absent"
@@ -356,26 +422,34 @@ EOF
 
   # --- UFW
   log "Configuring UFW"
-  # Allow OpenSSH before enabling the firewall to avoid lockout on remote hosts.
-  ufw allow OpenSSH || true
-  ufw --force enable || true
-  ufw default deny incoming
-  if [[ "$UFW_DEFAULT_OUTGOING" == "deny" ]]; then
-    # Egress filtering (issue #73): allow DNS, HTTP/HTTPS, NTP only.
-    ufw default deny outgoing
-    ufw allow out 53
-    ufw allow out 80/tcp
-    ufw allow out 443/tcp
-    ufw allow out 123/udp
-  else
-    ufw default allow outgoing
-  fi
-
-  # Record UFW status as findings entries in the shared array schema.
+  # The rule for SSH comes before everything else: enabling the firewall
+  # or denying incoming connections without it locks a remote host out
+  # (issue #9). When the rule cannot be added, UFW stays as it is.
+  #
+  # UFW status goes into the findings array of the shared schema.
   # (Previously findings.ufw.* made .findings an object, which broke
-  # json_append and the backend's list contract — issue #58.)
-  json_append "findings" '{"id":"ufw.enabled","title":"UFW firewall enabled","severity":"info","status":"ok","source":"ufw"}'
-  json_append "findings" '{"id":"ufw.openssh_allowed","title":"OpenSSH allowed before enabling UFW","severity":"info","status":"ok","source":"ufw"}'
+  # json_append and the backend's list contract, issue #58.)
+  if ufw_allow_ssh; then
+    ufw --force enable || true
+    ufw default deny incoming
+    if [[ "$UFW_DEFAULT_OUTGOING" == "deny" ]]; then
+      # Egress filtering (issue #73): allow DNS, HTTP/HTTPS, NTP only.
+      ufw default deny outgoing
+      ufw allow out 53
+      ufw allow out 80/tcp
+      ufw allow out 443/tcp
+      ufw allow out 123/udp
+    else
+      ufw default allow outgoing
+    fi
+    if ((UFW_SSH_RULES > 0)); then
+      json_append "findings" '{"id":"ufw.openssh_allowed","title":"OpenSSH allowed before enabling UFW","severity":"info","status":"ok","source":"ufw"}'
+    fi
+  else
+    warn "The UFW rule for SSH could not be added; leaving the firewall as it is"
+    json_append "findings" '{"id":"firewall.ssh_rule_missing","title":"UFW was left unchanged: the rule for SSH could not be added","severity":"high","status":"unfixed","source":"ufw"}'
+  fi
+  record_ufw_state
 
   # --- D-Bus daemon deployment (issue #108): without polkit policy, bus
   # conf and a running daemon the GUI security model is non-functional.
@@ -454,6 +528,16 @@ EOF
   log "Enabling services"
   systemctl enable --now auditd fail2ban apparmor
 
+  # Load the audit rules installed above: enabling a running auditd does not
+  # read /etc/audit/rules.d; augenrules --load merges the files into
+  # /etc/audit/audit.rules and loads them into the kernel (augenrules(8)).
+  if [[ -f /etc/audit/rules.d/linux-setup.rules ]]; then
+    if ! augenrules --load; then
+      warn "augenrules --load failed; audit rules may not be active"
+      json_append "findings" '{"id":"auditd.rules_not_loaded","title":"Audit rules were installed but could not be loaded (augenrules --load failed)","severity":"medium","status":"unfixed","source":"auditd"}'
+    fi
+  fi
+
   # --- baselines
   # Debian/Ubuntu disable rkhunter self-updates by policy
   # (WEB_CMD=/bin/false); data files update via apt there (issue #143).
@@ -479,6 +563,50 @@ EOF
     if ! bash "${SCRIPT_DIR}/install-aide.sh" --renew; then
       warn "AIDE baseline failed; the integrity check may report this run's own changes"
     fi
+  fi
+fi
+
+# --- Firewall state (read-only): an audit records it as harden does.
+if [[ "$MODE" == "audit" ]]; then
+  record_ufw_state
+fi
+
+# --- Baseline check (read-only; audit and harden modes only)
+# The checks of the daily verification (packages, services, sysctl, SSH,
+# automatic updates, AIDE, AppArmor) run here too, so that an audit shows
+# the state of the hardening and not only Lynis and the process snapshot,
+# and a harden run ends with a look at what it achieved. The findings
+# merge into the same JSON; one whose id this run already recorded is not
+# added a second time. LS_VERIFY_BASELINE overrides the script path (test
+# seam).
+if [[ "$MODE" == "audit" || "$MODE" == "harden" ]]; then
+  VERIFY_BASELINE="${LS_VERIFY_BASELINE:-${SCRIPT_DIR}/verify-security-json.sh}"
+  if [[ -f "$VERIFY_BASELINE" ]]; then
+    log "Running baseline check"
+    BASE_JSON="$(mktemp)"
+    base_rc=0
+    if [[ "$MODE" == "harden" ]]; then
+      # The profile this run just applied; an audit leaves it to the check
+      # to read the one the last harden recorded.
+      LS_PROFILE="$PROFILE" bash "$VERIFY_BASELINE" --json-out "$BASE_JSON" || base_rc=$?
+    else
+      bash "$VERIFY_BASELINE" --json-out "$BASE_JSON" || base_rc=$?
+    fi
+    # Exit 1 means findings. Anything above, or no report, means the check
+    # did not finish: that must not look like a clean baseline.
+    if [[ "$base_rc" -le 1 ]] && jq -e '.findings | type == "array"' "$BASE_JSON" >/dev/null 2>&1; then
+      jq --slurpfile base "$BASE_JSON" '
+        [.findings // [] | .[] | .id] as $known
+        | .findings = ((.findings // [])
+            + [$base[0].findings[] | select(.id as $id | $known | index($id) | not)])
+      ' "$JSON_FILE" > "${JSON_FILE}.tmp" && mv "${JSON_FILE}.tmp" "$JSON_FILE"
+    else
+      warn "Baseline check did not finish (rc=$base_rc); its findings are missing"
+      json_append "findings" '{"id":"baseline.check_failed","title":"The baseline check did not finish, its findings are missing","severity":"medium","status":"unfixed","source":"baseline"}'
+    fi
+    rm -f "$BASE_JSON"
+  else
+    warn "verify-security-json.sh not found; skipping baseline check"
   fi
 fi
 
@@ -602,9 +730,25 @@ if [[ "$MODE" == "fix" && -n "$TARGET" ]]; then
       ;;
     firewall.disabled)
       log "Fix: Enabling UFW"
-      sudo ufw --force enable
-      json_add "fix_applied" "true"
-      json_add "fix_note" "UFW enabled"
+      # Same order as harden: the rule for SSH first, the firewall only
+      # when the rule is there, and applied only when UFW says it is active.
+      if ! command -v ufw >/dev/null 2>&1; then
+        json_add "fix_applied" "false"
+        json_add "fix_error" "ufw is not installed"
+      elif ! ufw_allow_ssh; then
+        warn "The UFW rule for SSH could not be added; not enabling the firewall"
+        json_add "fix_applied" "false"
+        json_add "fix_error" "The UFW rule for SSH could not be added, the firewall was not enabled"
+      else
+        ufw --force enable || true
+        if ufw_is_active; then
+          json_add "fix_applied" "true"
+          json_add "fix_note" "UFW enabled"
+        else
+          json_add "fix_applied" "false"
+          json_add "fix_error" "UFW is not active after ufw --force enable"
+        fi
+      fi
       ;;
     *)
       warn "Unknown fix target: $TARGET"

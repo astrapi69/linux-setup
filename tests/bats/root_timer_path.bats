@@ -6,12 +6,13 @@
 # with a stubbed PATH; no real package manager or firewall is touched.
 
 setup() {
+  [ -n "${GITHUB_ACTIONS:-}" ] || skip "runs as root, only on the CI runner"
   REPO_ROOT="$(cd "$BATS_TEST_DIRNAME/../.." && pwd)"
   STUB="$(mktemp -d)"
   CALLS="$STUB/calls.log"
   : > "$CALLS"
   local cmd
-  for cmd in apt apt-get ufw systemctl rkhunter chkrootkit lynis sed sshd; do
+  for cmd in apt apt-get ufw systemctl rkhunter chkrootkit lynis sed sshd curl gpg; do
     printf '#!/usr/bin/env bash\necho "%s $*" >> "%s"\nexit 0\n' "$cmd" "$CALLS" > "$STUB/$cmd"
     chmod +x "$STUB/$cmd"
   done
@@ -20,6 +21,7 @@ setup() {
 }
 
 teardown() {
+  [ -n "${STUB:-}" ] || return 0
   sudo rm -rf /usr/local/lib/linux-setup
   rm -rf "$STUB"
 }
@@ -61,7 +63,11 @@ LS_LIB=/usr/local/lib/linux-setup/scripts
 @test "installed verify script is self-contained (common.sh next to it)" {
   run_harden
   [ "$status" -eq 0 ]
-  run sudo bash "$LS_LIB/verify-security.sh"
-  # may report findings (exit 1) but must not fail on missing library (exit 3 or source error)
-  [ "$status" -le 1 ]
+  run sudo env LS_SECURITY_REPORT="$STUB/report.json" bash "$LS_LIB/verify-security.sh"
+  # findings do not fail the audit (issue #133); a missing library does, and
+  # a run that worked leaves a report with the packages section
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"Findings summary"* ]]
+  run jq -e '.packages | has("installed")' "$STUB/report.json"
+  [ "$status" -eq 0 ]
 }
