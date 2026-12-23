@@ -27,6 +27,22 @@ UNIT = "linux-setupd.service"
 # Time for the reply of the method to leave before the restart is asked for.
 RESTART_DELAY_SEC = 2.0
 
+def _is_plan(doc):
+    """True for a plan document, the only thing a consent binds to.
+
+    `provision-security.sh plan` writes {"mode": "plan", "profile": <name>,
+    "actions": [...]}. run_plan returns a document with "error" when no
+    plan could be computed, and its json.load returns whatever the plan
+    file holds.
+    """
+    return (
+        isinstance(doc, dict)
+        and "error" not in doc
+        and doc.get("mode") == "plan"
+        and isinstance(doc.get("profile"), str)
+        and isinstance(doc.get("actions"), list)
+    )
+
 def _plan_hash(plan):
     return hashlib.sha256(json.dumps(plan, sort_keys=True).encode("utf-8")).hexdigest()
 
@@ -89,10 +105,15 @@ class LinuxSetupService(ServiceInterface):
         plan = run_plan(profile)
         sender = auth.current_sender.get()
         if sender is not None:
-            self._preview_hashes[sender] = _plan_hash(plan)
-            # Bounded store (issue #113): drop oldest entries.
-            while len(self._preview_hashes) > 256:
-                self._preview_hashes.pop(next(iter(self._preview_hashes)))
+            if _is_plan(plan):
+                self._preview_hashes[sender] = _plan_hash(plan)
+                # Bounded store (issue #113): drop oldest entries.
+                while len(self._preview_hashes) > 256:
+                    self._preview_hashes.pop(next(iter(self._preview_hashes)))
+            else:
+                # A preview without a plan ends the caller's earlier binding.
+                self._preview_hashes.pop(sender, None)
+        # The document goes back as it is, an error document included.
         return json.dumps(plan)
 
     @method()
@@ -146,7 +167,13 @@ class LinuxSetupService(ServiceInterface):
         # Consent binding (issue #86): apply only the exact previewed plan.
         sender = auth.current_sender.get()
         expected = self._preview_hashes.get(sender) if sender else None
-        current_hash = _plan_hash(run_plan(profile))
+        plan = run_plan(profile)
+        if not _is_plan(plan):
+            raise DBusError(
+                PLAN_CHANGED,
+                "No plan could be computed for this profile; request Preview and consent again",
+            )
+        current_hash = _plan_hash(plan)
         if expected is None or expected != current_hash:
             raise DBusError(
                 PLAN_CHANGED,
