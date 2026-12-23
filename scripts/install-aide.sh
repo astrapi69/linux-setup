@@ -72,9 +72,9 @@ renew_baseline() {
   fi
   log "Renewing the AIDE baseline (this can take a while)"
   sudo rm -f -- "${AIDE_DB}.new"
-  sudo install -d -m 0755 -o root -g root "$(dirname -- "$PRE_RENEW_REPORT")"
-  # check-aide.sh exits 1 when it found differences; that is its report, not
-  # a failure. Whether aide worked is told by the new database below.
+  # check-aide.sh creates the report directory, exits 1 when it found
+  # differences; that is its report, not a failure. Whether aide worked is
+  # told by the new database below.
   sudo bash "${SCRIPT_DIR}/check-aide.sh" --update --json-out "$PRE_RENEW_REPORT" || true
   if [[ ! -f "${AIDE_DB}.new" ]]; then
     err "AIDE renewal failed: no new database was written; the old baseline stays"
