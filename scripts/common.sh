@@ -97,6 +97,22 @@ SERVICES=(
 
 BINARIES=(falco lynis rkhunter chkrootkit ufw fail2ban-client auditctl ss lsof mail)
 
+# is_profile_name <value>: true when the value is a profile name. A profile
+# is a name, never a path: 1 to 64 ASCII letters, digits, "_" and "-", the
+# first a letter or digit. Whether security/profiles/<name>.conf exists is
+# the caller's check. The characters are listed, not given as ranges: a
+# range in a bracket expression follows the locale's collating sequence
+# (bash(1), Pattern Matching). The same rule for Python:
+# check_profile_name in backend/linux_setup_backend.py.
+is_profile_name() {
+  local name="${1-}"
+  case "$name" in
+    "" | [!ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789]*) return 1 ;;
+    *[!ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-]*) return 1 ;;
+  esac
+  [[ ${#name} -le 64 ]]
+}
+
 # backup_config <path>: copy a config file to the backup dir before it is
 # changed (issue #70). Prints the created backup path; missing files are
 # skipped silently. LS_BACKUP_DIR overrides the location (test seam).

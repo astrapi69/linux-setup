@@ -36,8 +36,9 @@ from_profiles_to() {
   printf ': > %q\n' "$marker" > "$FIXTURE/elsewhere.conf"
   run_plan "$(from_profiles_to "$FIXTURE/elsewhere")"
   echo "$output"
-  [ "$status" -eq 0 ] # PIN
-  [ -e "$marker" ] # PIN
+  [ "$status" -ne 0 ]
+  [ ! -e "$marker" ]
+  [[ "$output" == *"Not a profile name"* ]]
 }
 
 @test "plan refuses every profile value that is not a name" {
@@ -46,14 +47,25 @@ from_profiles_to() {
   for value in ../profiles/server ./desktop .. /desktop "" -desktop $'desktop\nserver' "$long" desktop.conf; do
     rm -f "$PLAN"
     run_plan "$value"
-    case "$value" in
-      ../profiles/server | ./desktop | /desktop)
-        [ "$status" -eq 0 ] # PIN
-        ;;
-      *)
-        [ "$status" -ne 0 ]
-        ;;
-    esac
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"Not a profile name"* ]]
+    [[ "$output" != *"== Profile: "* ]]
+    [ ! -e "$PLAN" ]
+  done
+}
+
+@test "is_profile_name takes a name and nothing else" {
+  local value long64 long65
+  long64="$(printf 'a%.0s' {1..64})"
+  long65="${long64}a"
+  source "$REPO_ROOT/scripts/common.sh"
+  for value in desktop server minimal a "$long64" Z9_-x; do
+    is_profile_name "$value"
+  done
+  for value in ../profiles/server ./desktop .. /desktop "" -desktop _desktop $'desktop\nserver' $'desktop\n' \
+    "$long65" desktop.conf 'desk top' 'desk*' $'d\xd0\xb5sktop'; do
+    run is_profile_name "$value"
+    [ "$status" -ne 0 ]
   done
 }
 

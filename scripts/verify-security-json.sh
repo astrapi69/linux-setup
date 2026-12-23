@@ -40,7 +40,7 @@ recorded_profile="${LS_PROFILE:-}"
 if [[ -z "$recorded_profile" && -r "$LS_DEFAULTS_FILE" ]]; then
   recorded_profile="$(sed -n 's/^LS_PROFILE="\{0,1\}\([A-Za-z0-9_-]*\)"\{0,1\}$/\1/p' "$LS_DEFAULTS_FILE" | tail -n 1)"
 fi
-if [[ "$recorded_profile" =~ ^[A-Za-z0-9_-]+$ ]]; then
+if is_profile_name "$recorded_profile"; then
   recorded_profile_file="${SCRIPT_DIR}/../security/profiles/${recorded_profile}.conf"
   if [[ -f "$recorded_profile_file" ]] && grep -q '^ENABLE_FALCO=false[[:space:]]*$' "$recorded_profile_file"; then
     EXPECT_FALCO=false

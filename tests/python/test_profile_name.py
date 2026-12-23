@@ -87,21 +87,43 @@ def test_the_tree_has_profiles():
     assert {"desktop", "server", "minimal"} <= set(PROFILE_NAMES)
 
 
+# --- the rule -----------------------------------------------------------------
+
+@pytest.mark.parametrize("value", NOT_A_NAME + [
+    pytest.param(None, id="none"),
+    pytest.param(b"desktop", id="bytes"),
+])
+def test_check_profile_name_refuses_what_is_not_a_name(value):
+    with pytest.raises(ValueError) as exc:
+        backend.check_profile_name(value)
+    if isinstance(value, str) and value:
+        assert value not in str(exc.value)
+
+
+@pytest.mark.parametrize("name", PROFILE_NAMES + [
+    pytest.param("a", id="one-character"),
+    pytest.param("a" * 64, id="64-characters"),
+    pytest.param("Z9_-x", id="every-kind-of-character"),
+])
+def test_check_profile_name_takes_a_name(name):
+    assert backend.check_profile_name(name) == name
+
+
 # --- backend ------------------------------------------------------------------
 
 @pytest.mark.parametrize("value", NOT_A_NAME)
 def test_run_plan_takes_only_a_profile_name(processes, value):
     outcome = outcome_of(lambda: backend.run_plan(value))
-    assert outcome == "ran"  # PIN
-    assert len(processes.commands) == 1  # PIN
+    assert outcome == "refused"
+    assert processes.commands == []
 
 
 @pytest.mark.parametrize("mode", ["audit", "harden"])
 @pytest.mark.parametrize("value", NOT_A_NAME_GIVEN)
 def test_run_provision_takes_only_a_profile_name(processes, mode, value):
     outcome = outcome_of(lambda: backend.run_provision(mode, profile=value))
-    assert outcome == "ran"  # PIN
-    assert len(processes.commands) == 1  # PIN
+    assert outcome == "refused"
+    assert processes.commands == []
 
 
 @pytest.mark.parametrize("name", PROFILE_NAMES)
@@ -152,20 +174,21 @@ async def daemon_outcome(call):
 
 
 DAEMON_CALLS = [
-    pytest.param(lambda svc, v: svc.Preview.__wrapped__(svc, v), "ran", True, id="Preview"),
-    pytest.param(lambda svc, v: svc.Audit.__wrapped__(svc, v, True), "ran", False, id="Audit"),
-    pytest.param(lambda svc, v: svc.Harden.__wrapped__(svc, v), linux_setupd.PLAN_CHANGED, False,
-                 id="Harden"),
+    pytest.param(lambda svc, v: svc.Preview.__wrapped__(svc, v), id="Preview"),
+    pytest.param(lambda svc, v: svc.Audit.__wrapped__(svc, v, True), id="Audit"),
+    pytest.param(lambda svc, v: svc.Harden.__wrapped__(svc, v), id="Harden"),
 ]
 
 
-@pytest.mark.parametrize("call, today, binds_today", DAEMON_CALLS)
+@pytest.mark.parametrize("call", DAEMON_CALLS)
 @pytest.mark.parametrize("value", NOT_A_NAME)
-def test_daemon_method_takes_only_a_profile_name(daemon, processes, call, today, binds_today, value):
-    kind, _text = asyncio.run(daemon_outcome(lambda: call(daemon, value)))
-    assert kind == today  # PIN
-    assert len(processes.commands) == 1  # PIN
-    assert (CALLER in daemon._preview_hashes) is binds_today  # PIN
+def test_daemon_method_takes_only_a_profile_name(daemon, processes, call, value):
+    kind, text = asyncio.run(daemon_outcome(lambda: call(daemon, value)))
+    assert kind == "org.freedesktop.DBus.Error.InvalidArgs"
+    if value:
+        assert value not in text
+    assert processes.commands == []
+    assert daemon._preview_hashes == {}
 
 
 @pytest.mark.parametrize("name", PROFILE_NAMES)
@@ -210,8 +233,8 @@ CLI_COMMANDS = [
 @pytest.mark.parametrize("value", NOT_A_NAME)
 def test_cli_takes_only_a_profile_name(monkeypatch, argv, value):
     code, calls = run_cli(monkeypatch, argv + [f"--profile={value}"])
-    assert code == 0  # PIN
-    assert len(calls) == 1  # PIN
+    assert code == 2
+    assert calls == []
 
 
 @pytest.mark.parametrize("argv", CLI_COMMANDS)

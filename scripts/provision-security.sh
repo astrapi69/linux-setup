@@ -38,6 +38,13 @@ if [[ "$MODE" != "plan" ]]; then
   [[ ${EUID:-$(id -u)} -eq 0 ]] || die "Run as root: sudo bash $0"
 fi
 
+# A profile is a name, never a path (is_profile_name in common.sh), checked
+# before the run writes anything. Whether security/profiles has its file is
+# checked where the profile is read (Unknown profile).
+if ! is_profile_name "$PROFILE"; then
+  die "Not a profile name (available: desktop, server, minimal)"
+fi
+
 LOG_DIR="/var/log/linux-setup"
 TS="$(date +%F_%H%M%S)"
 LOG_FILE="$LOG_DIR/provision-security_${TS}.log"
