@@ -70,7 +70,8 @@ report_md() {
   [ "$status" -eq 0 ]
   local j
   j="$(run_json)"
-  run jq -r '[.findings[] | select(.source == "processes")] | length' "$j"
+  run sudo jq -r '[.findings[] | select(.source == "processes")] | length' "$j"
+  [ "$status" -eq 0 ]
   [ "$output" -ge 1 ]
 }
 
@@ -119,7 +120,8 @@ report_md() {
   [ "$status" -eq 0 ]
   local j
   j="$(run_json)"
-  run jq -r '[.findings[] | select(.source == "processes")] | length' "$j"
+  run sudo jq -r '[.findings[] | select(.source == "processes")] | length' "$j"
+  [ "$status" -eq 0 ]
   [ "$output" -ge 1 ]
 }
 
@@ -128,9 +130,11 @@ report_md() {
   [ "$status" -eq 0 ]
   local j
   j="$(run_json)"
-  run jq -r '.findings | type' "$j"
+  run sudo jq -r '.findings | type' "$j"
+  [ "$status" -eq 0 ]
   [ "$output" = "array" ]
-  run jq -r '[.findings[] | select(.source == "ufw")] | length' "$j"
+  run sudo jq -r '[.findings[] | select(.source == "ufw")] | length' "$j"
+  [ "$status" -eq 0 ]
   [ "$output" -ge 1 ]
 }
 
@@ -138,6 +142,7 @@ report_md() {
   run_provision audit
   local j
   j="$(run_json)"
-  run jq -r '[.findings[] | select(.source == "processes")][0] | has("id") and has("title") and has("severity") and has("status")' "$j"
+  run sudo jq -r '[.findings[] | select(.source == "processes")][0] | has("id") and has("title") and has("severity") and has("status")' "$j"
+  [ "$status" -eq 0 ]
   [ "$output" = "true" ]
 }
