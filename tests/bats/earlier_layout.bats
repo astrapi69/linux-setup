@@ -173,8 +173,12 @@ earlier_disable_calls() {
   for f in "${EARLIER_FILES[@]}"; do
     [ "$(jq -r --arg f "$f" '[.actions[] | select(.target == $f) | .type + " " + .action] | join(",")' "$PLAN")" = "file remove" ]
   done
-  # Every action keeps the plan's shape.
-  jq -e 'all(.actions[]; (keys - ["action", "detail", "target", "type"]) == [] and has("type") and has("target") and has("action"))' "$PLAN"
+  # Every action keeps the plan's shape: type, target and action, a detail
+  # when there is one, and the optional note that says what an action
+  # means for the user.
+  jq -e 'all(.actions[]; (keys - ["action", "detail", "note", "target", "type"]) == [] and has("type") and has("target") and has("action"))' "$PLAN"
+  # A removal has the four keys and no note.
+  jq -e 'all(.actions[] | select(.type == "file"); keys == ["action", "detail", "target", "type"])' "$PLAN"
   # The plan changed nothing.
   for f in "${EARLIER_FILES[@]}"; do
     sudo cmp "$FIXTURES/$(basename "$f")" "$f"
