@@ -2,8 +2,34 @@
 
 Before any config change, `provision-security.sh` copies the previous file
 to `/var/backups/linux-setup/<name>_<timestamp>` (root-owned, mode 0700)
-via the `backup_config` helper. Covered: SSH fix, SSH baseline drop-in,
-sysctl baseline, Fail2ban jail, auditd rules.
+via the `backup_config` helper.
+
+## What is backed up
+
+Before `harden`, `fix` or an installer overwrites it, a copy is made of:
+
+| File | Changed by |
+|---|---|
+| `/etc/ssh/sshd_config` | the SSH fix |
+| `/etc/ssh/sshd_config.d/00-linux-setup.conf` | the SSH baseline |
+| `/etc/sysctl.d/99-linux-setup.conf` | the sysctl baseline |
+| `/etc/fail2ban/jail.d/linux-setup.local` | the Fail2ban jail |
+| `/etc/audit/rules.d/linux-setup.rules` | the audit rules |
+| `/etc/apt/apt.conf.d/20auto-upgrades` | the automatic updates step |
+| `/etc/ufw/ufw.conf`, `/etc/default/ufw`, `/etc/ufw/user.rules`, `/etc/ufw/user6.rules` | enabling UFW, its default policies and its rules (only the files UFW really changed) |
+| `/etc/falco/falco_rules.local.yaml` | `install-falco.sh` |
+
+A file whose content the step leaves as it is gets no backup, so running
+`harden` again does not pile up copies of the same content.
+
+## What is not backed up
+
+A file that did not exist before has no backup, because there is no earlier
+state to keep. On a system where `harden` runs for the first time, the
+drop-ins it creates (the sysctl baseline, the Fail2ban jail, the audit
+rules, the SSH baseline) therefore cannot be "restored" away: to undo them,
+delete the file yourself. Only a second `harden` run, or a change you make
+yourself, leaves a backup of them.
 
 ## List backups
 
@@ -27,6 +53,21 @@ sudo bash scripts/rollback.sh --restore \
 Restoring an `sshd_config` validates with `sshd -t` first: on failure the
 previous state is kept and the command exits non-zero; on success the SSH
 service is reloaded.
+
+A restore also applies the file it copied back, chosen by the target path:
+
+| Target | Applied with |
+|---|---|
+| `/etc/sysctl.d/99-linux-setup.conf` | `sysctl --system` |
+| `/etc/fail2ban/jail.d/linux-setup.local` | `fail2ban-client reload` |
+| `/etc/audit/rules.d/linux-setup.rules` | `augenrules --load` |
+| `/etc/ssh/sshd_config` | `sshd -t`, then the SSH service is reloaded |
+
+The command prints a line `Applied: ...` when it ran. If it fails, the
+restore exits non-zero and says so on stderr; the restored file stays in
+place, it is what you asked for, but it is not in effect yet. Fix the cause
+and run the command from the table by hand. Any other target is only copied
+back.
 
 ➡️ Verify integrity after a restore:
 

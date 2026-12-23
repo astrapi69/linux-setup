@@ -109,3 +109,35 @@ backup_config() {
   cp -a -- "$src" "$dst"
   printf '%s\n' "$dst"
 }
+
+# backup_config_if_changed <path> <new-content-file> — backup_config only
+# when the file differs from what is about to replace it, so a repeated run
+# does not add one more copy of the same content. A missing file has no
+# backup either. Works as root and, through sudo, as a normal user (the
+# installers call sudo themselves); the backup is then made by a root shell
+# that sources this file again.
+backup_config_if_changed() {
+  local src="$1" new="$2"
+  [[ -f "$src" ]] || return 0
+  ! cmp -s -- "$src" "$new" || return 0
+  if [[ ${EUID:-$(id -u)} -eq 0 ]]; then
+    backup_config "$src" >/dev/null
+  else
+    local envarg=()
+    [[ -z "${LS_BACKUP_DIR:-}" ]] || envarg=(LS_BACKUP_DIR="$LS_BACKUP_DIR")
+    sudo env "${envarg[@]+"${envarg[@]}"}" \
+      bash -c 'source "$1" && backup_config "$2"' _ "${BASH_SOURCE[0]}" "$src" >/dev/null
+  fi
+}
+
+# backup_drop_unchanged <backup> <path> — remove a backup made before a step
+# when the step left <path> as it was. For steps whose result cannot be
+# compared beforehand (ufw writes its own files). An empty <backup> (the file
+# did not exist) is nothing to do.
+backup_drop_unchanged() {
+  local backup="$1" src="$2"
+  [[ -n "$backup" && -f "$backup" ]] || return 0
+  if cmp -s -- "$src" "$backup"; then
+    rm -f -- "$backup"
+  fi
+}

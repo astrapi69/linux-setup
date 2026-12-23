@@ -73,6 +73,9 @@ fi
 if [ -f "$DIR/../security/config/falco_rules_local.yaml" ]; then
     # falco.yaml reads /etc/falco/falco_rules.local.yaml (key rules_files),
     # not falco_rules_local.yaml, which an older version of this script wrote.
+    # The package's own file or one the user edited is kept as a backup
+    # first; the same content needs none (issue #70).
+    backup_config_if_changed /etc/falco/falco_rules.local.yaml "$DIR/../security/config/falco_rules_local.yaml"
     sudo install -D -m 0644 "$DIR/../security/config/falco_rules_local.yaml" /etc/falco/falco_rules.local.yaml
     if [ -f /etc/falco/falco_rules_local.yaml ]; then
         sudo rm -f /etc/falco/falco_rules_local.yaml

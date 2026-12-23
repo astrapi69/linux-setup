@@ -123,7 +123,8 @@ backup_content() {
 @test "harden backs up an existing 20auto-upgrades that it changes" {
   plant /etc/apt/apt.conf.d/20auto-upgrades 'APT::Periodic::Unattended-Upgrade "0";'
   run_harden
-  [ "$(backup_count 20auto-upgrades)" -eq 0 ] # PIN: no backup today, the fix makes this 1
+  [ "$(backup_count 20auto-upgrades)" -eq 1 ]
+  [ "$(backup_content 20auto-upgrades)" = 'APT::Periodic::Unattended-Upgrade "0";' ]
   grep -q 'Unattended-Upgrade "1"' /etc/apt/apt.conf.d/20auto-upgrades
 }
 
@@ -144,7 +145,8 @@ backup_content() {
   plant /etc/apt/apt.conf.d/20auto-upgrades 'before-the-run'
   printf '{"updates.auto": false}' > "$STUB/settings.json"
   run_harden
-  [ "$(backup_count 20auto-upgrades)" -eq 0 ] # PIN: no backup today, the fix makes this 1
+  [ "$(backup_count 20auto-upgrades)" -eq 1 ]
+  [ "$(backup_content 20auto-upgrades)" = 'before-the-run' ]
   grep -q 'Unattended-Upgrade "0"' /etc/apt/apt.conf.d/20auto-upgrades
 }
 
@@ -157,9 +159,12 @@ backup_content() {
   plant /etc/ufw/user6.rules '# user6 rules before'
   run_harden
   grep -q 'ENABLED=yes' /etc/ufw/ufw.conf
-  [ "$(backup_count ufw.conf)" -eq 0 ] # PIN: no backup today, the fix makes this 1
-  [ "$(backup_count ufw)" -eq 0 ] # PIN: no backup today, the fix makes this 1
-  [ "$(backup_count user.rules)" -eq 0 ] # PIN: no backup today, the fix makes this 1
+  [ "$(backup_count ufw.conf)" -eq 1 ]
+  [ "$(backup_content ufw.conf)" = 'ENABLED=no' ]
+  [ "$(backup_count ufw)" -eq 1 ]
+  [ "$(backup_content ufw)" = 'DEFAULT_INPUT_POLICY="ACCEPT"' ]
+  [ "$(backup_count user.rules)" -eq 1 ]
+  [ "$(backup_content user.rules)" = '# user rules before' ]
 }
 
 @test "harden takes no backup of a UFW file that the firewall step leaves as it is" {
@@ -180,7 +185,8 @@ backup_content() {
   plant /etc/falco/falco_rules.local.yaml '# my own rules'
   run_falco_installer
   cmp "$REPO_ROOT/security/config/falco_rules_local.yaml" /etc/falco/falco_rules.local.yaml
-  [ "$(backup_count falco_rules.local.yaml)" -eq 0 ] # PIN: no backup today, the fix makes this 1
+  [ "$(backup_count falco_rules.local.yaml)" -eq 1 ]
+  [ "$(backup_content falco_rules.local.yaml)" = '# my own rules' ]
 }
 
 @test "install-falco.sh takes no backup of local rules that are the repository's" {

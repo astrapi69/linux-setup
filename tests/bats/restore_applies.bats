@@ -53,25 +53,28 @@ restore() {
   [ "$status" -eq 0 ]
   run cat "$FIXTURE/etc/sysctl.d/99-linux-setup.conf"
   [ "$output" = "good" ]
-  [ ! -s "$CALLS" ] # PIN: nothing is applied today
+  run cat "$CALLS"
+  [ "$output" = "sysctl --system [target=good]" ]
 }
 
 @test "restoring the fail2ban jail reloads fail2ban after the copy" {
   restore linux-setup.local_2026-01-01_000000 "$FIXTURE/etc/fail2ban/jail.d/linux-setup.local"
   [ "$status" -eq 0 ]
-  [ ! -s "$CALLS" ] # PIN: nothing is applied today
+  run cat "$CALLS"
+  [ "$output" = "fail2ban-client reload [target=good]" ]
 }
 
 @test "restoring the audit rules runs augenrules --load after the copy" {
   restore linux-setup.rules_2026-01-01_000000 "$FIXTURE/etc/audit/rules.d/linux-setup.rules"
   [ "$status" -eq 0 ]
-  [ ! -s "$CALLS" ] # PIN: nothing is applied today
+  run cat "$CALLS"
+  [ "$output" = "augenrules --load [target=good]" ]
 }
 
 @test "a restore says which command it applied" {
   restore 99-linux-setup.conf_2026-01-01_000000 "$FIXTURE/etc/sysctl.d/99-linux-setup.conf"
   [ "$status" -eq 0 ]
-  [[ "$output" != *"Applied"* ]] # PIN: no apply step, no line about it
+  [[ "$output" == *"Applied: sysctl --system"* ]]
   [[ "$output" == *"Restored "* ]]
 }
 
@@ -80,7 +83,8 @@ restore() {
 @test "a failed apply step fails the restore and leaves the restored file: sysctl" {
   : > "$FIXTURE/sysctl.fails"
   restore 99-linux-setup.conf_2026-01-01_000000 "$FIXTURE/etc/sysctl.d/99-linux-setup.conf"
-  [ "$status" -eq 0 ] # PIN: the failing apply step is never called, the restore succeeds
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"left in place"* ]]
   run cat "$FIXTURE/etc/sysctl.d/99-linux-setup.conf"
   [ "$output" = "good" ]
 }
@@ -88,7 +92,8 @@ restore() {
 @test "a failed apply step fails the restore and leaves the restored file: fail2ban" {
   : > "$FIXTURE/fail2ban-client.fails"
   restore linux-setup.local_2026-01-01_000000 "$FIXTURE/etc/fail2ban/jail.d/linux-setup.local"
-  [ "$status" -eq 0 ] # PIN: the failing apply step is never called, the restore succeeds
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"left in place"* ]]
   run cat "$FIXTURE/etc/fail2ban/jail.d/linux-setup.local"
   [ "$output" = "good" ]
 }
@@ -96,7 +101,8 @@ restore() {
 @test "a failed apply step fails the restore and leaves the restored file: audit" {
   : > "$FIXTURE/augenrules.fails"
   restore linux-setup.rules_2026-01-01_000000 "$FIXTURE/etc/audit/rules.d/linux-setup.rules"
-  [ "$status" -eq 0 ] # PIN: the failing apply step is never called, the restore succeeds
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"left in place"* ]]
   run cat "$FIXTURE/etc/audit/rules.d/linux-setup.rules"
   [ "$output" = "good" ]
 }
