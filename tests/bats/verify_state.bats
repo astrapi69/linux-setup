@@ -107,8 +107,8 @@ EOF
   unit falco-modern-bpf.service loaded disabled inactive
   run_verify_json
   run jq -r '[.services.stopped[] | select(startswith("falco"))] | length' "$OUT"
-  # PIN: today every inactive driver unit is listed
-  [ "$output" = "2" ]
+  # PIN: today every driver unit that is not active is listed, the masked one too
+  [ "$output" = "3" ]
 }
 
 @test "services: a masked unit is not reported as stopped" {
