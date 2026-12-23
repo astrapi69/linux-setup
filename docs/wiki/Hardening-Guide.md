@@ -4,6 +4,9 @@ What `sudo bash scripts/provision-security.sh harden [--profile desktop|server|m
 installs and configures (idempotent, apt-based; every config change is
 backed up first — see [Rollback & Recovery](Rollback-&-Recovery.md)):
 
+A repeated harden skips the setup steps whose effect is still fresh and
+runs no scanner; see [What harden skips, and what always runs fresh](#what-harden-skips-and-what-always-runs-fresh).
+
 ## 🔥 Firewall (UFW)
 - Default: deny incoming; OpenSSH allowed **before** enabling (no lockout)
 - Outgoing per profile: `desktop`/`minimal` allow; `server` **deny** + allowlist (DNS, HTTP/HTTPS, NTP)
@@ -48,8 +51,48 @@ backed up first — see [Rollback & Recovery](Rollback-&-Recovery.md)):
 - Weekly check: `aide-check.timer` (Sun 04:00) runs the root-owned `check-aide.sh`
 
 ## 🧪 Malware / audit tooling
-- `chkrootkit`, `rkhunter` (signatures updated), `lynis`
+- `chkrootkit`, `rkhunter` (signatures updated where the distribution allows it; file properties updated when packages changed), `lynis`
+- harden installs them; their scans run in `audit`, not in harden (see below)
 - Daily verification via the canonical `security-check.timer` (07:00)
+
+## What harden skips, and what always runs fresh
+
+A repeated harden should be fast, but a security check must never show an
+old result: a cached result would give a false sense of security (issue
+#151). So harden skips a setup step only when its effect is already there,
+and it never reuses the result of a check.
+
+Setup steps that run only when needed:
+
+| Step | Runs only when | Limit and seams |
+|------|----------------|-----------------|
+| `apt update` | the package lists are 6 hours old or older, or there are none. Their age is that of `/var/lib/apt/periodic/update-success-stamp`, which apt touches after every successful update (the hook `APT::Update::Post-Invoke-Success` in `/etc/apt/apt.conf.d/15update-stamp`, package `update-notifier-common`); without that file, that of the newest list in `/var/lib/apt/lists`. When the install fails after a skipped update, harden runs `apt update` once and installs again; a second failure ends the run | `LS_APT_LISTS_MAX_AGE` (seconds, default 21600; 0 updates every time), `LS_APT_UPDATE_STAMP`, `LS_APT_LISTS_DIR` |
+| `rkhunter --propupd` | `/var/lib/dpkg/status`, which dpkg rewrites when a package changes, is newer than rkhunter's property database `/var/lib/rkhunter/db/rkhunter.dat`, or that database is missing or empty | `LS_RKHUNTER_DAT`, `LS_DPKG_STATUS` |
+| Falco package (`install-falco.sh`) | the `falco` package is not installed | |
+| The daemon's venv, and `pip install dbus-next` | the venv is missing; `dbus_next` cannot be imported from it | |
+
+A harden run says in its output whether `apt update` and
+`rkhunter --propupd` ran or were skipped, and why. `rkhunter --propupd`
+takes every file as it is as genuine, so running it less often also
+accepts fewer changes unseen.
+
+Still on every harden: `apt install` (it changes nothing for packages that
+are installed), the config files, units and timers, the daemon deployment,
+the AIDE installer with its own `apt-get update` (desktop and server
+profiles) and the renewal of the AIDE baseline at the end.
+
+Not run by harden: the scanners. Lynis and chkrootkit run in `audit`
+(`sudo bash scripts/provision-security.sh audit`, or `linux-setup audit`);
+a quick audit (`--quick`, the GUI's Run Quick Audit) leaves chkrootkit out.
+A harden run says so in its output and with the finding
+`scan.not_run_in_harden` (severity info): before, its findings held Lynis'
+warnings, and a shorter list is no improvement.
+
+Always fresh, never cached:
+
+- At the end of every harden and every audit: the firewall state (`ufw status`), the baseline check (`verify-security-json.sh`) and the process check (`verify-processes.sh`).
+- In every audit: Lynis, and chkrootkit unless the audit is quick.
+- Whenever they are started (weekly timer, GUI button, script): the AIDE check (`check-aide.sh`) and the compliance scan (`compliance-scan.sh`). The baseline check shows the findings of their last run.
 
 ## 🗂️ Profiles
 See [Configuration & Profiles](Configuration-&-Profiles.md). `minimal` skips Falco/AIDE.
