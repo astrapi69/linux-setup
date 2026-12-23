@@ -35,9 +35,33 @@ def _ensure_dirs():
     for d in (LOG_BASE, REPORT_DIR, STATE_DIR):
         os.makedirs(d, exist_ok=True)
 
-def _last_json():
-    files = sorted(glob.glob(os.path.join(LOG_BASE, "provision-security_*.json")))
-    return files[-1] if files else None
+# The stamp in the names of a run's log and JSON, as provision-security.sh
+# takes it from its clock (date +%F_%H%M%S) and from LS_RUN_STAMP.
+RUN_STAMP_FORMAT = "%Y-%m-%d_%H%M%S"
+
+
+def _reserve_run():
+    """Choose the stamp of a new run; return it, its log open, and its JSON path.
+
+    The stamp is the first second from now on for which neither
+    provision-security_<stamp>.log nor .json exists in LOG_BASE, so a run
+    never shares its files with another run, also when both start in the
+    same second. The log is created with O_EXCL (open mode "x"): of two runs
+    that choose at the same time only one gets a stamp, the other goes on
+    to the next second.
+    """
+    second = datetime.datetime.now()
+    while True:
+        stamp = second.strftime(RUN_STAMP_FORMAT)
+        json_file = os.path.join(LOG_BASE, f"provision-security_{stamp}.json")
+        if not os.path.exists(json_file):
+            try:
+                log = open(os.path.join(LOG_BASE, f"provision-security_{stamp}.log"), "xb")
+            except FileExistsError:
+                pass
+            else:
+                return stamp, log, json_file
+        second += datetime.timedelta(seconds=1)
 
 def _report_path():
     """Mirror the report path provision-security.sh computes for $USER_HOME."""
@@ -293,9 +317,6 @@ def run_provision(mode: str, profile: str = "", quick: bool=False, extra_env=Non
     if mode != "fix" and profile:
         check_profile_name(profile)
     _ensure_dirs()
-    ts = datetime.datetime.now().strftime("%Y-%m-%d_%H%M%S")
-    log_file  = os.path.join(LOG_BASE, f"provision-security_{ts}.log")
-    json_file = os.path.join(LOG_BASE, f"provision-security_{ts}.json")
     report_md = _report_path()
 
     script = pathlib.Path(__file__).resolve().parents[1] / "scripts" / "provision-security.sh"
@@ -324,12 +345,16 @@ def run_provision(mode: str, profile: str = "", quick: bool=False, extra_env=Non
     if extra_env:
         env.update(extra_env)
 
-    with open(log_file, "wb") as lf:
+    # The script names the run's log and JSON after the stamp it is handed
+    # here, so the JSON read below is that of this run and of no other. Set
+    # after extra_env: no caller chooses it.
+    stamp, lf, json_file = _reserve_run()
+    log_file = lf.name
+    env["LS_RUN_STAMP"] = stamp
+    with lf:
         proc = subprocess.run(cmd, stdout=lf, stderr=subprocess.STDOUT, env=env,
                               timeout=int(os.environ.get("LS_PROVISION_TIMEOUT", "1800")))
 
-    # If your script doesn’t accept --json/--report yet, we’ll find the last json written by the script
-    # and copy/annotate it. For now we just try to read the new file if it exists; otherwise fallback.
     meta = {
         "mode": mode,
         "profile": profile or "default",
@@ -338,13 +363,10 @@ def run_provision(mode: str, profile: str = "", quick: bool=False, extra_env=Non
         "artifacts": {"log": log_file, "json": None, "report_md": None}
     }
 
-    # Prefer the json we intended; otherwise find latest
+    # A run that left no JSON has no findings and reports no fix as applied;
+    # another run's JSON never stands in for it.
     if os.path.exists(json_file):
         meta["artifacts"]["json"] = json_file
-    else:
-        last = _last_json()
-        if last:
-            meta["artifacts"]["json"] = last
 
     # Surface the run's findings so the GUI dashboard can show them.
     findings: list = []
