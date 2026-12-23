@@ -1,8 +1,12 @@
 # 🖥️ GUI Dashboard (Qt) — Visual Security Control
 
-The GUI runs **without root privileges**. All system changes go through
-the D-Bus daemon (`org.astrapi.LinuxSetup1`) with polkit authentication
-and the consent flow below.
+The GUI runs **without root privileges**. Everything it shows or changes
+goes through the D-Bus daemon (`org.astrapi.LinuxSetup1`), which asks
+polkit to authenticate the caller for every call except the version and
+the plan preview of the consent flow (see the D-Bus interface overview
+below); system changes also go through the consent flow below. Loading the last run when the window
+opens is the first such call, so the authentication dialog can appear at
+start.
 
 ## 📦 Setup & Launch
 
@@ -116,7 +120,10 @@ Stored in `~/.config/linux-setup/settings.json`, applied immediately.
 Root-change consent (preview + confirm + polkit) is **not disableable**.
 
 ### System tab (root-level, via daemon)
-Stored in `/etc/linux-setup/settings.json`. Changes show **old → new**,
+Stored in `/etc/linux-setup/settings.json`. Reading them (`GetSettings`)
+needs the polkit authentication too; until they are loaded the fields take
+no input, and when the authentication is refused or cancelled the tab says
+so, shows no values and saves nothing. Changes show **old → new**,
 require explicit confirmation, then polkit (`SetSettings`), and are
 **applied live**:
 
@@ -144,10 +151,14 @@ CLI equivalent: `linux-setup config list|get|set` (user-level).
 
 ## 🔌 D-Bus interface (overview)
 
-Read-only (no polkit): `Version`, `Preview`, `ProcessCheck`, `AideCheck`,
-`ComplianceScan`, `ListBackups`, `ReadBackup`, `GetLatest`, `GetSettings`.
-Guarded (polkit): `Audit`, `Harden` (plan-bound), `Fix`, `RestoreBackup`,
-`SetSettings`. Contract: `backend/dbus-interfaces/org.astrapi.LinuxSetup1.xml`.
+Without polkit: `Version` (tells only the version) and `Preview` (the
+plan of the consent flow, shown before the authentication).
+Guarded (polkit, `org.astrapi.linux-setup.manage`), asked before the
+method does anything: `ProcessCheck`, `AideCheck`, `ComplianceScan`,
+`ListBackups`, `ReadBackup`, `GetLatest`, `GetSettings`, `Audit`, `Harden`
+(plan-bound), `Fix`, `RestoreBackup`, `SetSettings`. A refused or
+cancelled authentication ends the call with `AccessDenied`; the GUI shows
+it as an error card. Contract: `backend/dbus-interfaces/org.astrapi.LinuxSetup1.xml`.
 
 > **PySide6** needs a working Qt platform plugin (xcb on X11/Wayland).
 

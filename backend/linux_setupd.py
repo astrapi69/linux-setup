@@ -62,6 +62,16 @@ def _restart_self():
     return True
 
 class LinuxSetupService(ServiceInterface):
+    """The daemon's D-Bus interface.
+
+    Every method except Version and Preview asks for the caller's
+    authorization (auth.require_authorization) before it does anything.
+    Version tells only the version; Preview shows the plan before the
+    authentication of the consent flow (issue #86). A method that awaits
+    the authorization is a coroutine function; dbus-next runs it as a task
+    and turns a DBusError it raises into the error reply.
+    """
+
     def __init__(self, bus=None):
         super().__init__(IFACE)
         self.bus = bus
@@ -87,27 +97,32 @@ class LinuxSetupService(ServiceInterface):
 
     @method()
     async def ProcessCheck(self) -> 's':
-        # Read-only process snapshot check (issues #58, #78): no polkit needed.
+        # Process snapshot check, changes nothing (issues #58, #78).
+        await auth.require_authorization(self.bus)
         return json.dumps(run_process_check())
 
     @method()
     async def AideCheck(self) -> 's':
-        # Read-only AIDE integrity check (issues #75, #78).
+        # AIDE integrity check, changes nothing (issues #75, #78).
+        await auth.require_authorization(self.bus)
         return json.dumps(run_aide_check())
 
     @method()
     async def ComplianceScan(self, profile: 's') -> 's':
-        # Read-only OpenSCAP compliance scan (issues #76, #78).
+        # OpenSCAP compliance scan, changes nothing (issues #76, #78).
+        await auth.require_authorization(self.bus)
         return json.dumps(run_compliance_scan(profile))
 
     @method()
-    def ListBackups(self) -> 's':
-        # Read-only backup listing (issue #78).
+    async def ListBackups(self) -> 's':
+        # Backup listing (issue #78).
+        await auth.require_authorization(self.bus)
         return json.dumps(list_backups())
 
     @method()
     async def ReadBackup(self, name: 's') -> 's':
-        # Read-only backup content for inspection before restore (issue #128).
+        # Backup content for inspection before restore (issue #128).
+        await auth.require_authorization(self.bus)
         return json.dumps(read_backup(name))
 
     @method()
@@ -149,12 +164,15 @@ class LinuxSetupService(ServiceInterface):
         return json.dumps(meta)
 
     @method()
-    def GetLatest(self) -> 's':
+    async def GetLatest(self) -> 's':
+        # The last finished run and its findings.
+        await auth.require_authorization(self.bus)
         return json.dumps(get_latest())
 
     @method()
-    def GetSettings(self) -> 's':
-        # Read-only system-level settings (issue #88).
+    async def GetSettings(self) -> 's':
+        # System-level settings, changes nothing (issue #88).
+        await auth.require_authorization(self.bus)
         return json.dumps(settings.system_store().as_dict())
 
     @method()
