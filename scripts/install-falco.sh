@@ -49,11 +49,13 @@ sudo systemctl daemon-reload
 # Stop any potentially conflicting services
 sudo systemctl stop falco.service falco-bpf.service falco-modern-bpf.service 2>/dev/null || true
 
-# Enable the preferred unit
+# Enable the preferred unit. FALCO_UNIT is the one unit restarted below.
 if grep -q '^falco-modern-bpf\.service' < <(systemctl list-unit-files --type=service); then
+    FALCO_UNIT=falco-modern-bpf.service
     sudo systemctl enable --now falco-modern-bpf.service
     log "✅ Falco (modern-bpf) enabled and started."
 elif grep -q '^falco-bpf\.service' < <(systemctl list-unit-files --type=service); then
+    FALCO_UNIT=falco-bpf.service
     sudo systemctl enable --now falco-bpf.service
     log "✅ Falco (bpf) enabled and started."
 else
@@ -61,6 +63,7 @@ else
     # systemd refuses to enable linked units, so resolve the target (#141).
     RESOLVED="$(systemctl show --value -p Id falco.service 2>/dev/null || echo falco.service)"
     [[ -n "$RESOLVED" ]] || RESOLVED="falco.service"
+    FALCO_UNIT="$RESOLVED"
     if sudo systemctl enable --now "$RESOLVED"; then
         log "✅ Falco ($RESOLVED) enabled and started."
     else
@@ -81,6 +84,9 @@ if [ -f "$DIR/../security/config/falco_rules_local.yaml" ]; then
         sudo rm -f /etc/falco/falco_rules_local.yaml
         log "Removed /etc/falco/falco_rules_local.yaml, an older version of this script wrote it and Falco never read it."
     fi
-    sudo systemctl restart falco-modern-bpf.service falco-bpf.service falco.service 2>/dev/null || true
+    # Only the unit enabled above: restart starts a unit that is not
+    # running (systemctl(1)), and the driver units of the package carry no
+    # Conflicts=, so naming the others would start a second driver.
+    sudo systemctl restart "$FALCO_UNIT" 2>/dev/null || true
     log "✅ Custom Falco rules deployed."
 fi

@@ -84,10 +84,8 @@ run_installer_with_units() {
     grep -qx "systemctl enable --now $enabled" "$CALLS"
     run grep '^systemctl restart' "$CALLS"
     echo "restart: $output"
-    # PIN: the restart names all three driver unit names whatever the
-    # installer enabled, so it starts falco-bpf.service where the package
-    # ships it.
-    [ "$output" = "systemctl restart falco-modern-bpf.service falco-bpf.service falco.service" ]
+    # The restart names the enabled unit and no other driver.
+    [ "$output" = "systemctl restart $enabled" ]
     # The restart is the last call, after the rules are in place.
     [ "$(tail -n 1 "$CALLS")" = "$output" ]
   done
