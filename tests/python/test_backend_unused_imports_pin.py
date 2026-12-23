@@ -6,13 +6,8 @@ defect: _report_path needs pwd to find the invoking user's home under sudo
 """
 
 import importlib
-import sys
-from pathlib import Path
-
-REPO_ROOT = Path(__file__).resolve().parents[2]
-sys.path.insert(0, str(REPO_ROOT / "backend"))
 
 
 def test_backend_does_not_import_unused_shlex():
-    backend = importlib.import_module("linux_setup_backend")
+    backend = importlib.import_module("backend.linux_setup_backend")
     assert not hasattr(backend, "shlex")

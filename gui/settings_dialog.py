@@ -8,15 +8,11 @@ old -> new and require explicit confirmation before SetSettings
 
 import asyncio
 import json
-import sys
-from pathlib import Path
 
 from PySide6 import QtWidgets, QtCore
 
-# backend/ is not a package; make its settings module importable.
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "backend"))
-import settings as settings_store  # noqa: E402
-from . import settings_logic  # noqa: E402
+from backend import settings as settings_store
+from . import settings_logic
 
 
 class SettingsDialog(QtWidgets.QDialog):
@@ -26,7 +22,9 @@ class SettingsDialog(QtWidgets.QDialog):
         self.setWindowTitle("Settings")
         self.resize(560, 480)
         self.user = settings_store.user_store()
-        self.system_values = {}
+        # None until the daemon returned the system settings; while it is
+        # None the System tab shows no values and saves nothing.
+        self.system_values = None
 
         layout = QtWidgets.QVBoxLayout(self)
         self.tabs = QtWidgets.QTabWidget()
@@ -76,6 +74,9 @@ class SettingsDialog(QtWidgets.QDialog):
     def _build_system_tab(self):
         tab = QtWidgets.QWidget()
         form = QtWidgets.QFormLayout(tab)
+        self.w_system_state = QtWidgets.QLabel(settings_logic.SYSTEM_LOADING)
+        self.w_system_state.setWordWrap(True)
+        form.addRow(self.w_system_state)
         self.w_updates = QtWidgets.QCheckBox("Automatic security updates")
         form.addRow(self.w_updates)
         self.w_timer = QtWidgets.QComboBox()
@@ -92,13 +93,25 @@ class SettingsDialog(QtWidgets.QDialog):
         note = QtWidgets.QLabel("System changes need consent + authentication.")
         note.setWordWrap(True)
         form.addRow(note)
+        # The fields take input only once the current values are shown.
+        self._system_fields = (self.w_updates, self.w_timer, self.w_mail,
+                               self.w_allowlist, self.w_listeners)
+        for field in self._system_fields:
+            field.setEnabled(False)
         self.tabs.addTab(tab, "System")
 
     async def _load_system(self):
         try:
-            self.system_values = await self.client.get_settings()
-        except Exception:
-            self.system_values = dict(settings_store.SYSTEM_DEFAULTS)
+            values = await self.client.get_settings()
+        except Exception as e:
+            # A refused or cancelled authentication arrives here as a D-Bus
+            # error: say so instead of showing values that were not read.
+            self.w_system_state.setText(settings_logic.system_load_failed(e))
+            return
+        self.system_values = values
+        self.w_system_state.setVisible(False)
+        for field in self._system_fields:
+            field.setEnabled(True)
         self.w_updates.setChecked(self.system_values.get("updates.auto", True))
         self.w_timer.setCurrentText(self.system_values.get("timer.schedule", "daily-07:00"))
         self.w_mail.setText(self.system_values.get("mail.recipient", ""))
