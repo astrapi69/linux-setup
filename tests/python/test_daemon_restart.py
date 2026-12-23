@@ -8,16 +8,11 @@ after it has answered its caller.
 
 import asyncio
 import json
-import sys
-from pathlib import Path
 
 import pytest
 
-REPO_ROOT = Path(__file__).resolve().parents[2]
-sys.path.insert(0, str(REPO_ROOT / "backend"))
-
-import auth  # noqa: E402
-import linux_setupd  # noqa: E402
+from backend import auth
+from backend import linux_setupd
 
 PLAN = {"mode": "plan", "profile": "desktop", "actions": []}
 META = {"ok": True, "mode": "harden", "returncode": 0, "findings": []}

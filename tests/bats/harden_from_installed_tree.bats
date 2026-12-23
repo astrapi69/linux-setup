@@ -77,7 +77,8 @@ install_tree() {
   echo "$output" | tail -n 15
   [ "$status" -eq 0 ]
   local file
-  for file in backend/linux_setupd.py backend/auth.py scripts/provision-security.sh \
+  for file in backend/linux_setupd.py backend/auth.py backend/dbus-interfaces/org.astrapi.LinuxSetup1.xml \
+    scripts/provision-security.sh \
     scripts/common.sh scripts/verify-security-json.sh security/config/sysctl-hardening.conf gui/consent.py; do
     cmp "$REPO_ROOT/$file" "$LS_BASE/$file"
   done
@@ -94,6 +95,7 @@ install_tree() {
   # the trees it copies as a whole (backend, scripts, security, gui).
   [ -f "$LS_BASE/packaging/polkit/org.astrapi.linux-setup.policy" ]
   [ -f "$LS_BASE/packaging/dbus/org.astrapi.LinuxSetup1.conf" ]
+  [ -f "$LS_BASE/packaging/daemon-requirements.txt" ]
   [ -f "$LS_BASE/etc/logrotate.d/linux-setup" ]
   [ "$(stat -c '%U' "$LS_BASE/packaging/polkit/org.astrapi.linux-setup.policy")" = "root" ]
 }

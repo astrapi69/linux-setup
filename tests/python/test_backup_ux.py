@@ -2,15 +2,13 @@
 
 import asyncio
 import json
-import sys
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
-REPO_ROOT = Path(__file__).resolve().parents[2]
-sys.path.insert(0, str(REPO_ROOT / "backend"))
+from backend import linux_setup_backend as backend
+from backend import linux_setupd
 
-import linux_setup_backend as backend  # noqa: E402
-import linux_setupd  # noqa: E402
+REPO_ROOT = Path(__file__).resolve().parents[2]
 
 
 def test_read_backup_returns_path_and_content(tmp_path, monkeypatch):
@@ -34,6 +32,12 @@ def test_read_backup_missing_file(tmp_path, monkeypatch):
 
 
 def test_daemon_read_backup_delegates(monkeypatch):
+    from backend import auth
+
+    async def allow(bus, action_id=auth.ACTION_ID):
+        return True
+
+    monkeypatch.setattr(auth, "require_authorization", allow)
     monkeypatch.setattr(linux_setupd, "read_backup", lambda name: {"path": "/x", "content": "y"})
     svc = linux_setupd.LinuxSetupService(bus=None)
 

@@ -4,7 +4,6 @@ RL-002: pin the FIXED behaviour.
 """
 
 import os
-import sys
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -12,8 +11,8 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 
 def test_a3_usb_validation_no_os_system(tmp_path, monkeypatch):
     """create_live_usb_dryrun.py validates USB target and uses subprocess list args."""
-    sys.path.insert(0, str(REPO_ROOT / "py_script"))
-    import create_live_usb_dryrun as m  # noqa: E402
+    # py_script/ has no __init__.py: a namespace package below the root (PEP 420).
+    from py_script import create_live_usb_dryrun as m
 
     # is_removable_usb exists
     assert hasattr(m, "is_removable_usb"), "is_removable_usb() must be defined"

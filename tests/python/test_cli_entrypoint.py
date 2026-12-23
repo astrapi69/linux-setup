@@ -12,7 +12,6 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 
 
 def test_backend_importable_as_package():
-    sys.path.insert(0, str(REPO_ROOT))
     import backend.linux_setup_cli as cli
 
     assert hasattr(cli, "main")

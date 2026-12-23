@@ -6,7 +6,7 @@ provisioning runs here. Defect-specific tests live with their fix PRs.
 
 import json
 
-import linux_setup_backend as backend
+from backend import linux_setup_backend as backend
 
 
 def _isolate_dirs(tmp_path, monkeypatch):
