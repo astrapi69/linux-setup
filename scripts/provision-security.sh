@@ -131,6 +131,49 @@ fi
 source "$PROFILE_FILE"
 log "Profile: $PROFILE (falco=$ENABLE_FALCO aide=$ENABLE_AIDE outgoing=$UFW_DEFAULT_OUTGOING)"
 
+# --- setup steps that harden skips when their effect is there (issue #151).
+# A security check always runs fresh; a setup step may be skipped when its
+# effect is already present. The paths and the limit are seams for tests.
+#
+# apt update: apt touches update-success-stamp after every successful
+# update, through APT::Update::Post-Invoke-Success in
+# /etc/apt/apt.conf.d/15update-stamp (package update-notifier-common).
+# Without that file the newest list in the lists directory gives the age;
+# apt dates a downloaded list with the server's time, so that age errs
+# towards one update too many. No lists at all are not fresh.
+APT_UPDATE_STAMP="${LS_APT_UPDATE_STAMP:-/var/lib/apt/periodic/update-success-stamp}"
+APT_LISTS_DIR="${LS_APT_LISTS_DIR:-/var/lib/apt/lists}"
+APT_LISTS_MAX_AGE="${LS_APT_LISTS_MAX_AGE:-21600}"
+[[ "$APT_LISTS_MAX_AGE" =~ ^(0|[1-9][0-9]*)$ ]] \
+  || die "LS_APT_LISTS_MAX_AGE must be a number of seconds, not: $APT_LISTS_MAX_AGE"
+# rkhunter --propupd: rkhunter keeps the file properties it compares in
+# rkhunter.dat below its DBDIR (/etc/rkhunter.conf: DBDIR=/var/lib/rkhunter/db);
+# dpkg rewrites its status file whenever a package changes.
+RKHUNTER_DAT="${LS_RKHUNTER_DAT:-/var/lib/rkhunter/db/rkhunter.dat}"
+DPKG_STATUS="${LS_DPKG_STATUS:-/var/lib/dpkg/status}"
+
+# "<n> <unit>" or "<n> <unit>s".
+count_text() {
+  if [[ "$1" == "1" ]]; then printf '1 %s\n' "$2"; else printf '%s %ss\n' "$1" "$2"; fi
+}
+
+# A limit in seconds as words, in whole hours or minutes where it has them.
+limit_text() {
+  local s="$1"
+  if (( s > 0 && s % 3600 == 0 )); then
+    count_text $((s / 3600)) hour
+  elif (( s > 0 && s % 60 == 0 )); then
+    count_text $((s / 60)) minute
+  else
+    count_text "$s" second
+  fi
+}
+
+# An age in seconds as words, in minutes from one minute on.
+age_text() {
+  if (( $1 >= 60 )); then count_text $(($1 / 60)) minute; else count_text "$1" second; fi
+}
+
 # UFW reads its own sysctl file (IPT_SYSCTL in /etc/default/ufw, by default
 # /etc/ufw/sysctl.conf) when it starts the firewall, and that file overrides
 # /etc/sysctl.d (ufw-framework(8), KERNEL PARAMETERS). It ships
@@ -194,6 +237,13 @@ if [[ "$MODE" == "plan" ]]; then
   for p in "${PLAN_PKGS[@]}"; do
     if ! pkg_installed "$p"; then plan_add package "$p" install ""; fi
   done
+  # The steps harden runs only when their effect is not there, and the
+  # scans it leaves to audit (issue #151). Fixed texts: the daemon binds
+  # the consent to this plan, which must not change with the clock.
+  plan_add package-lists "apt update" conditional "only when the package lists are older than $(limit_text "$APT_LISTS_MAX_AGE"); when the install fails with lists that were not updated, apt update runs and the install is tried again"
+  plan_add database rkhunter-properties conditional "rkhunter --propupd, only when packages changed since the last one or there is no property database yet"
+  plan_add scan lynis not-run "harden does not scan; audit runs Lynis"
+  plan_add scan chkrootkit not-run "harden does not scan; audit runs chkrootkit, a quick audit leaves it out"
 
   plan_config() {
     local src="$1" dst="$2"
@@ -286,10 +336,68 @@ json_set "profile" "$PROFILE"
 json_set "mode" "$MODE"
 
 # --- packages
+# Every package harden installs, in one call.
+apt_install_packages() {
+  apt install -y lynis rkhunter chkrootkit ufw fail2ban lsof iproute2 logrotate mailutils auditd audispd-plugins unattended-upgrades apt-listchanges apparmor apparmor-utils jq python3-venv curl gnupg
+}
+
+# Set APT_LISTS_AGE to the age of the package lists in seconds and
+# APT_LISTS_AGE_FROM to the file it was read from; both stay empty when
+# there are no lists.
+apt_lists_age() {
+  APT_LISTS_AGE=""
+  APT_LISTS_AGE_FROM=""
+  local mtime="" from="" newest=""
+  if [[ -f "$APT_UPDATE_STAMP" ]]; then
+    mtime="$(stat -c %Y -- "$APT_UPDATE_STAMP" 2>/dev/null || true)"
+    from="$APT_UPDATE_STAMP"
+  elif [[ -d "$APT_LISTS_DIR" ]]; then
+    # The lists themselves: apt's lock file and the partial directory are
+    # none. %T@ is the modification time in seconds with a fractional part
+    # (find(1)).
+    newest="$(find "$APT_LISTS_DIR" -maxdepth 1 -type f ! -name lock -printf '%T@ %p\n' 2>/dev/null \
+      | sort -n | tail -n 1 || true)"
+    mtime="${newest%%.*}"
+    from="${newest#* }"
+  fi
+  [[ "$mtime" =~ ^[0-9]+$ ]] || return 0
+  APT_LISTS_AGE=$(( $(date +%s) - mtime ))
+  APT_LISTS_AGE_FROM="$from"
+}
+
+# True when the package lists are younger than the limit. Says whether apt
+# update runs or is skipped, and why.
+apt_lists_fresh() {
+  apt_lists_age
+  local limit
+  limit="$(limit_text "$APT_LISTS_MAX_AGE")"
+  if [[ -z "$APT_LISTS_AGE" ]]; then
+    log "apt update runs: no package lists found (neither $APT_UPDATE_STAMP nor a list in $APT_LISTS_DIR)"
+    return 1
+  fi
+  if (( APT_LISTS_AGE < 0 )); then
+    log "apt update runs: the package lists are dated in the future ($APT_LISTS_AGE_FROM), which does not count as fresh"
+    return 1
+  fi
+  if (( APT_LISTS_AGE >= APT_LISTS_MAX_AGE )); then
+    log "apt update runs: the package lists are $(age_text "$APT_LISTS_AGE") old, the limit is $limit (age of $APT_LISTS_AGE_FROM)"
+    return 1
+  fi
+  log "apt update skipped: the package lists are $(age_text "$APT_LISTS_AGE") old, the limit is $limit (age of $APT_LISTS_AGE_FROM)"
+}
+
+# apt update runs only when the package lists are not fresh (issue #151).
+# When the install fails after a skipped update, for a package the older
+# lists do not know, apt update runs once and the install is tried again; a
+# failure then ends the run, as a failed install always did.
 install_apt() {
   export DEBIAN_FRONTEND=noninteractive
+  if apt_lists_fresh; then
+    apt_install_packages && return 0
+    warn "apt install failed with package lists that were not updated; running apt update and installing again"
+  fi
   apt update -y
-  apt install -y lynis rkhunter chkrootkit ufw fail2ban lsof iproute2 logrotate mailutils auditd audispd-plugins unattended-upgrades apt-listchanges apparmor apparmor-utils jq python3-venv curl gnupg
+  apt_install_packages
 }
 
 # --- firewall and remote access
@@ -700,10 +808,20 @@ EOF
     log "Updating rkhunter signatures"
     rkhunter --update || true
   fi
-  rkhunter --propupd || true
-
-  log "Quick chkrootkit run (non-fatal, bounded — chkdirs can block, issue #147)"
-  timeout 120 chkrootkit || true
+  # rkhunter compares files with the properties --propupd stored, and
+  # --propupd takes every file as it is now as genuine (rkhunter(8)). So it
+  # runs only when packages changed since the last one, that is when dpkg's
+  # status file is newer than the property database, or when there is none
+  # (issue #151).
+  if [[ ! -s "$RKHUNTER_DAT" ]]; then
+    log "rkhunter --propupd runs: no property database yet ($RKHUNTER_DAT)"
+    rkhunter --propupd || true
+  elif [[ "$DPKG_STATUS" -nt "$RKHUNTER_DAT" ]]; then
+    log "rkhunter --propupd runs: packages changed since the last one ($DPKG_STATUS is newer than $RKHUNTER_DAT)"
+    rkhunter --propupd || true
+  else
+    log "rkhunter --propupd skipped: no package changed since the last one ($DPKG_STATUS is not newer than $RKHUNTER_DAT)"
+  fi
 
   # AIDE baseline, last: every step above that writes below /etc and /usr is
   # done. It records what the check says against the old baseline, then
@@ -768,7 +886,18 @@ if [[ "$MODE" == "audit" || "$MODE" == "harden" ]]; then
   fi
 fi
 
-# --- Lynis audit (read-only; audit and harden modes only)
+# --- The scanners, Lynis and chkrootkit, run in audit mode only (issue
+# #151). harden is provisioning plus the fast look at its own result (the
+# firewall state, the baseline check, the process check); a scan there
+# takes minutes, and a time limit on it would show old findings or none.
+# Before, the findings of a harden run held Lynis' warnings: the run says
+# where they went, so a shorter list is not taken for an improvement.
+if [[ "$MODE" == "harden" ]]; then
+  log "Lynis and chkrootkit do not run in harden: run audit for their findings (provision-security.sh audit)"
+  json_append "findings" '{"id":"scan.not_run_in_harden","title":"Lynis and chkrootkit did not run: harden does not scan, run audit for their findings","severity":"info","status":"ok","source":"scan"}'
+fi
+
+# --- Lynis audit (read-only; audit mode only)
 #
 # Lynis writes its results to a report file, one line per item:
 #   warning[]=<test id>|<message>|<details>|<solution>|
@@ -797,7 +926,7 @@ lynis_findings() {
   ' "$1"
 }
 
-if [[ "$MODE" == "audit" || "$MODE" == "harden" ]]; then
+if [[ "$MODE" == "audit" ]]; then
   log "Running Lynis audit"
   LYNIS_MARK="$(mktemp)"
   lynis audit system --quick || true
@@ -828,6 +957,18 @@ if [[ "$MODE" == "audit" || "$MODE" == "harden" ]]; then
     json_append "findings" '{"id":"lynis.no_report","title":"Lynis left no report in this run, its findings are missing","severity":"medium","status":"unfixed","source":"lynis"}'
   fi
   rm -f "$LYNIS_MARK"
+fi
+
+# --- chkrootkit (read-only; audit mode only). Its output goes to the run's
+# log. Bounded, because its chkdirs check can block (issue #147). A quick
+# audit (--quick) leaves it out.
+if [[ "$MODE" == "audit" ]]; then
+  if [[ "$QUICK" == "true" ]]; then
+    log "Quick audit: chkrootkit left out (an audit without --quick runs it)"
+  else
+    log "Running chkrootkit (non-fatal, bounded to 120 seconds: chkdirs can block, issue #147)"
+    timeout 120 chkrootkit || true
+  fi
 fi
 
 # --- Process snapshot check (read-only; audit and harden modes only) — issue #58
