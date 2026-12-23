@@ -1,7 +1,8 @@
 #!/usr/bin/env bats
 # Where the report of a run goes and who writes it. The copy in the home of
 # the invoking user is that user's own file (issue #130). Without an
-# invoking user the report goes to root's home, written by root.
+# invoking user the report goes to root's home, written by root, and root
+# writes no copy below a home that is not root's alone.
 # Runs under sudo on the disposable CI runner with a stubbed PATH, like
 # report_ownership.bats; the invoking user is the runner's own user. HOME
 # is /root as the daemon sets it for its caller. Skipped everywhere else,
@@ -60,6 +61,8 @@ copy_failed_findings() {
   [ -r "$REPORT_DIR/latest.md" ]
   grep -qx '# Linux-Setup Security Report' "$REPORT_DIR/latest.md"
   [ "$(copy_failed_findings)" -eq 0 ]
+  # The run keeps the same report beside its log and JSON.
+  sudo cmp "${RUN_JSON%.json}.md" "$REPORT_DIR/latest.md"
 }
 
 @test "a link at latest.md leaves the file it points to as it was" {
@@ -68,10 +71,13 @@ copy_failed_findings() {
   mkdir -p "$REPORT_DIR"
   ln -s "$MARKS/marker" "$REPORT_DIR/latest.md"
   audit
-  # PIN
-  grep -qx '# Linux-Setup Security Report' "$MARKS/marker"
-  # PIN
-  [ "$(stat -c '%U %a' "$MARKS/marker")" = "$ME 644" ]
+  [ "$(cat "$MARKS/marker")" = "marker" ]
+  [ "$(stat -c '%U:%G %a' "$MARKS/marker")" = "root:root 644" ]
+  # The report takes the place of the link, as a file of the user.
+  [ ! -L "$REPORT_DIR/latest.md" ]
+  [ "$(stat -c '%U' "$REPORT_DIR/latest.md")" = "$ME" ]
+  sudo cmp "${RUN_JSON%.json}.md" "$REPORT_DIR/latest.md"
+  [ "$(copy_failed_findings)" -eq 0 ]
 }
 
 @test "a link in place of the report directory leaves the directory it points to as it was" {
@@ -79,10 +85,17 @@ copy_failed_findings() {
   ln -s "$MARKS/rootdir" "$REPORT_DIR"
   audit
   [ "$(stat -c '%U:%G %a' "$MARKS/rootdir")" = "root:root 755" ]
-  # PIN
-  sudo test -f "$MARKS/rootdir/latest.md"
-  # PIN
-  [ "$(copy_failed_findings)" -eq 0 ]
+  [ -z "$(sudo find "$MARKS/rootdir" -mindepth 1 -print -quit)" ]
+  # The user may not write there, so there is no copy: the run says so
+  # in a finding, goes on to its end, and keeps the report beside its log.
+  [[ "$output" == *"The report could not be written to $REPORT_DIR/latest.md as $ME"* ]]
+  [ "$(copy_failed_findings)" -eq 1 ]
+  [ "$(sudo jq -r '.findings[] | select(.id == "report.copy_failed") | "\(.severity) \(.status) \(.source)"' "$RUN_JSON")" = "low unfixed report" ]
+  sudo grep -qx '# Linux-Setup Security Report' "${RUN_JSON%.json}.md"
+}
+
+@test "logrotate removes the run's report with its log and JSON" {
+  grep -qx '/var/log/linux-setup/provision-security_\*\.md {' "$REPO_ROOT/etc/logrotate.d/linux-setup"
 }
 
 @test "without an invoking user the report goes to root's home, written by root" {
@@ -94,6 +107,7 @@ copy_failed_findings() {
     audit $env_args
     [ "$(sudo stat -c '%U' /root/linux-setup-report/latest.md)" = "root" ]
     sudo grep -qx '# Linux-Setup Security Report' /root/linux-setup-report/latest.md
+    sudo cmp "${RUN_JSON%.json}.md" /root/linux-setup-report/latest.md
     [ ! -e "$REPORT_DIR/latest.md" ]
     [ "$(copy_failed_findings)" -eq 0 ]
   done
@@ -105,10 +119,11 @@ copy_failed_findings() {
   mkdir "$home"
   AUDIT_HOME="$home"
   audit -u SUDO_USER
-  # PIN
-  [ "$(sudo stat -c '%U' "$home/linux-setup-report")" = "root" ]
-  # PIN
-  sudo grep -qx '# Linux-Setup Security Report' "$home/linux-setup-report/latest.md"
-  # PIN
-  [ "$(copy_failed_findings)" -eq 0 ]
+  # Nothing appears below that home; the run says so in a finding, goes
+  # on to its end, and keeps the report beside its log.
+  [ -z "$(sudo find "$home" -mindepth 1 -print -quit)" ]
+  [[ "$output" == *"The report could not be written to $home/linux-setup-report/latest.md; it is in "* ]]
+  [ "$(copy_failed_findings)" -eq 1 ]
+  [ "$(sudo jq -r '.findings[] | select(.id == "report.copy_failed") | "\(.severity) \(.status) \(.source)"' "$RUN_JSON")" = "low unfixed report" ]
+  sudo grep -qx '# Linux-Setup Security Report' "${RUN_JSON%.json}.md"
 }

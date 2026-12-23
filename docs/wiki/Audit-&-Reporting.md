@@ -29,6 +29,7 @@ JSON reports automatically.
 | Report | Path |
 |--------|------|
 | Human-readable run report | `~/linux-setup-report/latest.md` |
+| The same report, one file per run | `/var/log/linux-setup/provision-security_*.md` |
 | Provision run JSON | `/var/log/linux-setup/provision-security_*.json` |
 | Verification JSON | `~/tmp/linux_setup_security_report.json` |
 | Process check JSON | `~/tmp/linux_setup_processes_report.json` |
@@ -36,6 +37,13 @@ JSON reports automatically.
 | Compliance JSON | `~/tmp/linux_setup_compliance_report.json` |
 | Daily timer logs | `/var/log/linux-setup/security_check_*.log` |
 | Backend state / report | `/var/lib/linux-setup/state/latest.json`, `/var/lib/linux-setup/reports/latest.md` |
+
+`~` is the home of the user who started the run through sudo or the GUI,
+and that user writes the copy there. A run from a root shell without such
+a user writes the copy to root's `$HOME`, and only when that directory and
+every directory above it belong to root and only root may change them;
+otherwise the run records the finding `report.copy_failed` and the report
+stays in `/var/log/linux-setup/`.
 
 ## View Latest
 

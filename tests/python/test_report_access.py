@@ -41,9 +41,12 @@ def test_daemon_resolves_caller_uid_for_report_home():
     assert "_caller_env" in src
 
 
-def test_provision_chowns_the_report_file():
+def test_provision_writes_the_report_copy_as_the_invoking_user():
+    # The copy in the invoking user's home is that user's own file: a
+    # process with the user's ids writes it, root hands nothing over.
     src = (REPO_ROOT / "scripts" / "provision-security.sh").read_text(encoding="utf-8")
-    assert 'chown "${SUDO_USER:-root}":"${SUDO_USER:-root}" "$SUMMARY_MD"' in src
+    assert 'setpriv --reuid="$REPORT_UID" --regid="$REPORT_GID" --init-groups' in src
+    assert 'chown "${SUDO_USER:-root}"' not in src
 
 
 def test_gui_open_report_falls_back_to_backend_report():
