@@ -1,6 +1,7 @@
 """Tests for the final parity step (#75, #76, #78): AIDE check, compliance
 scan and rollback browser reachable from the GUI via the daemon."""
 
+import ast
 import asyncio
 import json
 import sys
@@ -126,5 +127,112 @@ def test_gui_wires_aide_compliance_backups():
     assert "client.compliance_scan" in src
     assert "client.list_backups" in src
     assert "client.restore_backup" in src
-    # restore must ask consent before calling the daemon
-    assert src.index("QMessageBox") < src.index("client.restore_backup")
+
+
+def _restore_consent_problems(src):
+    """Return what is wrong with the restore consent flow in `src`.
+
+    The flow: _confirm_restore shows the dialog, returns unless its exec()
+    result is accepted, and only then starts _restore_backup, the only place
+    that calls client.restore_backup. The source is parsed, not imported,
+    because PySide6 is not installed in CI.
+    """
+    tree = ast.parse(src)
+    functions = {
+        node.name: node
+        for node in ast.walk(tree)
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+    }
+
+    def calls(root, attr):
+        return [
+            n
+            for n in ast.walk(root)
+            if isinstance(n, ast.Call)
+            and isinstance(n.func, ast.Attribute)
+            and n.func.attr == attr
+        ]
+
+    confirm = functions.get("_confirm_restore")
+    if confirm is None:
+        return ["_confirm_restore is missing"]
+    problems = []
+
+    # The guard: a top-level `if <dialog>.exec() ...:` that ends in `return`.
+    guard_index = None
+    for i, stmt in enumerate(confirm.body):
+        if (
+            isinstance(stmt, ast.If)
+            and calls(stmt.test, "exec")
+            and isinstance(stmt.body[-1], ast.Return)
+        ):
+            guard_index = i
+            break
+    if guard_index is None:
+        problems.append("no `if <dialog>.exec() ...: return` guard in _confirm_restore")
+
+    # The restore starts only after the guard, and not inside it.
+    starts = [i for i, stmt in enumerate(confirm.body) if calls(stmt, "_restore_backup")]
+    if not starts:
+        problems.append("_confirm_restore never starts _restore_backup")
+    elif guard_index is None or min(starts) <= guard_index:
+        problems.append("_restore_backup is started before the dialog result was checked")
+
+    # No other way to reach the daemon's restore.
+    confirm_calls = {id(n) for n in calls(confirm, "_restore_backup")}
+    for n in calls(tree, "_restore_backup"):
+        if id(n) not in confirm_calls:
+            problems.append(f"_restore_backup is called outside _confirm_restore (line {n.lineno})")
+    restore = functions.get("_restore_backup")
+    inside_restore = {id(n) for n in calls(restore, "restore_backup")} if restore else set()
+    for n in calls(tree, "restore_backup"):
+        if id(n) not in inside_restore:
+            problems.append(f"client.restore_backup is called outside _restore_backup (line {n.lineno})")
+    return problems
+
+
+def test_restore_starts_only_after_the_dialog_was_accepted():
+    src = (REPO_ROOT / "gui" / "main_window.py").read_text(encoding="utf-8")
+    assert _restore_consent_problems(src) == []
+
+
+_CONSENT_OK = """
+class W:
+    def _confirm_restore(self, name, target, data):
+        box = make_box()
+        if box.exec() != OK:
+            return
+        asyncio.create_task(self._restore_backup(name, target))
+
+    async def _restore_backup(self, item, target):
+        await self.client.restore_backup(item, target)
+"""
+
+
+@pytest.mark.parametrize(
+    "broken, expected",
+    [
+        (
+            # restore started before the dialog's result is looked at
+            _CONSENT_OK.replace(
+                "        box = make_box()\n",
+                "        box = make_box()\n        asyncio.create_task(self._restore_backup(name, target))\n",
+            ),
+            "before the dialog result was checked",
+        ),
+        (
+            # the dialog is shown but its result is never checked
+            _CONSENT_OK.replace("        if box.exec() != OK:\n            return\n", "        box.exec()\n"),
+            "no `if <dialog>.exec()",
+        ),
+        (
+            # the daemon call is reachable without the dialog
+            _CONSENT_OK + "\n    def other(self):\n        self.client.restore_backup('x', 'y')\n",
+            "client.restore_backup is called outside _restore_backup",
+        ),
+    ],
+    ids=["restore-before-dialog-result", "dialog-result-unchecked", "daemon-call-outside"],
+)
+def test_restore_consent_check_detects_a_broken_flow(broken, expected):
+    assert _restore_consent_problems(_CONSENT_OK) == []
+    assert any(expected in p for p in _restore_consent_problems(broken))
