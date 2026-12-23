@@ -320,7 +320,7 @@ def test_version_is_answered_while_a_script_runs(svc, gates, method):
 
     version, first_ended = as_caller(run)
     assert version == linux_setupd.VERSION
-    assert first_ended is True  # PIN: the fix answers while the script still runs
+    assert first_ended is False
 
 
 @pytest.mark.parametrize("reader", READERS)
@@ -336,7 +336,7 @@ def test_a_method_that_starts_no_script_answers_while_a_script_runs(svc, gates, 
 
     result, first_ended = as_caller(run)
     assert result == "ran"
-    assert first_ended is True  # PIN: the fix answers while the script still runs
+    assert first_ended is False
 
 
 # --- one call of a guard at a time ---------------------------------------------
@@ -357,9 +357,9 @@ def test_a_call_whose_guard_is_taken_ends_with_in_progress_and_starts_nothing(
         return first_ended, result, started
 
     first_ended, result, started = as_caller(run)
-    assert first_ended is True  # PIN: the fix still runs the first call here
-    assert result == "ran"  # PIN: the fix ends the call with IN_PROGRESS
-    assert started == STARTS[second]  # PIN: the fix starts nothing
+    assert first_ended is False
+    assert result == linux_setupd.IN_PROGRESS
+    assert started == []
 
 
 @pytest.mark.parametrize("held, second", OTHER_GUARD)
@@ -379,7 +379,7 @@ def test_a_call_of_another_guard_runs_while_a_script_runs(svc, gates, held, seco
     result, started, first_ended = as_caller(run)
     assert result == "ran"
     assert started == STARTS[second]
-    assert first_ended is True  # PIN: the fix answers while the first script still runs
+    assert first_ended is False
 
 
 # --- a guard is released however its call ends -----------------------------------
@@ -433,7 +433,7 @@ def test_of_two_harden_calls_after_one_preview_one_runs_the_script(svc, gates, a
 
     reply, second = as_caller(run)
     assert reply["ok"] is True
-    assert second == linux_setupd.PLAN_CHANGED  # PIN: the fix ends it with IN_PROGRESS
+    assert second == linux_setupd.IN_PROGRESS
     assert [args[0] for args in gates["run_provision"].calls] == ["harden"]
 
 
@@ -451,8 +451,8 @@ def test_no_run_starts_between_a_harden_and_the_restart_it_asks_for(svc, gates, 
 
     harden, before_the_restart, after_the_restart = as_caller(run)
     assert harden == "ran"
-    assert before_the_restart == "ran"  # PIN: the fix ends it with IN_PROGRESS
+    assert before_the_restart == linux_setupd.IN_PROGRESS
     assert after_the_restart == "ran"
     runs = [args[0] for args in gates["run_provision"].calls]
-    assert runs == ["harden", "audit", "audit"]  # PIN: the fix runs one audit
-    assert restarts.asked_after == [["harden", "audit"]]  # PIN: the fix asks after the harden run
+    assert runs == ["harden", "audit"]
+    assert restarts.asked_after == [["harden"]]
