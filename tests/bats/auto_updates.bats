@@ -18,19 +18,22 @@ setup() {
 }
 
 teardown() {
-  if [[ -f /etc/apt/apt.conf.d/20auto-upgrades ]]; then
+  # Only the CI runner is disposable; a skipped test must not delete a real file.
+  if [ -n "${GITHUB_ACTIONS:-}" ] && [[ -f /etc/apt/apt.conf.d/20auto-upgrades ]]; then
     sudo rm -f /etc/apt/apt.conf.d/20auto-upgrades
   fi
   rm -rf "$STUB"
 }
 
 @test "harden installs unattended-upgrades" {
+  [ -n "${GITHUB_ACTIONS:-}" ] || skip "runs as root, only on the CI runner"
   run sudo env PATH="$STUB:$PATH" bash "$REPO_ROOT/scripts/provision-security.sh" harden
   [ "$status" -eq 0 ]
   grep "^apt install" "$CALLS" | grep -q "unattended-upgrades"
 }
 
 @test "harden enables periodic updates and unattended upgrade" {
+  [ -n "${GITHUB_ACTIONS:-}" ] || skip "runs as root, only on the CI runner"
   run sudo env PATH="$STUB:$PATH" bash "$REPO_ROOT/scripts/provision-security.sh" harden
   [ "$status" -eq 0 ]
   [ -f /etc/apt/apt.conf.d/20auto-upgrades ]

@@ -7,6 +7,7 @@
 # Runs under sudo on the disposable CI runner with a stubbed PATH.
 
 setup() {
+  [ -n "${GITHUB_ACTIONS:-}" ] || skip "runs as root, only on the CI runner"
   REPO_ROOT="$(cd "$BATS_TEST_DIRNAME/../.." && pwd)"
   STUB="$(mktemp -d)"
   CALLS="$STUB/calls.log"
@@ -51,6 +52,9 @@ EOF
 }
 
 teardown() {
+  # ORIG is set only after setup saved the real sshd_config; without it
+  # nothing was changed and nothing may be restored.
+  [ -n "${ORIG:-}" ] || return 0
   sudo cp -a "$ORIG" /etc/ssh/sshd_config
   sudo rm -f /etc/ssh/sshd_config.bak.2026-01-01_*
   sudo rm -f /var/backups/linux-setup/sshd_config_2026-01-01_*

@@ -23,11 +23,14 @@ setup() {
 }
 
 teardown() {
-  if [[ -f /etc/apt/apt.conf.d/20auto-upgrades ]]; then
-    sudo rm -f /etc/apt/apt.conf.d/20auto-upgrades
+  # Only the CI runner is disposable; a skipped test must not delete real files.
+  if [ -n "${GITHUB_ACTIONS:-}" ]; then
+    if [[ -f /etc/apt/apt.conf.d/20auto-upgrades ]]; then
+      sudo rm -f /etc/apt/apt.conf.d/20auto-upgrades
+    fi
+    sudo rm -rf /etc/systemd/system/security-check.timer.d
+    sudo rm -f "$STUB/security.env"
   fi
-  sudo rm -rf /etc/systemd/system/security-check.timer.d
-  sudo rm -f "$STUB/security.env"
   rm -rf "$STUB"
 }
 
@@ -67,6 +70,7 @@ EOF
 }
 
 @test "harden applies updates.auto=false" {
+  [ -n "${GITHUB_ACTIONS:-}" ] || skip "runs as root, only on the CI runner"
   printf '{"updates.auto": false}' > "$SETTINGS"
   run sudo env PATH="$STUB:$PATH" LS_SETTINGS_FILE="$SETTINGS" \
     bash "$REPO_ROOT/scripts/provision-security.sh" harden
@@ -75,6 +79,7 @@ EOF
 }
 
 @test "harden applies timer.schedule=weekly-sun-03:00" {
+  [ -n "${GITHUB_ACTIONS:-}" ] || skip "runs as root, only on the CI runner"
   printf '{"timer.schedule": "weekly-sun-03:00"}' > "$SETTINGS"
   run sudo env PATH="$STUB:$PATH" LS_SETTINGS_FILE="$SETTINGS" \
     bash "$REPO_ROOT/scripts/provision-security.sh" harden
@@ -84,6 +89,7 @@ EOF
 }
 
 @test "harden applies mail.recipient to security.env" {
+  [ -n "${GITHUB_ACTIONS:-}" ] || skip "runs as root, only on the CI runner"
   printf '{"mail.recipient": "a@b.c"}' > "$SETTINGS"
   run sudo env PATH="$STUB:$PATH" LS_SETTINGS_FILE="$SETTINGS" LS_SECURITY_ENV="$STUB/security.env" \
     bash "$REPO_ROOT/scripts/provision-security.sh" harden

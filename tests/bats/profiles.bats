@@ -20,13 +20,15 @@ setup() {
 }
 
 teardown() {
-  if [[ -f /etc/default/linux-setup ]] && grep -q "LS_PROFILE" /etc/default/linux-setup; then
+  # Only the CI runner is disposable; a skipped test must not delete a real file.
+  if [ -n "${GITHUB_ACTIONS:-}" ] && [[ -f /etc/default/linux-setup ]] && grep -q "LS_PROFILE" /etc/default/linux-setup; then
     sudo rm -f /etc/default/linux-setup
   fi
   rm -rf "$STUB"
 }
 
 run_harden() {
+  [ -n "${GITHUB_ACTIONS:-}" ] || skip "runs as root, only on the CI runner"
   run sudo env PATH="$STUB:$PATH" bash "$REPO_ROOT/scripts/provision-security.sh" harden --profile "$1"
 }
 
