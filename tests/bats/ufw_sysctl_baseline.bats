@@ -89,7 +89,8 @@ teardown() {
   sudo rm -f /etc/dbus-1/system.d/org.astrapi.LinuxSetup1.conf
   sudo rm -f /etc/systemd/system/linux-setupd.service
   sudo rm -rf /usr/local/lib/linux-setup/backend
-  rm -rf "$STUB"
+  # The backup directory is created by root.
+  sudo rm -rf "$STUB"
 }
 
 # Runs provision-security.sh with UFW's file and the backup directory moved
