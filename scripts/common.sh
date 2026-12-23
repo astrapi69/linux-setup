@@ -97,6 +97,21 @@ SERVICES=(
 
 BINARIES=(falco lynis rkhunter chkrootkit ufw fail2ban-client auditctl ss lsof mail)
 
+# What an earlier layout of this project put on a system outside its code
+# tree: a weekly audit timer and its service, and the two launchers in
+# /usr/bin that its units started (issue #69 removed the design from the
+# repository). harden stops and disables the units, then backs up and
+# removes exactly these files; audit and plan name them. The tree itself
+# (EARLIER_LAYOUT_TREE) is reported only: the user removes it.
+EARLIER_LAYOUT_UNITS=(linux-setup-audit.timer linux-setup-audit.service)
+EARLIER_LAYOUT_FILES=(
+  /etc/systemd/system/linux-setup-audit.timer
+  /etc/systemd/system/linux-setup-audit.service
+  /usr/bin/linux-setup-backend
+  /usr/bin/linux-setupd
+)
+EARLIER_LAYOUT_TREE=/opt/linux-setup
+
 # backup_config <path>: copy a config file to the backup dir before it is
 # changed (issue #70). Prints the created backup path; missing files are
 # skipped silently. LS_BACKUP_DIR overrides the location (test seam).

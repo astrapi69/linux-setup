@@ -102,13 +102,24 @@ earlier_disable_calls() {
 @test "harden stops, disables, backs up and removes the earlier units and launchers" {
   install_earlier_units
   provision harden --profile minimal
-  local f
+  local f backup
   for f in "${EARLIER_FILES[@]}"; do
-    # PIN: harden leaves the file in place.
-    sudo test -f "$f"
+    [ ! -e "$f" ]
+    [ ! -L "$f" ]
+    # The backup holds the file as it was.
+    backup="$(sudo find "$BACKUPS" -maxdepth 1 -name "$(basename "$f")_*" -print -quit)"
+    [ -n "$backup" ]
+    sudo cmp "$FIXTURES/$(basename "$f")" "$backup"
   done
-  # PIN: harden does not stop or disable the earlier units.
-  [ "$(earlier_disable_calls)" -eq 0 ]
+  grep -qx 'systemctl disable --now linux-setup-audit.timer' "$CALLS"
+  grep -qx 'systemctl disable --now linux-setup-audit.service' "$CALLS"
+  # One reload once the files are gone, before the next systemctl call.
+  [ "$(awk 'found { print; exit } /^systemctl disable --now linux-setup-audit\.service$/ { found = 1 }' "$CALLS")" = "systemctl daemon-reload" ]
+  [ "$(awk '/^systemctl disable --now linux-setup-audit\.service$/ { found = 1; next }
+            found && /^systemctl daemon-reload$/ { n++; next }
+            found { exit }
+            END { print n + 0 }' "$CALLS")" -eq 1 ]
+  [[ "$RUN_OUTPUT" == *"Removing the units and launchers of an earlier layout"* ]]
   [ "$(count_findings setup.earlier_units_present)" -eq 0 ]
 }
 
@@ -120,20 +131,36 @@ earlier_disable_calls() {
     sudo cmp "$FIXTURES/$(basename "$f")" "$f"
   done
   [ "$(earlier_disable_calls)" -eq 0 ]
-  # PIN: the audit says nothing about them.
-  [ "$(count_findings setup.earlier_units_present)" -eq 0 ]
+  run sudo test -e "$BACKUPS"
+  [ "$status" -ne 0 ]
+  [ "$(count_findings setup.earlier_units_present)" -eq 1 ]
+  local finding
+  finding="$(sudo jq -c '.findings[] | select(.id == "setup.earlier_units_present")' "$RUN_JSON")"
+  [ "$(jq -r '.severity + " " + .status + " " + .source' <<<"$finding")" = "high unfixed setup" ]
+  for f in "${EARLIER_FILES[@]}"; do
+    [[ "$(jq -r '.title' <<<"$finding")" == *"$f"* ]]
+  done
+  [[ "$(jq -r '.solution' <<<"$finding")" == "Run harden"* ]]
 }
 
 @test "the code tree of the earlier layout is reported and left to the user" {
   install_earlier_tree
-  local before
+  local before mode finding
   before="$(sudo find "$EARLIER_TREE" -printf '%p %u:%g %m\n' | sort)"
-  provision audit
-  # PIN: the audit says nothing about the tree.
-  [ "$(count_findings setup.earlier_tree_present)" -eq 0 ]
-  provision harden --profile minimal
-  # PIN: harden says nothing about the tree.
-  [ "$(count_findings setup.earlier_tree_present)" -eq 0 ]
+  for mode in audit harden; do
+    if [ "$mode" = "harden" ]; then
+      provision harden --profile minimal
+    else
+      provision audit
+    fi
+    [ "$(count_findings setup.earlier_tree_present)" -eq 1 ]
+    finding="$(sudo jq -c '.findings[] | select(.id == "setup.earlier_tree_present")' "$RUN_JSON")"
+    [ "$(jq -r '.severity + " " + .status + " " + .source' <<<"$finding")" = "medium unfixed setup" ]
+    [[ "$(jq -r '.solution' <<<"$finding")" == *"remove it yourself"* ]]
+    [[ "$(jq -r '.solution' <<<"$finding")" == *"Nothing of linux-setup starts from $EARLIER_TREE"* ]]
+    # Only the tree is there: nothing about units.
+    [ "$(count_findings setup.earlier_units_present)" -eq 0 ]
+  done
   [ "$(sudo find "$EARLIER_TREE" -printf '%p %u:%g %m\n' | sort)" = "$before" ]
   sudo cmp "$FIXTURES/tree-marker" "$EARLIER_TREE/backend/marker"
 }
@@ -144,8 +171,13 @@ earlier_disable_calls() {
   [ "$status" -eq 0 ]
   local f
   for f in "${EARLIER_FILES[@]}"; do
-    # PIN: the plan does not name the file.
-    [ "$(jq --arg f "$f" '[.actions[] | select(.target == $f)] | length' "$PLAN")" -eq 0 ]
+    [ "$(jq -r --arg f "$f" '[.actions[] | select(.target == $f) | .type + " " + .action] | join(",")' "$PLAN")" = "file remove" ]
+  done
+  # Every action keeps the plan's shape.
+  jq -e 'all(.actions[]; (keys - ["action", "detail", "target", "type"]) == [] and has("type") and has("target") and has("action"))' "$PLAN"
+  # The plan changed nothing.
+  for f in "${EARLIER_FILES[@]}"; do
+    sudo cmp "$FIXTURES/$(basename "$f")" "$f"
   done
 }
 
@@ -163,9 +195,11 @@ earlier_disable_calls() {
   provision harden --profile minimal
   [ "$(earlier_disable_calls)" -eq 0 ]
   [ "$(count_findings setup.earlier_units_present)" -eq 0 ]
+  [[ "$RUN_OUTPUT" != *"earlier layout"* ]]
   local f
   for f in "${EARLIER_FILES[@]}"; do
-    # PIN: the file is still there after both runs.
-    sudo test -f "$f"
+    [ ! -e "$f" ]
+    # The first run's backup is the only one.
+    [ "$(sudo find "$BACKUPS" -maxdepth 1 -name "$(basename "$f")_*" | wc -l)" -eq 1 ]
   done
 }
