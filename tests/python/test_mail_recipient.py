@@ -87,8 +87,9 @@ def test_the_store_takes_an_empty_recipient_or_one_address(system_store, value):
 
 @pytest.mark.parametrize("case", list(NOT_ADDRESSES))
 def test_the_store_refuses_a_recipient_that_is_not_an_address(system_store, case):
-    system_store.set("mail.recipient", NOT_ADDRESSES[case])  # PIN
-    assert system_store.get("mail.recipient") == NOT_ADDRESSES[case]  # PIN
+    with pytest.raises(ValueError, match="mail.recipient must be empty or one e-mail address"):
+        system_store.set("mail.recipient", NOT_ADDRESSES[case])
+    assert system_store.get("mail.recipient") == ""
 
 
 @pytest.mark.parametrize("case", list(NOT_ADDRESSES))
@@ -99,7 +100,7 @@ def test_a_stored_recipient_that_is_not_an_address_is_read_as_empty(tmp_path, ca
         encoding="utf-8",
     )
     store = settings.SettingsStore(path, settings.SYSTEM_SCHEMA)
-    assert store.get("mail.recipient") == NOT_ADDRESSES[case]  # PIN
+    assert store.get("mail.recipient") == ""
     assert store.get("updates.auto") is False
 
 
@@ -126,8 +127,12 @@ def test_set_settings_refuses_a_recipient_that_is_not_an_address(daemon, system_
         return await svc.SetSettings.__wrapped__(
             svc, "mail.recipient", json.dumps(NOT_ADDRESSES[case]))
 
-    asyncio.run(run())  # PIN
-    assert applied == [("mail.recipient", NOT_ADDRESSES[case])]  # PIN
+    with pytest.raises(DBusError) as exc:
+        asyncio.run(run())
+    assert "InvalidArgs" in exc.value.type
+    assert "must be empty or one e-mail address" in exc.value.text
+    assert applied == []
+    assert not system_store.path.exists()
 
 
 # --- linux-setup config set -----------------------------------------------
@@ -157,12 +162,15 @@ CLI_CASES = [case for case in NOT_ADDRESSES if case != "a leading dash"]
 
 
 @pytest.mark.parametrize("case", CLI_CASES)
-def test_config_set_refuses_a_recipient_that_is_not_an_address(tmp_path, monkeypatch, case):
+def test_config_set_refuses_a_recipient_that_is_not_an_address(tmp_path, monkeypatch, capsys, case):
     # config set works on the store settings.user_store gives it; a store
     # with the system schema holds mail.recipient.
     store = settings.SettingsStore(tmp_path / "sys.json", settings.SYSTEM_SCHEMA)
     code = _cli(monkeypatch, ["config", "set", "mail.recipient", NOT_ADDRESSES[case]], store)
-    assert code == 0  # PIN
+    assert code == 2
+    assert "mail.recipient must be empty or one e-mail address" in capsys.readouterr().err
+    assert store.get("mail.recipient") == ""
+    assert not store.path.exists()
 
 
 # --- apply_system_setting -------------------------------------------------
@@ -190,5 +198,29 @@ def test_apply_writes_an_empty_recipient_or_one_address_as_plain_data(env_file, 
 @pytest.mark.parametrize("case", list(NOT_ADDRESSES))
 def test_apply_writes_no_recipient_that_is_not_an_address(env_file, case):
     before = env_file.read_text(encoding="utf-8")
-    backend.apply_system_setting("mail.recipient", NOT_ADDRESSES[case])
-    assert env_file.read_text(encoding="utf-8") != before  # PIN
+    with pytest.raises(ValueError, match="mail.recipient must be empty or one e-mail address"):
+        backend.apply_system_setting("mail.recipient", NOT_ADDRESSES[case])
+    assert env_file.read_text(encoding="utf-8") == before
+
+
+# --- the rule, once per language ------------------------------------------
+
+
+@pytest.mark.parametrize("value", ADDRESSES)
+def test_is_mail_address_takes_one_address(value):
+    assert settings.is_mail_address(value)
+
+
+@pytest.mark.parametrize("value", ["", None, 1, *NOT_ADDRESSES.values()])
+def test_is_mail_address_refuses_everything_else(value):
+    assert not settings.is_mail_address(value)
+
+
+@pytest.mark.parametrize("value", ["", *ADDRESSES, *NOT_ADDRESSES.values()])
+def test_the_shell_rule_agrees_with_the_python_rule(value):
+    proc = subprocess.run(
+        ["bash", "-c", 'source "$1" && is_mail_address "$2"', "_",
+         str(REPO_ROOT / "scripts" / "common.sh"), value],
+        capture_output=True, text=True,
+    )
+    assert proc.returncode == (0 if settings.is_mail_address(value) else 1), proc.stderr

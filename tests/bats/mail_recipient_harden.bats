@@ -63,6 +63,10 @@ finding() {
   printf '{"mail.recipient": "a\\"b@example.org"}' > "$SETTINGS"
   [ "$(jq -r '.["mail.recipient"]' "$SETTINGS")" = 'a"b@example.org' ]
   harden
-  [ "$(sudo cat "$ENV_FILE")" = "$(printf 'EMAIL="x@y.z"\nCHKROOTKIT_MAIL_TO="a"b@example.org"')" ] # PIN
-  [ "$(finding settings.mail_recipient_invalid | jq 'length')" -eq 0 ] # PIN
+  [ "$(sudo cat "$ENV_FILE")" = "$(printf 'EMAIL="x@y.z"\nCHKROOTKIT_MAIL_TO=""')" ]
+  local invalid
+  invalid="$(finding settings.mail_recipient_invalid)"
+  [ "$(jq 'length' <<<"$invalid")" -eq 1 ]
+  [ "$(jq -r '.[0] | [.severity, .status, .source] | join(" ")' <<<"$invalid")" = "medium unfixed settings" ]
+  [ -n "$(jq -r '.[0].title' <<<"$invalid")" ]
 }

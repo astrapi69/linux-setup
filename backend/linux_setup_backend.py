@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 import json, os, glob, re, subprocess, datetime, pathlib, pwd, tempfile
 
+from . import settings
+
 LOG_BASE   = "/var/log/linux-setup"
 REPORT_DIR = "/var/lib/linux-setup/reports"   # backend-owned
 STATE_DIR  = "/var/lib/linux-setup/state"     # backend-owned
@@ -236,6 +238,12 @@ def apply_system_setting(key, value):
             f.write(f'APT::Periodic::Update-Package-Lists "{v}";\n')
             f.write(f'APT::Periodic::Unattended-Upgrade "{v}";\n')
     elif key == "mail.recipient":
+        # security.env is sourced by root shells (etc/cron.daily/chkrootkit.sh):
+        # only an empty value or one address is written, so the line is plain
+        # data for the shell. The same line as set_mail_recipient in
+        # scripts/common.sh writes.
+        if value != "" and not settings.is_mail_address(value):
+            raise ValueError(f"mail.recipient {settings.MAIL_ADDRESS_ERROR}")
         path = os.environ.get("LS_SECURITY_ENV", "/etc/linux-setup/security.env")
         os.makedirs(os.path.dirname(path), exist_ok=True)
         lines = []
