@@ -2,9 +2,9 @@
 
 A **modular, open-source Linux setup and hardening toolkit**, combining dotfiles, automation scripts, and a full
 **Security Dashboard (Qt GUI)** for proactive defense.
-Tested on **Ubuntu**. Debian, Arch, and Manjaro are expected to work (apt and pacman backends exist), but are not covered by CI. Fedora and openSUSE are not supported yet. See [Supported Distributions](docs/wiki/Supported-Distributions.md).
+Tested on **Ubuntu**. Debian is expected to work (the provisioner is apt-based), but is not covered by CI. On Arch and Manjaro the verification scripts, the TUI and some installers have a pacman path, but the provisioner (`audit`, `harden`, `fix`) needs apt and stops. Fedora and openSUSE are not supported yet. See [Supported Distributions](docs/wiki/Supported-Distributions.md).
 
-> 🛡️ One command to secure your Linux system: provision, audit, detect, and recover — with preview + consent before any root change.
+> 🛡️ One command to secure your Linux system: provision, audit, detect, and recover. The GUI asks for your consent, after showing what will change, before any root change.
 
 ---
 
@@ -60,7 +60,7 @@ bash scripts/provision-security.sh plan --profile desktop
 sudo bash scripts/provision-security.sh harden --profile desktop
 ```
 
-This command installs and configures (idempotent, backups before every config change):
+This command installs and configures (idempotent; the config files listed in [Rollback & Recovery](docs/wiki/Rollback-&-Recovery.md) are backed up before they change):
 
 * **Firewall (UFW)**: deny incoming; OpenSSH allowed before enabling; egress per profile
 * **Fail2ban**: SSH brute-force protection (24h bans)
@@ -92,8 +92,8 @@ poetry run linux-setup-gui
 Features:
 
 * 🔍 Audit, process check, AIDE check, compliance scan — findings as severity cards
-* 🛠️ Apply fixes / harden with the consent flow (plan-bound)
-* 🔄 Backups browser with validated restore
+* 🛠️ Apply fixes / harden with the consent flow (harden bound to the previewed plan)
+* 🔄 Backups browser: inspect and restore the backups of the SSH, sysctl, Fail2ban and audit rule files (a restored SSH file is validated with `sshd -t`); other backups are restored with the CLI
 * ⚙️ Settings dialog (user + system level)
 * 📄 Open the latest Markdown report
 
@@ -109,7 +109,7 @@ For SSH or server environments:
 bash scripts/linux-setup-ui.sh
 ```
 
-Audits, installs, services, Falco validation, process check, compliance, backups — all without a GUI.
+Verification, installs, services, Falco validation, process check, compliance scan, backup list, all without a GUI.
 
 ---
 
@@ -123,6 +123,8 @@ poetry run linux-setup processes --json
 poetry run linux-setup rollback list
 poetry run linux-setup config list
 ```
+
+`audit`, `harden`, `fix` and `rollback` run the scripts directly, not through the D-Bus daemon, and need root.
 
 See the [CLI & Script Reference](docs/wiki/CLI-&-Script-Reference.md) for the full capability matrix.
 

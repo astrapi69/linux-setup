@@ -26,12 +26,14 @@ repository root; `gui` and `backend` are packages and are imported from there.)
 ## 🧭 Buttons — full reference
 
 ### Run Quick Audit
-Read-only audit via the daemon (`Audit`): packages, services, Falco
-rules, sysctl/SSH baselines, automatic updates, AppArmor, AIDE database,
+Audit via the daemon (`Audit`, polkit authentication): packages,
+services, Falco rules, sysctl/SSH baselines, automatic updates, AppArmor, AIDE database,
 plus Lynis and the process snapshot check. As a quick audit it leaves the
 chkrootkit run out; `linux-setup audit` without `--quick` runs it. Uses
 your **default profile** from Settings. The shell output streams into the
-output log; findings render as cards. Nothing is changed.
+output log; findings render as cards. It changes no configuration: it
+writes the run's log, JSON and reports, and installs `jq` first if it is
+missing.
 
 ### Check Processes
 Snapshot analysis of running processes (`ProcessCheck`): executables in
@@ -48,19 +50,27 @@ Changes found → high-severity finding (informational).
 
 ### Compliance Scan
 OpenSCAP CIS/STIG scan (`ComplianceScan` → `compliance-scan.sh`). The
-installer downloads the SCAP datastream for your distro. Failed rules
+installer (`install-openscap.sh`) takes the SCAP datastream from the
+distribution's content package (`ssg-debderived` on Ubuntu, `ssg-debian`
+on Debian) and stops without installing anything when that package has
+no datastream for your release. Failed rules
 become findings (informational). Without oscap/content you get a clear
 error card with the fix hint.
 
 ### Backups
 Opens the backup browser:
 1. Lists backups **with their full path** in `/var/backups/linux-setup/`.
-   Backups are created **automatically** by harden/fix before every
-   config change — you never need to create them yourself.
+   Backups are created **automatically** before harden, the SSH fix,
+   `install-aide.sh` or `install-falco.sh` changes one of the files listed in
+   [Rollback & Recovery](Rollback-&-Recovery.md); you never need to
+   create them yourself.
 2. Select one → the content is fetched (`ReadBackup`) and shown in the
    restore confirmation via **Show Details** — inspect before restoring.
 3. **Restore** (consent) → `RestoreBackup` as root; `sshd_config`
-   restores are validated with `sshd -t` and reverted on failure.
+   restores are validated with `sshd -t` and reverted on failure. The
+   GUI restores the backups of the SSH, sysctl, Fail2ban and audit rule
+   files; for any other backup it says to use the CLI
+   (`scripts/rollback.sh`).
 
 ### Apply All Safe Fixes
 Full hardening with the consent flow: **Preview** (read-only plan) →
@@ -72,8 +82,9 @@ scanner: Lynis and chkrootkit belong to the audit, see
 
 ### Apply All Fixes
 Applies every **fixable** finding currently shown, sequentially:
-consent dialog lists them → polkit → each fix runs with backup and
-validation. If none are fixable, an info dialog explains that
+consent dialog lists them → polkit → each fix runs in turn and is
+reported as applied or not applied; the firewall fix makes no backup.
+If none are fixable, an info dialog explains that
 informational findings have no automatic fix.
 
 ### Show All Details
@@ -95,7 +106,8 @@ Opens the settings dialog — see the full field reference below.
   findings), detail text, and whether a fix exists.
 - **Apply Fix**: only for the documented fixable set:
   `ssh.password_auth_enabled`, `firewall.disabled`, `lynis.KRNL-5830`.
-  Each fix asks consent, creates a backup, validates before reload.
+  Each fix asks consent first; the consent dialog says what it changes
+  and whether it makes a backup.
 - All other findings (process, sysctl, SSH baseline, updates, AppArmor,
   USBGuard, AIDE, compliance) are informational — remediation via the
   [Hardening Guide](Hardening-Guide.md) or harden.

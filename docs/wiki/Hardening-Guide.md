@@ -1,8 +1,8 @@
 # 🛡️ Hardening Guide — Baseline Protections
 
 What `sudo bash scripts/provision-security.sh harden [--profile desktop|server|minimal]`
-installs and configures (idempotent, apt-based; every config change is
-backed up first — see [Rollback & Recovery](Rollback-&-Recovery.md)):
+installs and configures (idempotent, apt-based; the config files listed in
+[Rollback & Recovery](Rollback-&-Recovery.md) are backed up before they change):
 
 A repeated harden skips the setup steps whose effect is still fresh and
 runs no scanner; see [What harden skips, and what always runs fresh](#what-harden-skips-and-what-always-runs-fresh).
@@ -104,7 +104,7 @@ harden also deploys the GUI backend stack (issue #108):
 - backend (root-owned) → `/usr/local/lib/linux-setup/backend/` + venv with `dbus-next`
 - `linux-setupd.service` (canonical unit in `security/systemd/`) installed and enabled
 
-➡️ **Next:** [🔍 Audit & Reporting](Audit-&-Reporting.md)
+➡️ **See also:** [🔍 Audit & Reporting](Audit-&-Reporting.md)
 
 ---
 

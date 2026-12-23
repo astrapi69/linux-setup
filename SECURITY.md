@@ -32,20 +32,32 @@ a security issue, please report it responsibly.
 
 ## Security Measures
 
-- All shell scripts use `set -euo pipefail` where applicable.
-- Shell scripts are linted with `shellcheck` and formatted with `shfmt` in CI.
+- The provisioning, verification, check, rollback and TUI scripts use
+  `set -euo pipefail`; the shared libraries leave it to their callers, and
+  `etc/cron.daily/chkrootkit.sh` and many of the `install-*.sh` scripts do not
+  use it.
+- Shell scripts are linted with `shellcheck` (severity error) and checked with
+  `bash -n` in CI; a non-blocking CI job lists the files `shfmt -i 2 -ci` would
+  reformat.
 - Python code is tested with `pytest`; shell code with `bats` (TDD: tests first).
 - **D-Bus daemon**: state-changing methods enforce polkit
   (`org.astrapi.linux-setup.manage`, `auth_admin_keep`) and fail closed when
   polkit is unavailable; read-only methods are unguarded by design.
-- **Consent flow**: the GUI runs unprivileged; root changes require a
-  read-only preview report, explicit user consent, and polkit authentication.
-  `Harden` is bound to the previewed plan hash (refuses on plan drift).
+- **Consent flow**: the GUI runs unprivileged; its root changes go through the
+  daemon, and the GUI asks for explicit user consent before it calls the
+  daemon, which requires polkit authentication. For `Harden` the GUI first
+  shows the read-only preview of the plan, and the daemon binds the call to
+  the previewed plan hash (refuses on plan drift). The CLI and the scripts do
+  not go through the daemon or polkit; they make root changes only when they
+  run as root.
 - **Root-owned execution**: timer-executed scripts are installed to
   `/usr/local/lib/linux-setup/scripts/` (root:root); timers never execute
   code from user-writable checkouts.
-- **Backups**: every config change is backed up to `/var/backups/linux-setup/`
-  (0700) first; restores validate `sshd -t` before reload.
+- **Backups**: `harden`, the SSH fix, `install-aide.sh` and `install-falco.sh`
+  back up the config files listed in
+  [Rollback & Recovery](docs/wiki/Rollback-&-Recovery.md) to
+  `/var/backups/linux-setup/` (0700) before they change them; a restored SSH
+  configuration is validated with `sshd -t` before the reload.
 - D-Bus methods validate input and use timeouts to avoid blocking.
 - Audit rules are installed via `augenrules --load` (Debian/Ubuntu compatible).
 - Cron jobs that send mail use configurable recipients only (no hardcoded external addresses).
