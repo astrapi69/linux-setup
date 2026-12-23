@@ -46,7 +46,17 @@ if ! is_profile_name "$PROFILE"; then
 fi
 
 LOG_DIR="/var/log/linux-setup"
-TS="$(date +%F_%H%M%S)"
+# The stamp in the names of this run's log and JSON. The backend
+# (run_provision) chooses one that no other run has used and hands it over
+# in LS_RUN_STAMP, so that it reads the JSON of this run and of no other.
+# Only a value of exactly that form counts, the digits listed one by one;
+# any other value is ignored and the clock gives the stamp, as for a run
+# started without the backend.
+if [[ "${LS_RUN_STAMP:-}" =~ ^[0123456789]{4}-[0123456789]{2}-[0123456789]{2}_[0123456789]{6}$ ]]; then
+  TS="$LS_RUN_STAMP"
+else
+  TS="$(date +%F_%H%M%S)"
+fi
 LOG_FILE="$LOG_DIR/provision-security_${TS}.log"
 JSON_FILE="$LOG_DIR/provision-security_${TS}.json"
 
@@ -70,7 +80,14 @@ if [[ "$MODE" != "plan" ]]; then
   chown -R "${SUDO_USER:-root}":"${SUDO_USER:-root}" "$(dirname "$SUMMARY_MD")" || true
 
   # Record all output (stdout + stderr) to both console and log file
-  exec > >(tee -a "$LOG_FILE") 2>&1
+  if [[ /dev/stdout -ef "$LOG_FILE" ]]; then
+    # Standard output already is this log (a run through the backend,
+    # run_provision): a tee onto the same file would write the end of the
+    # output into it a second time.
+    exec 2>&1
+  else
+    exec > >(tee -a "$LOG_FILE") 2>&1
+  fi
 
   # Initialize JSON
   echo '{}' > "$JSON_FILE"

@@ -1,9 +1,12 @@
 #!/usr/bin/env bats
 # A run through the backend reads the JSON of that run and of no other.
-# The backend (run_provision) and provision-security.sh each name a run's
-# log and JSON in /var/log/linux-setup after a time stamp to the second,
-# provision-security_<stamp>.{log,json}. PIN marks the assertions that
-# record what happens today.
+# A run's log and JSON in /var/log/linux-setup are named after a time
+# stamp to the second, provision-security_<stamp>.{log,json}. The backend
+# (run_provision) chooses a stamp no earlier run has used and hands it to
+# provision-security.sh in LS_RUN_STAMP; the script takes it when it is a
+# stamp and the one of its clock otherwise. Fixed (PIN turned): the script
+# always took the stamp of its clock, the backend that of its own, and the
+# backend read another run's JSON when the two differed.
 # Runs as root on the disposable CI runner with a stubbed PATH; skipped
 # everywhere else, because it writes below /var/log and /var/lib.
 #
@@ -72,10 +75,9 @@ state() {
   json="$(json_of_output)"
   [ -n "$json" ]
   sudo test -f "$json"
-  # PIN: the script takes the stamp of its own clock.
-  [ "$json" != "$LOG_DIR/provision-security_2001-02-03_040506.json" ]
-  run sudo test -e "$LOG_DIR/provision-security_2001-02-03_040506.log"
-  [ "$status" -ne 0 ]
+  [ "$json" = "$LOG_DIR/provision-security_2001-02-03_040506.json" ]
+  [ "$(sudo jq -r .fix_applied "$json")" = "true" ]
+  sudo grep -q 'Done. Logs under' "$LOG_DIR/provision-security_2001-02-03_040506.log"
 }
 
 @test "the script takes the stamp of its clock when the value it is given is not a stamp" {
@@ -96,7 +98,9 @@ state() {
 
 @test "a run whose output already goes to its log writes it there once" {
   # As run_provision starts the script: standard output and error are the
-  # log of the run's stamp, opened for writing from its start. fd 3, a pipe
+  # log of the run's stamp, opened for writing from its start. The script
+  # then writes there through that descriptor alone; its tee onto the same
+  # file appended a second copy of the end of the output. fd 3, a pipe
   # that every process of the run inherits (tee as well), keeps the call
   # from returning before the last of them has ended.
   echo 2001-02-03_040507 > "$STUB/date.stamp"
@@ -109,8 +113,7 @@ state() {
   last="$(sudo grep -c 'Done. Logs under' "$log")"
   echo "tee: $(tee --version | head -n 1)"
   echo "lines with the run's last message in its log: $last"
-  # PIN: the script's tee appends a second copy of the end of the output.
-  [ "$last" -eq 2 ]
+  [ "$last" -eq 1 ]
 }
 
 @test "the CLI fix reports the outcome of its own run, not that of an earlier run with its stamp" {
@@ -127,10 +130,10 @@ state() {
         > "$1/provision-security_$(printf "%(%F_%H%M%S)T" "$((now + i))").json"
     done' _ "$LOG_DIR"
   run sudo env PATH="$STUB:$PATH" python3 "$REPO_ROOT/backend/linux_setup_cli.py" fix lynis.KRNL-5830 --yes
-  # PIN: the backend reports the earlier run's failed fix as its own.
-  [ "$status" -eq 1 ]
-  [ "$(state .fix_applied)" = "false" ]
-  [ "$(state .fix_error)" = "an earlier run" ]
+  [ "$status" -eq 0 ]
+  [ "$(state .fix_applied)" = "true" ]
+  [ "$(state .fix_note)" = "Reboot required" ]
+  [ "$(sudo jq -r .fix_applied "$(state .artifacts.json)")" = "true" ]
   # The earlier run's files are as it left them.
   [ "$(sudo grep -l 'an earlier run' "$LOG_DIR"/provision-security_*.json | wc -l)" -eq 63 ]
   # The run's log holds its output once.

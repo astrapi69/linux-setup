@@ -1,11 +1,14 @@
 """A run through the backend reads the JSON of that run and of no other.
 
-run_provision expects the run JSON of provision-security.sh under a time
-stamp to the second, provision-security_<stamp>.json in LOG_BASE, and the
-script names its log and JSON after a stamp as well. PIN marks the
-assertions that record what the backend does today: it takes the stamp of
-its own clock, reads whatever JSON has that stamp, also when another run
-wrote it, and takes the newest JSON of the directory when there is none.
+run_provision chooses the stamp of a run, the first second from its clock
+on whose provision-security_<stamp>.log and .json do not exist in
+LOG_BASE yet, and hands it to provision-security.sh in LS_RUN_STAMP; the
+script names the run's log and JSON after it. The backend then reads that
+JSON and no other: another run's JSON under the same stamp is not taken
+(that run's stamp is not free), and a run that wrote none has no findings
+and reports no fix as applied. Fixed (PIN turned): the backend took the
+stamp of its own clock, read whatever JSON had it, also when another run
+had written it, and took the newest JSON of the directory without one.
 
 provision-security.sh is replaced by a stand-in that records the stamp it
 is handed in LS_RUN_STAMP and writes the run JSON a test asks for under
@@ -141,9 +144,8 @@ def test_an_audit_reads_its_own_findings_when_another_run_has_its_stamp(runs):
     runs.will_write(audit_json("own.run"))
     ok, meta = backend.run_provision("audit")
     assert ok is True
-    # PIN: the backend takes the other run's JSON, which has its stamp.
-    assert meta["artifacts"]["json"] == other
-    assert finding_ids(meta) == ["other.run"]
+    assert meta["artifacts"]["json"] == runs.path(STAMP_NEXT, "json")
+    assert finding_ids(meta) == ["own.run"]
     assert json.loads(runs.read(other)) == audit_json("other.run")
 
 
@@ -153,11 +155,11 @@ def test_a_fix_reports_its_own_outcome_when_another_run_has_its_stamp(runs):
     other = runs.earlier_run(STAMP_NOW, "json", fix_json(False, "the other run's fix failed"))
     runs.will_write(fix_json(True, "applied by this run"))
     ok, meta = backend.run_provision("fix", profile="lynis.KRNL-5830")
-    # PIN: the other run's failure is reported as this run's outcome.
-    assert ok is False
-    assert meta["fix_applied"] is False
-    assert meta["fix_error"] == "the other run's fix failed"
-    assert meta["artifacts"]["json"] == other
+    assert ok is True
+    assert meta["fix_applied"] is True
+    assert meta["fix_note"] == "applied by this run"
+    assert "fix_error" not in meta
+    assert meta["artifacts"]["json"] == runs.path(STAMP_NEXT, "json")
     assert json.loads(runs.read(other)) == fix_json(False, "the other run's fix failed")
 
 
@@ -167,18 +169,20 @@ def test_an_audit_that_wrote_no_json_has_no_findings(runs):
     other = runs.earlier_run(STAMP_BEFORE, "json", audit_json("other.run"))
     ok, meta = backend.run_provision("audit")
     assert ok is True
-    # PIN: the newest JSON of the directory stands in for the missing one.
-    assert meta["artifacts"]["json"] == other
-    assert finding_ids(meta) == ["other.run"]
+    assert meta["artifacts"]["json"] is None
+    assert meta["findings"] == []
+    assert json.loads(runs.read(other)) == audit_json("other.run")
 
 
 def test_a_fix_that_wrote_no_json_is_not_reported_as_applied(runs):
     other = runs.earlier_run(STAMP_BEFORE, "json", fix_json(True, "applied by the other run"))
     ok, meta = backend.run_provision("fix", profile="lynis.KRNL-5830")
-    # PIN: the other run's applied fix is reported as this run's.
-    assert ok is True
-    assert meta["fix_applied"] is True
-    assert meta["artifacts"]["json"] == other
+    assert ok is False
+    assert meta["fix_applied"] is False
+    assert meta["fix_error"] == backend.FIX_NOT_REPORTED
+    assert meta["artifacts"]["json"] is None
+    assert meta["findings"] == []
+    assert json.loads(runs.read(other)) == fix_json(True, "applied by the other run")
 
 
 # --- the stamp a run takes ---------------------------------------------------
@@ -197,15 +201,19 @@ def test_the_stamp_is_the_first_second_whose_log_and_json_are_free(runs, taken, 
     for taken_stamp, suffix in taken:
         runs.earlier_run(taken_stamp, suffix, "another run's file\n")
     _, meta = backend.run_provision("audit")
-    # PIN: the stamp is the second of the clock, taken or not.
-    assert meta["artifacts"]["log"] == runs.path(STAMP_NOW, "log")
+    assert meta["artifacts"]["log"] == runs.path(stamp, "log")
+    assert runs.handed_stamp() == stamp
+    for taken_stamp, suffix in taken:
+        assert runs.read(runs.path(taken_stamp, suffix)) == "another run's file\n"
 
 
 def test_the_log_of_another_run_keeps_its_content(runs):
     other = runs.earlier_run(STAMP_NOW, "log", "the log of another run\n")
-    backend.run_provision("audit")
-    # PIN: the backend opens the other run's log for writing and empties it.
-    assert runs.read(other) != "the log of another run\n"
+    _, meta = backend.run_provision("audit")
+    assert runs.read(other) == "the log of another run\n"
+    own = f"the output of the run with the stamp {STAMP_NEXT}\n"
+    assert runs.read(runs.path(STAMP_NEXT, "log")) == own
+    assert meta["output"] == own
 
 
 HANDED_CASES = [
@@ -219,8 +227,6 @@ HANDED_CASES = [
 def test_the_script_is_handed_the_stamp_of_the_run(runs, monkeypatch, environ, extra_env):
     for key, value in environ.items():
         monkeypatch.setenv(key, value)
-    backend.run_provision("audit", extra_env=extra_env)
-    # PIN: the backend hands the script no stamp; it sees what the
-    # environment had.
-    expected = {**environ, **(extra_env or {})}.get("LS_RUN_STAMP", "unset")
-    assert runs.handed_stamp() == expected
+    _, meta = backend.run_provision("audit", extra_env=extra_env)
+    assert runs.handed_stamp() == STAMP_NOW
+    assert meta["artifacts"]["log"] == runs.path(STAMP_NOW, "log")
