@@ -14,17 +14,11 @@ when no finding was appended).
 
 import json
 import os
-import sys
-from pathlib import Path
 
 import pytest
 
-REPO_ROOT = Path(__file__).resolve().parents[2]
-sys.path.insert(0, str(REPO_ROOT / "backend"))
-sys.path.insert(0, str(REPO_ROOT))
-
-import linux_setup_backend as backend  # noqa: E402
-from gui import findings_logic  # noqa: E402
+from backend import linux_setup_backend as backend
+from gui import findings_logic
 
 STORED_TS = "2026-01-01T10:00:00+00:00"
 FINDING = {"id": "firewall.disabled", "title": "UFW firewall is not active",

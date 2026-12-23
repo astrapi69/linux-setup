@@ -8,16 +8,13 @@ calls the functions and no longer holds the untrue strings).
 
 import ast
 import re
-import sys
 from pathlib import Path
 
 import pytest
 
-REPO_ROOT = Path(__file__).resolve().parents[2]
-sys.path.insert(0, str(REPO_ROOT / "backend"))
-sys.path.insert(0, str(REPO_ROOT))
+from gui import consent, findings_logic
 
-from gui import consent, findings_logic  # noqa: E402
+REPO_ROOT = Path(__file__).resolve().parents[2]
 
 MAIN_WINDOW = (REPO_ROOT / "gui" / "main_window.py").read_text(encoding="utf-8")
 PROVISION = (REPO_ROOT / "scripts" / "provision-security.sh").read_text(encoding="utf-8")

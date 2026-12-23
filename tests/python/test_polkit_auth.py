@@ -7,21 +7,18 @@ D-Bus conf must allow unprivileged method calls (polkit then gates them).
 """
 
 import asyncio
-import sys
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
 import pytest
+from dbus_next import BusType, Message, MessageType, Variant
+from dbus_next.errors import DBusError
+from dbus_next.service import ServiceInterface, method
+
+from backend import auth
+from backend import linux_setupd
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
-sys.path.insert(0, str(REPO_ROOT / "backend"))
-
-from dbus_next import BusType, Message, MessageType, Variant  # noqa: E402
-from dbus_next.errors import DBusError  # noqa: E402
-from dbus_next.service import ServiceInterface, method  # noqa: E402
-
-import auth  # noqa: E402
-import linux_setupd  # noqa: E402
 
 
 class FakeBus:
