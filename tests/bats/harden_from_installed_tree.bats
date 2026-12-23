@@ -60,23 +60,22 @@ install_tree() {
   : > "$CALLS"
   harden "$LS_BASE"
   echo "$output" | tail -n 15
-  # PIN: today the run stops where it deploys the daemon: install refuses
-  # to copy the tree's files onto themselves, and the same happens to the
-  # script of the AIDE timer before that.
-  [ "$status" -ne 0 ] # PIN
-  [[ "$output" != *"Done. Logs under:"* ]] # PIN
-  [[ "$output" == *"are the same file"* ]] # PIN
-  [[ "$output" == *"AIDE installation failed"* ]] # PIN
-  # PIN: it never reaches the steps after the deployment of the daemon.
-  run grep -e '^systemctl enable --now linux-setupd.service' -e '^systemctl enable --now security-check.timer' "$CALLS"
-  [ "$status" -ne 0 ] # PIN
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"Done. Logs under:"* ]]
+  # It reached the steps after the deployment of the daemon.
+  grep -q -e '^systemctl enable --now linux-setupd.service' "$CALLS"
+  grep -q -e '^systemctl enable --now security-check.timer' "$CALLS"
+  # Neither the tree nor the scripts of the AIDE timer were copied onto
+  # themselves.
+  [[ "$output" != *"are the same file"* ]]
+  [[ "$output" != *"AIDE installation failed"* ]]
 }
 
 @test "harden from the installed tree keeps the tree and the daemon's files as the checkout has them" {
   install_tree
   harden "$LS_BASE"
   echo "$output" | tail -n 15
-  [ "$status" -ne 0 ] # PIN: see above
+  [ "$status" -eq 0 ]
   local file
   for file in backend/linux_setupd.py backend/auth.py scripts/provision-security.sh \
     scripts/common.sh scripts/verify-security-json.sh security/config/sysctl-hardening.conf gui/consent.py; do
@@ -93,8 +92,8 @@ install_tree() {
   install_tree
   # What provision-security.sh reads below its repository root, apart from
   # the trees it copies as a whole (backend, scripts, security, gui).
-  # PIN: today the tree lacks the polkit policy, the bus configuration and
-  # the logrotate entry, which harden installs from its repository root.
-  [ ! -e "$LS_BASE/packaging" ] # PIN
-  [ ! -e "$LS_BASE/etc" ] # PIN
+  [ -f "$LS_BASE/packaging/polkit/org.astrapi.linux-setup.policy" ]
+  [ -f "$LS_BASE/packaging/dbus/org.astrapi.LinuxSetup1.conf" ]
+  [ -f "$LS_BASE/etc/logrotate.d/linux-setup" ]
+  [ "$(stat -c '%U' "$LS_BASE/packaging/polkit/org.astrapi.linux-setup.policy")" = "root" ]
 }

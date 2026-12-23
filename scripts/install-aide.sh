@@ -132,7 +132,12 @@ fi
 # pattern) and enable the canonical weekly unit from security/systemd/.
 LS_LIB="/usr/local/lib/linux-setup/scripts"
 sudo install -d -m 0755 -o root -g root "$LS_LIB"
-sudo install -m 0755 -o root -g root "${SCRIPT_DIR}/check-aide.sh" "$LS_LIB/check-aide.sh"
+# Started from the installed tree (a harden through the daemon), the script
+# is already where it belongs; install refuses a source that is its own
+# destination.
+if [[ ! "${SCRIPT_DIR}/check-aide.sh" -ef "$LS_LIB/check-aide.sh" ]]; then
+  sudo install -m 0755 -o root -g root "${SCRIPT_DIR}/check-aide.sh" "$LS_LIB/check-aide.sh"
+fi
 sudo install -D -m 0644 "${REPO_ROOT}/security/systemd/aide-check.service" /etc/systemd/system/aide-check.service
 sudo install -D -m 0644 "${REPO_ROOT}/security/systemd/aide-check.timer" /etc/systemd/system/aide-check.timer
 sudo systemctl daemon-reload
