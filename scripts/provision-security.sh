@@ -433,6 +433,8 @@ EOF
   log "Installing systemd units"
   install -D -m 0644 "${SYS_DIR}/security-check.service" "${SERVICE_DST}"
   install -D -m 0644 "${SYS_DIR}/security-check.timer" "${TIMER_DST}"
+  # Rotate the daily check log and prune the per-run files in LOG_DIR.
+  install -D -m 0644 -o root -g root "${REPO_ROOT}/etc/logrotate.d/linux-setup" /etc/logrotate.d/linux-setup
 
   systemctl daemon-reload
   systemctl enable --now security-check.timer
