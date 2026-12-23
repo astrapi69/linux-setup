@@ -115,7 +115,7 @@ line_of_last() {
 
 # The backups of UFW's file in this run's backup directory.
 ufw_backups() {
-  find "$BACKUPS" -maxdepth 1 -name 'ufw-sysctl.conf_*' 2>/dev/null
+  sudo find "$BACKUPS" -maxdepth 1 -name 'ufw-sysctl.conf_*' 2>/dev/null
 }
 
 @test "harden sets the keys of the baseline in UFW's file and keeps the old file in the backup" {
@@ -127,7 +127,7 @@ ufw_backups() {
   [ "$status" -ne 0 ]
   # The old file is in the backup, unchanged.
   [ "$(ufw_backups | wc -l)" -eq 1 ]
-  cmp "$(ufw_backups)" "$UFW_CONF.orig"
+  sudo cmp "$(ufw_backups)" "$UFW_CONF.orig"
 }
 
 @test "every key of the baseline that UFW's file sets differently is aligned, not only log_martians" {
