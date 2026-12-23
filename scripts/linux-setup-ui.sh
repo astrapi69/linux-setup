@@ -262,6 +262,10 @@ action_validate_falco_rules() {
   run_cmd "Falco Rules Validation" bash -lc "falco --validate \"$rule\""
 }
 
+# Sourcing this file (tests/bats/tui_unit_name.bats does) defines the
+# functions above without starting the menu loop.
+[[ "${BASH_SOURCE[0]}" == "$0" ]] || return 0
+
 # Main loop
 while true; do
   CHOICE=$("$WHIPTAIL_BIN" --title "linux-setup TUI" --menu "Select an action:" 20 80 12 \
