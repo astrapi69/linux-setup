@@ -90,19 +90,16 @@ type_unit_name() {
   check_unit accepted "timer unit" "linux-setup-security-check.timer"
   check_unit accepted "mount unit" "sys-kernel-debug.mount"
   check_unit accepted "255 characters, the limit" "$max_name"
-  # PIN: the four names below are valid unit names that safe_unit refuses today.
-  check_unit refused "template instance" "getty@tty1.service"                                  # PIN
-  check_unit refused "template" "container-getty@.service"                                     # PIN
-  check_unit refused "colon in the instance" "systemd-backlight@backlight:acpi_video0.service" # PIN
-  check_unit refused "escaped character" 'systemd-cryptsetup@luks\x2d1234.service'             # PIN
+  check_unit accepted "template instance" "getty@tty1.service"
+  check_unit accepted "template" "container-getty@.service"
+  check_unit accepted "colon in the instance" "systemd-backlight@backlight:acpi_video0.service"
+  check_unit accepted "escaped character" 'systemd-cryptsetup@luks\x2d1234.service'
 
-  # PIN: the five names below are accepted today; each starts with a character
-  # other than a letter or digit or is longer than 255 characters.
-  check_unit accepted "two dots" "..service"                 # PIN
-  check_unit accepted "leading dot" ".service"               # PIN
-  check_unit accepted "leading dash" "-fail2ban.service"     # PIN
-  check_unit accepted "leading underscore" "_fail2ban.service" # PIN
-  check_unit accepted "256 characters" "$long_name"          # PIN
+  check_unit refused "two dots" "..service"
+  check_unit refused "leading dot" ".service"
+  check_unit refused "leading dash" "-fail2ban.service"
+  check_unit refused "leading underscore" "_fail2ban.service"
+  check_unit refused "256 characters" "$long_name"
   check_unit refused "empty" ""
   check_unit refused "a space" "fail2ban service"
   check_unit refused "a path" "../fail2ban.service"
@@ -133,11 +130,12 @@ type_unit_name() {
   for name in "fail2ban service" "-fail2ban.service" "../fail2ban.service"; do
     type_unit_name start "$name"
     [ "$status" -eq 0 ] || { echo "name '$name': TUI exited $status: $output"; return 1; }
-    # PIN: today the name reaches systemctl and no refusal is shown.
-    grep -qxF "systemctl [start] [$name]" "$STUB_CALLS" \
-      || { echo "name '$name': expected today's systemctl call"; cat "$STUB_CALLS"; return 1; } # PIN
-    run grep -q 'Invalid unit name' "$STUB_CALLS"
-    [ "$status" -ne 0 ] || { echo "name '$name': unexpected refusal"; cat "$STUB_CALLS"; return 1; } # PIN
+    run grep -E '^(sudo|systemctl) ' "$STUB_CALLS"
+    [ "$status" -ne 0 ] || { echo "name '$name': reached $output"; return 1; }
+    grep -qF '[Invalid unit name]' "$STUB_CALLS" \
+      || { echo "name '$name': no refusal shown"; cat "$STUB_CALLS"; return 1; }
+    grep -qF 'starts with a letter or digit' "$STUB_CALLS" \
+      || { echo "name '$name': the refusal does not say what a unit name may contain"; cat "$STUB_CALLS"; return 1; }
   done
 }
 
@@ -147,6 +145,5 @@ type_unit_name() {
   local typed='a\\b.service'
   type_unit_name start "$typed"
   [ "$status" -eq 0 ]
-  # PIN: today systemctl receives the name with one backslash.
-  grep -qxF 'systemctl [start] [a\b.service]' "$STUB_CALLS" # PIN
+  grep -qxF 'systemctl [start] [a\\b.service]' "$STUB_CALLS"
 }

@@ -63,10 +63,17 @@ safe_string() {
   [[ "$s" =~ $pattern ]]
 }
 
-# Validate a systemd unit name (only alnum, dash, underscore, dot; optional .service suffix).
+# Validate a systemd unit name. systemd.unit(5) allows ASCII letters, digits,
+# ":", "-", "_", "." and "\" in a unit name, "@" before the instance name of a
+# template, and a type suffix such as .service; without a suffix systemctl(1)
+# appends .service. On top of that the name must start with a letter or digit,
+# so that systemctl never reads it as an option, and it is at most 255
+# characters long. Glob characters are refused: start and stop would expand
+# them to every matching unit.
 safe_unit() {
   local u="$1"
-  [[ "$u" =~ ^[a-zA-Z0-9_.-]+(\.service)?$ ]]
+  local pattern='^[A-Za-z0-9][-A-Za-z0-9:_.@\]*$'
+  ((${#u} <= 255)) && [[ "$u" =~ $pattern ]]
 }
 
 tail_file_box() {
@@ -220,7 +227,13 @@ action_services_menu() {
     start|stop|enable|disable)
       svc=$("$WHIPTAIL_BIN" --inputbox "Enter systemd unit (e.g., fail2ban.service):" 10 70 "" 3>&1 1>&2 2>&3) || return
       [[ -z "$svc" ]] && return
-      run_cmd "systemctl $choice $svc" bash -lc "sudo systemctl $choice \"$svc\""
+      if ! safe_unit "$svc"; then
+        "$WHIPTAIL_BIN" --title "Invalid unit name" --msgbox "Not a unit name, nothing was run:\n${svc}\n\nA unit name starts with a letter or digit and contains only ASCII letters, digits, the characters : - _ . @ and the backslash, at most 255 characters, with or without a type suffix such as .service or .timer." 14 80
+        return
+      fi
+      # Passed as arguments, not through a second shell: the name reaches
+      # systemctl exactly as typed.
+      run_cmd "systemctl $choice $svc" sudo systemctl "$choice" "$svc"
       ;;
     back) : ;;
   esac
