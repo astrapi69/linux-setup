@@ -28,7 +28,11 @@ case "$(os_id)" in
             echo "deb [signed-by=/usr/share/keyrings/falco-archive-keyring.gpg] https://download.falco.org/packages/deb stable main" \
                 | sudo tee /etc/apt/sources.list.d/falcosecurity.list >/dev/null
             sudo apt-get update
-            sudo apt-get install -y falco
+            # /etc/falco/falco_rules.local.yaml is a conffile of the package
+            # (dpkg-query -W -f='${Conffiles}' falco). --force-confold keeps a
+            # modified one without a prompt (dpkg(1)); our rules are deployed
+            # below, after the package, in any case.
+            sudo apt-get install -y -o Dpkg::Options::=--force-confold falco
         fi
         ;;
 
@@ -67,8 +71,13 @@ fi
 
 # Copy custom rules if they exist
 if [ -f "$DIR/../security/config/falco_rules_local.yaml" ]; then
-    sudo mkdir -p /etc/falco
-    sudo cp "$DIR/../security/config/falco_rules_local.yaml" /etc/falco/
+    # falco.yaml reads /etc/falco/falco_rules.local.yaml (key rules_files),
+    # not falco_rules_local.yaml, which an older version of this script wrote.
+    sudo install -D -m 0644 "$DIR/../security/config/falco_rules_local.yaml" /etc/falco/falco_rules.local.yaml
+    if [ -f /etc/falco/falco_rules_local.yaml ]; then
+        sudo rm -f /etc/falco/falco_rules_local.yaml
+        log "Removed /etc/falco/falco_rules_local.yaml, an older version of this script wrote it and Falco never read it."
+    fi
     sudo systemctl restart falco-modern-bpf.service falco-bpf.service falco.service 2>/dev/null || true
     log "✅ Custom Falco rules deployed."
 fi
