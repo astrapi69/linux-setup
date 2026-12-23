@@ -46,7 +46,17 @@ if ! is_profile_name "$PROFILE"; then
 fi
 
 LOG_DIR="/var/log/linux-setup"
-TS="$(date +%F_%H%M%S)"
+# The stamp in the names of this run's log and JSON. The backend
+# (run_provision) chooses one that no other run has used and hands it over
+# in LS_RUN_STAMP, so that it reads the JSON of this run and of no other.
+# Only a value of exactly that form counts, the digits listed one by one;
+# any other value is ignored and the clock gives the stamp, as for a run
+# started without the backend.
+if [[ "${LS_RUN_STAMP:-}" =~ ^[0123456789]{4}-[0123456789]{2}-[0123456789]{2}_[0123456789]{6}$ ]]; then
+  TS="$LS_RUN_STAMP"
+else
+  TS="$(date +%F_%H%M%S)"
+fi
 LOG_FILE="$LOG_DIR/provision-security_${TS}.log"
 JSON_FILE="$LOG_DIR/provision-security_${TS}.json"
 
@@ -70,7 +80,14 @@ if [[ "$MODE" != "plan" ]]; then
   chown -R "${SUDO_USER:-root}":"${SUDO_USER:-root}" "$(dirname "$SUMMARY_MD")" || true
 
   # Record all output (stdout + stderr) to both console and log file
-  exec > >(tee -a "$LOG_FILE") 2>&1
+  if [[ /dev/stdout -ef "$LOG_FILE" ]]; then
+    # Standard output already is this log (a run through the backend,
+    # run_provision): a tee onto the same file would write the end of the
+    # output into it a second time.
+    exec 2>&1
+  else
+    exec > >(tee -a "$LOG_FILE") 2>&1
+  fi
 
   # Initialize JSON
   echo '{}' > "$JSON_FILE"
@@ -229,7 +246,16 @@ if [[ "$MODE" == "plan" ]]; then
   trap plan_cleanup EXIT
   ACTIONS="$PLAN_TMP/actions.tsv"
   : > "$ACTIONS"
-  plan_add() { printf '%s\t%s\t%s\t%s\n' "$1" "$2" "$3" "$4" >> "$ACTIONS"; }
+  # One action of the plan: type, target, action, detail and, optionally, a
+  # note that says in words what the action means for the user; it becomes
+  # the key "note" of the action.
+  plan_add() {
+    if [[ -n "${5:-}" ]]; then
+      printf '%s\t%s\t%s\t%s\t%s\n' "$1" "$2" "$3" "$4" "$5" >> "$ACTIONS"
+    else
+      printf '%s\t%s\t%s\t%s\n' "$1" "$2" "$3" "$4" >> "$ACTIONS"
+    fi
+  }
 
   PLAN_PKGS=(lynis rkhunter chkrootkit ufw fail2ban lsof iproute2 logrotate mailutils auditd audispd-plugins unattended-upgrades apt-listchanges apparmor apparmor-utils)
   if [[ "$ENABLE_FALCO" == "true" ]]; then PLAN_PKGS+=(falco); fi
@@ -245,21 +271,29 @@ if [[ "$MODE" == "plan" ]]; then
   plan_add scan lynis not-run "harden does not scan; audit runs Lynis"
   plan_add scan chkrootkit not-run "harden does not scan; audit runs chkrootkit, a quick audit leaves it out"
 
+  # The config action for a destination file (create, unchanged or update)
+  # from its source, with a note when one is given as the third argument.
   plan_config() {
-    local src="$1" dst="$2"
+    local src="$1" dst="$2" note="${3:-}"
     [[ -f "$src" ]] || return 0
     if [[ ! -f "$dst" ]]; then
-      plan_add config "$dst" create "$src"
+      plan_add config "$dst" create "$src" "$note"
     elif cmp -s "$src" "$dst"; then
-      plan_add config "$dst" unchanged "$src"
+      plan_add config "$dst" unchanged "$src" "$note"
     else
-      plan_add config "$dst" update "$src"
+      plan_add config "$dst" update "$src" "$note"
     fi
   }
   plan_config "${CFG_DIR}/fail2ban/jail.local" /etc/fail2ban/jail.d/linux-setup.local
   plan_config "${CFG_DIR}/audit.rules" /etc/audit/rules.d/linux-setup.rules
   plan_config "${CFG_DIR}/sysctl-hardening.conf" /etc/sysctl.d/99-linux-setup.conf
-  plan_config "${CFG_DIR}/ssh/00-linux-setup.conf" /etc/ssh/sshd_config.d/00-linux-setup.conf
+  # The SSH baseline sets PasswordAuthentication no and PermitRootLogin no;
+  # with no, root cannot log in over SSH at all, with a key neither
+  # (sshd_config(5)). On a machine reached over SSH only with a password or
+  # only as root that ends the access, so the preview says it in words. A
+  # fixed text: the daemon binds the consent to this plan.
+  plan_config "${CFG_DIR}/ssh/00-linux-setup.conf" /etc/ssh/sshd_config.d/00-linux-setup.conf \
+    "Switches off password login and root login over SSH (PasswordAuthentication no, PermitRootLogin no). Key login as a user other than root must work before applying: on a machine reached over SSH only with a password or only as root, applying ends that access."
   if [[ "$ENABLE_FALCO" == "true" ]]; then
     plan_config "${CFG_DIR}/falco_rules_local.yaml" /etc/falco/falco_rules.local.yaml
     plan_add service falco enable "install-falco.sh selects the unit"
@@ -305,12 +339,14 @@ actions = []
 with open(actions_path, encoding="utf-8") as f:
     for line in f:
         parts = line.rstrip("\n").split("\t")
-        if len(parts) != 4:
+        if len(parts) not in (4, 5):
             continue
-        t, target, action, detail = parts
+        t, target, action, detail = parts[:4]
         entry = {"type": t, "target": target, "action": action}
         if detail:
             entry["detail"] = detail
+        if len(parts) == 5 and parts[4]:
+            entry["note"] = parts[4]
         actions.append(entry)
 doc = {"mode": "plan", "profile": profile, "actions": actions}
 with open(out_path, "w", encoding="utf-8") as f:
@@ -551,16 +587,28 @@ OnCalendar=
 OnCalendar=Sun *-*-* 03:00:00
 EOF
     fi
-    MAIL_RCPT="$(jq -r '.["mail.recipient"] // ""' "$SETTINGS_FILE")"
-    if [[ -n "$MAIL_RCPT" ]]; then
-      log "System settings: mail recipient"
+    # mail.recipient goes into security.env, which root shells source, only
+    # as one e-mail address (is_mail_address, common.sh). jq prints the
+    # stored value as JSON text: a string in quotes, with any character
+    # outside the address alphabet escaped by a backslash, so the value
+    # passes only when the stored string is exactly an address. Another
+    # value (stored by an earlier version, or edited by hand) is not written:
+    # CHKROOTKIT_MAIL_TO is emptied, which also replaces a line written from
+    # it before, so no mail goes out until the setting is set again, and
+    # the run reports the finding.
+    MAIL_RCPT_JSON="$(jq -c '.["mail.recipient"] // ""' "$SETTINGS_FILE")"
+    if [[ "$MAIL_RCPT_JSON" != '""' ]]; then
       SEC_ENV="${LS_SECURITY_ENV:-/etc/linux-setup/security.env}"
       install -d -m 0755 "$(dirname -- "$SEC_ENV")"
-      touch "$SEC_ENV"
-      if grep -q "^CHKROOTKIT_MAIL_TO=" "$SEC_ENV"; then
-        sed -i "s|^CHKROOTKIT_MAIL_TO=.*|CHKROOTKIT_MAIL_TO=\"$MAIL_RCPT\"|" "$SEC_ENV"
+      MAIL_RCPT="${MAIL_RCPT_JSON#\"}"
+      MAIL_RCPT="${MAIL_RCPT%\"}"
+      if [[ "$MAIL_RCPT_JSON" == "\"$MAIL_RCPT\"" ]] && is_mail_address "$MAIL_RCPT"; then
+        log "System settings: mail recipient"
+        set_mail_recipient "$SEC_ENV" "$MAIL_RCPT"
       else
-        echo "CHKROOTKIT_MAIL_TO=\"$MAIL_RCPT\"" >> "$SEC_ENV"
+        warn "System settings: mail.recipient is not an e-mail address; it is not written, and chkrootkit mails nothing until it is set again"
+        set_mail_recipient "$SEC_ENV" ""
+        json_append "findings" '{"id":"settings.mail_recipient_invalid","title":"The stored mail recipient is not an e-mail address; chkrootkit mails nothing until it is set again","severity":"medium","status":"unfixed","source":"settings"}'
       fi
     fi
   fi
@@ -718,8 +766,8 @@ EOF
     install -d -m 0755 -o root -g root "$LS_BASE/scripts" "$LS_BASE/security"
     cp -a "${REPO_ROOT}/scripts/." "$LS_BASE/scripts/"
     cp -a "${REPO_ROOT}/security/." "$LS_BASE/security/"
-    # gui/ completes the self-contained tree: the CLI imports gui.consent
-    # (issue #125). Qt-free modules only are imported by backend/CLI.
+    # gui/ completes the self-contained tree (issue #125). The CLI no
+    # longer imports it: its texts are backend/core's (issue #146).
     install -d -m 0755 -o root -g root "$LS_BASE/gui"
     cp -a "${REPO_ROOT}/gui/." "$LS_BASE/gui/"
     # What this script installs from below its repository root besides
@@ -737,11 +785,19 @@ EOF
     python3 -m venv "$LS_BASE/venv" || warn "daemon venv creation failed"
   fi
   if [[ -x "$LS_BASE/venv/bin/pip" ]]; then
-    # Skip the network install when dbus_next is already present — keeps
-    # repeated harden runs (and CI) fast.
-    "$LS_BASE/venv/bin/python" -c "import dbus_next" 2>/dev/null \
-      || "$LS_BASE/venv/bin/pip" install --quiet dbus-next \
-      || warn "dbus-next install failed"
+    # dbus-next in the one version packaging/daemon-requirements.txt names,
+    # checked by pip against the hashes there (--require-hashes). No network
+    # install when the venv already holds that version and it imports, which
+    # keeps repeated harden runs (and CI) fast.
+    DAEMON_REQS="$LS_BASE/packaging/daemon-requirements.txt"
+    DBUS_NEXT_PIN="$(grep -m1 -oE '^dbus-next==[^[:space:]\\]+' "$DAEMON_REQS" 2>/dev/null || true)"
+    DBUS_NEXT_PIN="${DBUS_NEXT_PIN#dbus-next==}"
+    if [[ -z "$DBUS_NEXT_PIN" ]] || ! "$LS_BASE/venv/bin/python" -c \
+      'import sys, importlib.metadata as m; import dbus_next; sys.exit(m.version("dbus-next") != sys.argv[1])' \
+      "$DBUS_NEXT_PIN" 2>/dev/null; then
+      "$LS_BASE/venv/bin/pip" install --quiet --require-hashes --no-deps -r "$DAEMON_REQS" \
+        || warn "dbus-next install failed"
+    fi
   fi
   install -D -m 0644 "${REPO_ROOT}/packaging/polkit/org.astrapi.linux-setup.policy" \
     /usr/share/polkit-1/actions/org.astrapi.linux-setup.policy
@@ -1008,6 +1064,63 @@ if [[ "$MODE" == "audit" || "$MODE" == "harden" ]]; then
   fi
 fi
 
+# --- SSH password fix: the effective configuration ----------------------------
+# sshd takes the first value it obtains for a keyword, and Debian and Ubuntu
+# include /etc/ssh/sshd_config.d/*.conf at the start of sshd_config, so a
+# drop-in there overrides sshd_config (sshd_config(5)). sshd -T prints the
+# effective configuration, one lowercase keyword and its value per line
+# (sshd(8)). LS_SSHD_CONFIG_D is the test seam for the drop-in directory.
+SSHD_CONFIG_D="${LS_SSHD_CONFIG_D:-/etc/ssh/sshd_config.d}"
+
+# The value of passwordauthentication that sshd -T reports, nothing when it
+# reports none.
+sshd_effective_password_auth() {
+  { sshd -T 2>/dev/null || true; } | awk '$1 == "passwordauthentication" { print $2; exit }'
+}
+
+# The drop-ins that set PasswordAuthentication to anything but no, one per
+# line, in the order of the glob. Keywords are case-insensitive
+# (sshd_config(5)); a line may be indented, as in a Match block.
+sshd_password_auth_dropins() {
+  local f
+  for f in "$SSHD_CONFIG_D"/*.conf; do
+    [[ -f "$f" ]] || continue
+    if awk '
+      { sub(/^[ \t]+/, ""); n = split($0, w, /[ \t=]+/); v = w[2]; gsub(/"/, "", v) }
+      n >= 2 && tolower(w[1]) == "passwordauthentication" && v != "no" { found = 1 }
+      END { exit !found }' "$f"; then
+      printf '%s\n' "$f"
+    fi
+  done
+}
+
+# The fix_error of an SSH password fix that sshd -T does not confirm: what
+# sshd -T reports ($1) and the drop-ins that keep password login on.
+sshd_password_auth_error() {
+  local effective="$1" files
+  if [[ -z "$effective" ]]; then
+    printf 'sshd -T did not report passwordauthentication after the change\n'
+    return 0
+  fi
+  files="$(sshd_password_auth_dropins | paste -sd, -)"
+  if [[ -n "$files" ]]; then
+    printf 'sshd -T reports passwordauthentication %s after the change: another file of the sshd configuration still sets it: %s\n' \
+      "$effective" "${files//,/, }"
+  else
+    printf 'sshd -T reports passwordauthentication %s after the change: no file in %s sets it, so another file of the sshd configuration or the default (yes) does\n' \
+      "$effective" "$SSHD_CONFIG_D"
+  fi
+}
+
+# Put /etc/ssh/sshd_config back from the backup the SSH fix took ($1).
+restore_sshd_config() {
+  if [[ -f "$1" ]]; then
+    cp -a "$1" /etc/ssh/sshd_config
+  else
+    warn "Backup $1 missing; cannot restore previous sshd_config"
+  fi
+}
+
 # --- Fix handler (targeted; no provisioning in fix mode) ----------------------
 if [[ "$MODE" == "fix" && -n "$TARGET" ]]; then
   case "$TARGET" in
@@ -1019,21 +1132,31 @@ if [[ "$MODE" == "fix" && -n "$TARGET" ]]; then
       ;;
     ssh.password_auth_enabled)
       log "Fix: Disabling SSH password authentication"
+      # The script runs as root here: its root check at the top ends every
+      # mode but plan for any other user. So nothing goes through sudo.
       SSHD_BAK="$(backup_config /etc/ssh/sshd_config)"
-      sudo sed -i 's/#\?PasswordAuthentication.*/PasswordAuthentication no/' /etc/ssh/sshd_config
-      if ! sudo sshd -t; then
+      sed -i 's/#\?PasswordAuthentication.*/PasswordAuthentication no/' /etc/ssh/sshd_config
+      if ! sshd -t; then
         warn "sshd -t validation failed, keeping previous config"
-        if [[ -f "$SSHD_BAK" ]]; then
-          cp -a "$SSHD_BAK" /etc/ssh/sshd_config
-        else
-          warn "Backup $SSHD_BAK missing; cannot restore previous sshd_config"
-        fi
+        restore_sshd_config "$SSHD_BAK"
         json_add "fix_applied" "false"
         json_add "fix_error" "sshd validation failed"
       else
-        sudo systemctl reload sshd
-        json_add "fix_applied" "true"
-        json_add "fix_note" "SSH password auth disabled"
+        # Applied only when the effective configuration has password login
+        # off: a drop-in can keep it on whatever sshd_config says. sshd is
+        # reloaded only then.
+        SSHD_PW_AUTH="$(sshd_effective_password_auth)"
+        if [[ "$SSHD_PW_AUTH" == "no" ]]; then
+          systemctl reload sshd
+          json_add "fix_applied" "true"
+          json_add "fix_note" "SSH password auth disabled"
+        else
+          SSHD_PW_ERROR="$(sshd_password_auth_error "$SSHD_PW_AUTH")"
+          warn "$SSHD_PW_ERROR; keeping previous config"
+          restore_sshd_config "$SSHD_BAK"
+          json_add "fix_applied" "false"
+          json_add "fix_error" "$SSHD_PW_ERROR"
+        fi
       fi
       ;;
     firewall.disabled)

@@ -39,7 +39,7 @@ def _stub_tree(tmp_path, monkeypatch):
     stub.write_text(
         "#!/usr/bin/env bash\n"
         'mkdir -p "$LS_TEST_LOG_BASE"\n'
-        "cat > \"$LS_TEST_LOG_BASE/provision-security_9999-01-01_000000.json\" <<'JSON'\n"
+        "cat > \"$LS_TEST_LOG_BASE/provision-security_$LS_RUN_STAMP.json\" <<'JSON'\n"
         + json.dumps(FINDINGS_DOC)
         + "\nJSON\nexit 0\n",
         encoding="utf-8",
