@@ -24,7 +24,7 @@ from pathlib import Path
 from gui.consent import format_plan, format_applied, format_fix_plan
 
 from . import settings
-from .linux_setup_backend import run_provision, get_latest, run_plan
+from .linux_setup_backend import run_provision, get_latest, run_plan, check_profile_name
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 SCRIPTS_DIR = REPO_ROOT / "scripts"
@@ -50,6 +50,14 @@ def _summarize_report(path):
             print(f"  [{f_.get('severity', '?').upper()}] {f_.get('title', '?')}")
     except (OSError, json.JSONDecodeError):
         print("No report available yet.")
+
+
+def _profile_name(value):
+    """argparse type of --profile: a profile name (check_profile_name)."""
+    try:
+        return check_profile_name(value)
+    except ValueError as e:
+        raise argparse.ArgumentTypeError(str(e)) from None
 
 
 def _confirm_before_apply(profile):
@@ -87,10 +95,10 @@ def main():
     p = argparse.ArgumentParser()
     sub = p.add_subparsers(dest="cmd", required=True)
 
-    a = sub.add_parser("audit");  a.add_argument("--profile", default="desktop"); a.add_argument("--quick", action="store_true")
-    h = sub.add_parser("harden"); h.add_argument("--profile", default="desktop"); h.add_argument("--yes", action="store_true")
+    a = sub.add_parser("audit");  a.add_argument("--profile", default="desktop", type=_profile_name); a.add_argument("--quick", action="store_true")
+    h = sub.add_parser("harden"); h.add_argument("--profile", default="desktop", type=_profile_name); h.add_argument("--yes", action="store_true")
     f = sub.add_parser("fix");    f.add_argument("fix_id"); f.add_argument("--yes", action="store_true")
-    pl = sub.add_parser("plan");  pl.add_argument("--profile", default="desktop"); pl.add_argument("--json", action="store_true")
+    pl = sub.add_parser("plan");  pl.add_argument("--profile", default="desktop", type=_profile_name); pl.add_argument("--json", action="store_true")
 
     sub.add_parser("latest")
 

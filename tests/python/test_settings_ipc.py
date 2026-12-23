@@ -1,8 +1,8 @@
 """Tests for issue #88 part 2: settings via D-Bus and CLI.
 
-System-level settings are exposed by the daemon (GetSettings read-only,
-SetSettings guarded by polkit). The CLI config subcommand manages the
-user-level store directly (no root).
+System-level settings are exposed by the daemon (GetSettings reads,
+SetSettings writes; both are guarded by polkit). The CLI config subcommand
+manages the user-level store directly (no root).
 """
 
 import asyncio
@@ -38,7 +38,7 @@ def svc(monkeypatch, sys_store):
 
 
 def test_get_settings_returns_system_store(svc, sys_store):
-    reply = svc.GetSettings.__wrapped__(svc)
+    reply = asyncio.run(svc.GetSettings.__wrapped__(svc))
     data = json.loads(reply)
     assert data["timer.schedule"] == "daily-07:00"
     assert "process.allowlist" in data
