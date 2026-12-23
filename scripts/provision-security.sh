@@ -411,8 +411,17 @@ EOF
   systemctl daemon-reload
   systemctl enable --now linux-setupd.service
   # Restart so a previously running (stale) daemon picks up new methods
-  # and code (issue #120).
-  systemctl restart linux-setupd.service
+  # and code (issue #120). Not when the daemon itself started this run:
+  # the script is then a process of the daemon's service, and stopping the
+  # service ends every process of its control group (systemd.kill(5),
+  # KillMode=control-group), this script included, before the timers, the
+  # services, the audit and the report. The daemon restarts itself after
+  # it has answered its caller (linux_setupd.py sets LS_DAEMON_RUN).
+  if [[ "${LS_DAEMON_RUN:-}" == "1" ]] || grep -qs '/linux-setupd\.service' /proc/self/cgroup; then
+    log "Started by the daemon: it restarts itself after this run"
+  else
+    systemctl restart linux-setupd.service
+  fi
   systemctl reload dbus 2>/dev/null || true
 
   # --- systemd units
@@ -433,6 +442,8 @@ EOF
   log "Installing systemd units"
   install -D -m 0644 "${SYS_DIR}/security-check.service" "${SERVICE_DST}"
   install -D -m 0644 "${SYS_DIR}/security-check.timer" "${TIMER_DST}"
+  # Rotate the daily check log and prune the per-run files in LOG_DIR.
+  install -D -m 0644 -o root -g root "${REPO_ROOT}/etc/logrotate.d/linux-setup" /etc/logrotate.d/linux-setup
 
   systemctl daemon-reload
   systemctl enable --now security-check.timer
@@ -458,31 +469,65 @@ EOF
 fi
 
 # --- Lynis audit (read-only; audit and harden modes only)
+#
+# Lynis writes its results to a report file, one line per item:
+#   warning[]=<test id>|<message>|<details>|<solution>|
+#   suggestion[]=<test id>|<message>|<details>|<solution>|
+# (include/functions: ReportWarning, ReportSuggestion; every run creates
+# the file anew). Its log holds the same items as prose and its console
+# output is not kept, so the report file is the one source to read.
+LYNIS_REPORT="/var/log/lynis-report.dat"
+LYNIS_SUGGESTIONS_LISTED=10
+
+# Print one JSON finding per warning and suggestion of the report file $1.
+# jq builds them, so quotes and backslashes in Lynis' text stay data.
+lynis_findings() {
+  jq -R -c '
+    (if startswith("warning[]=") then {prefix: "warning[]=", severity: "high"}
+     elif startswith("suggestion[]=") then {prefix: "suggestion[]=", severity: "medium"}
+     else empty end) as $kind
+    | (ltrimstr($kind.prefix) | split("|")) as $field
+    | {id: ("lynis." + ($field[0] // "UNKNOWN")),
+       title: ($field[1] // ""),
+       severity: $kind.severity,
+       status: "unfixed",
+       source: "lynis"}
+      + (($field[2] // "") | if . == "" or . == "-" then {} else {detail: .} end)
+      + (($field[3] // "") | if . == "" or . == "-" then {} else {solution: .} end)
+  ' "$1"
+}
+
 if [[ "$MODE" == "audit" || "$MODE" == "harden" ]]; then
   log "Running Lynis audit"
+  LYNIS_MARK="$(mktemp)"
   lynis audit system --quick || true
 
-  # --- Parse Lynis findings
-  LYNIS_LOG="/var/log/lynis.log"
-  if [[ -f "$LYNIS_LOG" ]]; then
-    # Extract warnings
-    while IFS= read -r line; do
-      if [[ $line == \!* ]]; then
-        id=$(echo "$line" | grep -oE '\[([A-Z0-9-]+)\]' | tr -d '[]')
-        title=$(echo "$line" | sed 's/^\! *//' | sed "s/ \[$id\].*//")
-        json_append "findings" "{\"id\":\"lynis.$id\",\"title\":\"$title\",\"severity\":\"high\",\"status\":\"unfixed\",\"source\":\"lynis\"}"
+  # Only a report of this run counts: one that is older than the marker is
+  # an earlier run's, and Lynis failed before it could write a new one.
+  if [[ -f "$LYNIS_REPORT" && ! "$LYNIS_MARK" -nt "$LYNIS_REPORT" ]]; then
+    lynis_listed=0
+    lynis_not_listed=0
+    while IFS= read -r finding; do
+      if [[ "$finding" == *'"severity":"medium"'* ]]; then
+        if (( lynis_listed >= LYNIS_SUGGESTIONS_LISTED )); then
+          lynis_not_listed=$((lynis_not_listed + 1))
+          continue
+        fi
+        lynis_listed=$((lynis_listed + 1))
       fi
-    done < <(grep '^\!' "$LYNIS_LOG")
-
-    # Extract suggestions (top 10)
-    while IFS= read -r line; do
-      if [[ $line == \** ]]; then
-        id=$(echo "$line" | grep -oE '\[([A-Z0-9-]+)\]' | tr -d '[]')
-        title=$(echo "$line" | sed 's/^\* *//' | sed "s/ \[$id\].*//")
-        json_append "findings" "{\"id\":\"lynis.$id\",\"title\":\"$title\",\"severity\":\"medium\",\"status\":\"unfixed\",\"source\":\"lynis\"}"
-      fi
-    done < <(grep '^\*' "$LYNIS_LOG" | head -n 10)
+      json_append "findings" "$finding"
+    done < <(lynis_findings "$LYNIS_REPORT")
+    if (( lynis_not_listed > 0 )); then
+      json_append "findings" "$(jq -n -c --arg count "$lynis_not_listed" --arg report "$LYNIS_REPORT" \
+        '{id: "lynis.suggestions_not_listed",
+          title: ($count + " more Lynis suggestions are not listed here, see " + $report),
+          severity: "low", status: "unfixed", source: "lynis"}')"
+    fi
+  else
+    warn "Lynis left no report in this run; its findings are missing"
+    json_append "findings" '{"id":"lynis.no_report","title":"Lynis left no report in this run, its findings are missing","severity":"medium","status":"unfixed","source":"lynis"}'
   fi
+  rm -f "$LYNIS_MARK"
 fi
 
 # --- Process snapshot check (read-only; audit and harden modes only) — issue #58

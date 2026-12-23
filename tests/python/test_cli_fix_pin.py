@@ -35,9 +35,14 @@ def test_cli_fix_passes_fix_id(tmp_path, monkeypatch):
     scripts = tmp_path / "scripts"
     scripts.mkdir(parents=True, exist_ok=True)
     stub = scripts / "provision-security.sh"
+    # Like the real script, the stub records the outcome of the fix in its
+    # run JSON; exit 0 alone does not say that a fix was applied.
+    monkeypatch.setenv("LS_TEST_LOG_DIR", str(tmp_path / "log"))
     stub.write_text(
         "#!/usr/bin/env bash\n"
         'printf \'%s\\n\' "$@" > "$LS_TEST_ARGV_FILE"\n'
+        'printf \'{"mode":"fix","fix_applied":"true"}\' '
+        '> "$LS_TEST_LOG_DIR/provision-security_2026-01-01_000000.json"\n'
         "exit 0\n",
         encoding="utf-8",
     )

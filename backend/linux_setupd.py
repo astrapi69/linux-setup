@@ -2,7 +2,9 @@
 import asyncio
 import hashlib
 import json
+import os
 import pwd
+import subprocess
 from dbus_next import Message
 from dbus_next.errors import DBusError
 from dbus_next.service import ServiceInterface, method
@@ -20,8 +22,32 @@ IFACE = "org.astrapi.LinuxSetup1"
 VERSION = "0.1.0"
 PLAN_CHANGED = "org.astrapi.LinuxSetup1.Error.PlanChanged"
 
+UNIT = "linux-setupd.service"
+# Time for the reply of the method to leave before the restart is asked for.
+RESTART_DELAY_SEC = 2.0
+
 def _plan_hash(plan):
     return hashlib.sha256(json.dumps(plan, sort_keys=True).encode("utf-8")).hexdigest()
+
+def _restart_self():
+    """Ask systemd to restart this service, without waiting for it.
+
+    --no-block queues the job and returns (systemctl(1)), so the request
+    is out before the stop reaches this process. Only the installed daemon
+    runs as root; a test or a manual start asks systemd for nothing.
+    Returns whether the request was sent.
+    """
+    if os.geteuid() != 0:
+        return False
+    try:
+        subprocess.Popen(
+            ["systemctl", "--no-block", "restart", UNIT],
+            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+    except OSError:
+        return False
+    return True
 
 class LinuxSetupService(ServiceInterface):
     def __init__(self, bus=None):
@@ -97,8 +123,14 @@ class LinuxSetupService(ServiceInterface):
                 "No matching preview for this plan; request Preview and consent again",
             )
         self._preview_hashes.pop(sender, None)
-        ok, meta = run_provision("harden", profile=profile,
-                                 extra_env=await self._caller_env())
+        # harden installs this daemon's code and unit anew. The script must
+        # not restart the service it runs in (that would end the script),
+        # so it is told who started it, and the daemon restarts itself
+        # once the caller has its answer.
+        env = await self._caller_env()
+        env["LS_DAEMON_RUN"] = "1"
+        ok, meta = run_provision("harden", profile=profile, extra_env=env)
+        asyncio.get_running_loop().call_later(RESTART_DELAY_SEC, _restart_self)
         return json.dumps(meta)
 
     @method()

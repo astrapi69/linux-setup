@@ -15,8 +15,20 @@ else
   JSON_OUT="${LS_SECURITY_REPORT:-${HOME}/tmp/linux_setup_security_report.json}"
 fi
 
+# The JSON script exits 1 for "findings", but a script that dies early
+# (a missing library, a failed command under set -e) exits 1 too. Only a
+# report written by THIS run tells them apart, so a marker file taken before
+# the run is compared with the report afterwards.
+RUN_MARKER="$(mktemp)"
+trap 'rm -f -- "$RUN_MARKER"' EXIT
+
 rc=0
 bash "$SCRIPT_DIR/verify-security-json.sh" --json-out "$JSON_OUT" || rc=$?
+
+if [[ "$rc" -le 1 ]] && ! [[ -s "$JSON_OUT" && "$JSON_OUT" -nt "$RUN_MARKER" ]]; then
+  echo "verify-security-json.sh did not write a fresh report ($JSON_OUT); the verification failed." >&2
+  exit 2
+fi
 
 echo
 echo "== Findings summary =="
