@@ -10,9 +10,6 @@
 # Every other check is given a clean state, so the exit code tells what
 # the firewall check contributed. The tests write only into a temp
 # directory.
-#
-# RL-002 commit 1: the tests pin today's behaviour; the fix turns the
-# assertions marked PIN.
 
 setup() {
   REPO_ROOT="$(cd "$BATS_TEST_DIRNAME/../.." && pwd)"
@@ -67,8 +64,12 @@ EOF
 }
 
 run_verify_json() {
+  # No report of an AIDE check or a compliance scan that an earlier test
+  # may have left on the machine.
   run env -u LS_PROFILE PATH="$STUB:$PATH" LS_DEFAULTS_FILE="$STUB/no-defaults" \
     LS_SYSCTL_CONF="$STUB/sysctl-baseline.conf" \
+    LS_AIDE_REPORT="$STUB/no-aide-report.json" LS_AIDE_SYSTEM_REPORT="$STUB/no-aide-report.json" \
+    LS_COMPLIANCE_REPORT="$STUB/no-compliance-report.json" \
     bash "$REPO_ROOT/scripts/verify-security-json.sh" --json-out "$OUT"
 }
 
@@ -87,9 +88,27 @@ finding() {
 @test "a firewall that is installed and not active is a high finding" {
   stub_ufw "Status: inactive" 0
   run_verify_json
-  # PIN: the check does not look at the firewall, the run is clean.
-  [ "$status" -eq 0 ]
-  [ "$(finding firewall.disabled | jq 'length')" -eq 0 ]
+  [ "$status" -eq 1 ]
+  local found
+  found="$(finding firewall.disabled)"
+  [ "$(jq 'length' <<<"$found")" -eq 1 ]
+  [ "$(jq -r '.[0].title' <<<"$found")" = "UFW firewall is not active" ]
+  [ "$(jq -r '.[0].severity' <<<"$found")" = "high" ]
+  [ "$(jq -r '.[0].status' <<<"$found")" = "unfixed" ]
+  [ "$(jq -r '.[0].source' <<<"$found")" = "ufw" ]
+  # It is the only finding of this run.
+  [ "$(jq '.findings | length' "$OUT")" -eq 1 ]
+}
+
+@test "the firewall finding is the one provision-security.sh records" {
+  # One finding for one fact, whoever looked: same id, title, severity and
+  # source in both scripts.
+  stub_ufw "Status: inactive" 0
+  run_verify_json
+  local recorded
+  recorded="$(grep -o '{"id":"firewall.disabled"[^}]*}' "$REPO_ROOT/scripts/provision-security.sh" | head -n 1)"
+  [ -n "$recorded" ]
+  [ "$(finding firewall.disabled | jq -cS '.[0]')" = "$(jq -cS '.' <<<"$recorded")" ]
 }
 
 @test "a firewall state that cannot be read is no finding" {
