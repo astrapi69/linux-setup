@@ -40,9 +40,11 @@ class FakeBus:
 
 
 def polkit_reply(authorized):
+    # As polkit sends it: CheckAuthorization's result has signature (bba{ss}).
     return Message(
         message_type=MessageType.METHOD_RETURN,
         reply_serial=1,
+        signature="(bba{ss})",
         body=[[authorized, False, {}]],
     )
 
@@ -282,33 +284,29 @@ def test_an_error_reply_returned_by_the_bus_is_not_a_grant():
     bus = FakeBus(reply=error_reply())
     outcome = asyncio.run(authorization_outcome(bus))
     assert len(bus.calls) == 1, "the outcome must come from the polkit call"
-    assert outcome == "granted"  # PIN
+    assert outcome == "denied"
 
 
 GRANT = [True, False, {}]
 
 NOT_A_GRANT = [
-    pytest.param(dict(reply=None), "AttributeError", id="no-reply-message"),
+    pytest.param(dict(reply=None), id="no-reply-message"),
     pytest.param(
         dict(reply=error_reply("org.freedesktop.DBus.Error.AccessDenied", "Rejected send message")),
-        "granted",
         id="error-reply-from-the-bus-policy",
     ),
-    pytest.param(dict(reply=error_reply(text="")), "IndexError", id="error-reply-with-empty-text"),
-    pytest.param(dict(reply=method_return("", [GRANT])), "granted", id="method-return-without-signature"),
-    pytest.param(dict(reply=method_return("(bb)", [[True, False]])), "granted",
-                 id="method-return-of-another-signature"),
-    pytest.param(dict(reply=method_return(POLKIT_RESULT_SIGNATURE, [])), "IndexError",
-                 id="method-return-with-empty-body"),
-    pytest.param(dict(reply=method_return(POLKIT_RESULT_SIGNATURE, ["true"])), "granted",
+    pytest.param(dict(reply=error_reply(text="")), id="error-reply-with-empty-text"),
+    pytest.param(dict(reply=method_return("", [GRANT])), id="method-return-without-signature"),
+    pytest.param(dict(reply=method_return("(bb)", [[True, False]])), id="method-return-of-another-signature"),
+    pytest.param(dict(reply=method_return(POLKIT_RESULT_SIGNATURE, [])), id="method-return-with-empty-body"),
+    pytest.param(dict(reply=method_return(POLKIT_RESULT_SIGNATURE, ["true"])),
                  id="result-is-a-string-not-a-struct"),
-    pytest.param(dict(reply=method_return(POLKIT_RESULT_SIGNATURE, [[1, False, {}]])), "granted",
+    pytest.param(dict(reply=method_return(POLKIT_RESULT_SIGNATURE, [[1, False, {}]])),
                  id="first-field-is-an-int-not-a-bool"),
-    pytest.param(dict(reply=method_return(POLKIT_RESULT_SIGNATURE, [["false", False, {}]])), "granted",
+    pytest.param(dict(reply=method_return(POLKIT_RESULT_SIGNATURE, [["false", False, {}]])),
                  id="first-field-is-a-string-not-a-bool"),
-    pytest.param(dict(reply=method_return(POLKIT_RESULT_SIGNATURE, [[True]])), "granted",
-                 id="struct-with-one-field"),
-    pytest.param(dict(reply=method_return(POLKIT_RESULT_SIGNATURE, [GRANT, "more"])), "granted",
+    pytest.param(dict(reply=method_return(POLKIT_RESULT_SIGNATURE, [[True]])), id="struct-with-one-field"),
+    pytest.param(dict(reply=method_return(POLKIT_RESULT_SIGNATURE, [GRANT, "more"])),
                  id="body-with-a-second-value"),
     pytest.param(
         dict(reply=Message(
@@ -319,25 +317,23 @@ NOT_A_GRANT = [
             signature=POLKIT_RESULT_SIGNATURE,
             body=[GRANT],
         )),
-        "granted",
         id="signal-instead-of-a-method-return",
     ),
-    pytest.param(dict(reply=method_return(POLKIT_RESULT_SIGNATURE, [[False, False, {}]])), "denied",
+    pytest.param(dict(reply=method_return(POLKIT_RESULT_SIGNATURE, [[False, False, {}]])),
                  id="polkit-says-not-authorized"),
-    pytest.param(dict(reply=method_return(POLKIT_RESULT_SIGNATURE, [[False, True, {}]])), "denied",
+    pytest.param(dict(reply=method_return(POLKIT_RESULT_SIGNATURE, [[False, True, {}]])),
                  id="polkit-says-a-challenge-is-needed"),
-    pytest.param(dict(error=EOFError()), "EOFError", id="connection-closed-while-waiting"),
-    pytest.param(dict(error=ConnectionResetError("connection reset")), "ConnectionResetError",
-                 id="connection-reset"),
+    pytest.param(dict(error=EOFError()), id="connection-closed-while-waiting"),
+    pytest.param(dict(error=ConnectionResetError("connection reset")), id="connection-reset"),
 ]
 
 
-@pytest.mark.parametrize("fake_bus, today", NOT_A_GRANT)
-def test_only_a_polkit_result_with_is_authorized_true_is_a_grant(fake_bus, today):
+@pytest.mark.parametrize("fake_bus", NOT_A_GRANT)
+def test_only_a_polkit_result_with_is_authorized_true_is_a_grant(fake_bus):
     bus = FakeBus(**fake_bus)
     outcome = asyncio.run(authorization_outcome(bus))
     assert len(bus.calls) == 1, "the outcome must come from the polkit call"
-    assert outcome == today  # PIN
+    assert outcome == "denied"
 
 
 @pytest.mark.parametrize(
@@ -402,5 +398,5 @@ def test_a_daemon_method_does_not_run_when_polkit_answers_with_an_error(call, mo
             auth.current_sender.reset(token)
 
     outcome = asyncio.run(run())
-    assert outcome == "ran"  # PIN
-    assert len(started) == 1  # PIN
+    assert outcome == auth.ACCESS_DENIED
+    assert started == []
