@@ -107,7 +107,7 @@ verify-processes: ## Check running processes for suspicious indicators (issue #5
 rollback-list: ## List config backups (issue #70)
 	sudo bash $(SCRIPTS)/rollback.sh --list
 
-rollback: ## Restore a backup. Example: make rollback BACKUP=/var/backups/linux-setup/sshd_config_... TARGET=/etc/ssh/sshd_config
+rollback: ## Restore a backup onto the file it was taken from. Example: make rollback BACKUP=sshd_config_... TARGET=/etc/ssh/sshd_config
 	@if [ -z "$(BACKUP)" ] || [ -z "$(TARGET)" ]; then \
 		echo "ERROR: BACKUP and TARGET are required."; \
 		exit 1; \
