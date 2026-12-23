@@ -33,7 +33,9 @@ teardown() {
 @test "harden does NOT install usbguard by default (opt-in)" {
   run sudo env PATH="$STUB:$PATH" bash "$REPO_ROOT/scripts/provision-security.sh" harden
   [ "$status" -eq 0 ]
-  ! grep "^apt install" "$CALLS" | grep -q "usbguard"
+  [ -s "$CALLS" ]
+  run bash -c 'grep "^apt install" "$1" | grep -q "usbguard"' _ "$CALLS"
+  [ "$status" -eq 1 ]
   ! grep "^apt-get install" "$CALLS" | grep -q "usbguard"
 }
 

@@ -16,6 +16,7 @@ setup() {
 }
 
 @test "falco rules do not use removed fields (fd.dport) or deprecated evt.dir" {
-  ! grep -q "fd\.dport" "$REPO_ROOT/security/config/falco_rules_local.yaml"
+  run grep -q "fd\.dport" "$REPO_ROOT/security/config/falco_rules_local.yaml"
+  [ "$status" -eq 1 ]
   ! grep -q "evt\.dir" "$REPO_ROOT/security/config/falco_rules_local.yaml"
 }

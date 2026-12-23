@@ -42,7 +42,9 @@ run_harden() {
 @test "minimal profile skips falco and aide" {
   run_harden minimal
   [ "$status" -eq 0 ]
-  ! grep "^apt-get install" "$CALLS" | grep -q "falco"
+  [ -s "$CALLS" ]
+  run bash -c 'grep "^apt-get install" "$1" | grep -q "falco"' _ "$CALLS"
+  [ "$status" -eq 1 ]
   ! grep "^apt-get install" "$CALLS" | grep -q "aide"
 }
 
