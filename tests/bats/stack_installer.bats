@@ -148,10 +148,19 @@ run_installer_on_terminal() {
     fresh_system
     echo "tree: $(tree_name "$tree")"
     run_installer "$tree"
-    # PIN: the installer writes no /etc/default/linux-setup and makes no
-    # log directory.
-    [ ! -e "$DEFAULTS" ]
-    [ ! -e "$LOGS" ]
+    # Written as harden writes it: root-owned, mode 0644, KEY="value" lines.
+    [ -f "$DEFAULTS" ]
+    [ "$(stat -c '%a %U %G' "$DEFAULTS")" = "644 root root" ]
+    # LOG_DIR is what the unit's ExecStart reads, LS_REPO names the tree.
+    grep -qx 'LOG_DIR="/var/log/linux-setup"' "$DEFAULTS"
+    grep -qx "LS_REPO=\"$tree\"" "$DEFAULTS"
+    # No profile: the installer applies none, and without LS_PROFILE
+    # verify-security-json.sh expects the full stack, Falco included,
+    # which is what the installer installs.
+    run grep '^LS_PROFILE=' "$DEFAULTS"
+    [ "$status" -ne 0 ]
+    # The log directory as harden makes it.
+    [ "$(stat -c '%a %U %G' "$LOGS")" = "750 root adm" ]
   done
 }
 
@@ -173,25 +182,14 @@ run_installer_on_terminal() {
     printf '%s\n' "$output"
     installer_status="$status"
     installer_output="$output"
-    if [ "$tree" = "$REPO_ROOT" ]; then
-      # PIN: the installer runs install-falco.sh as a program; without its
-      # execute bit that fails with 126 and set -e ends the installer
-      # there, before the units of the daily check.
-      [ "$installer_status" -eq 126 ]
-      [[ "$installer_output" == *"install-falco.sh: Permission denied"* ]]
-      run grep -q '^systemctl enable --now security-check.timer' "$CALLS"
-      [ "$status" -ne 0 ]
-    else
-      # Everything before the question is done.
-      grep -q '^systemctl enable --now security-check.timer' "$CALLS"
-      # PIN: read fails at the end of the input and set -e ends the
-      # installer with 1.
-      [ "$installer_status" -eq 1 ]
-    fi
+    [ "$installer_status" -eq 0 ]
+    [[ "$installer_output" != *"Permission denied"* ]]
+    # Everything before the question is done.
+    grep -q '^systemctl enable --now security-check.timer' "$CALLS"
     [[ "$installer_output" != *"Install mailutils for email reports?"* ]]
+    # One line says that the question was skipped.
     run grep -c 'Skipped the question about mailutils for email reports: standard input is not a terminal' <<< "$installer_output"
-    # PIN: no line says that the question was skipped.
-    [ "$output" = 0 ]
+    [ "$output" = 1 ]
     run grep -w mailutils "$CALLS"
     [ "$status" -ne 0 ]
   done
@@ -207,16 +205,8 @@ run_installer_on_terminal() {
       fresh_system
       echo "tree: $(tree_name "$tree"), answer: $answer"
       run_installer_on_terminal "$tree" "$answer"
-      if [ "$tree" = "$REPO_ROOT" ]; then
-        # PIN: the installer ends at install-falco.sh (no execute bit)
-        # and never asks.
-        [ "$status" -eq 126 ]
-        [[ "$output" != *"Install mailutils for email reports? (y/N): "* ]]
-        installs=0
-      else
-        [ "$status" -eq 0 ]
-        [[ "$output" == *"Install mailutils for email reports? (y/N): "* ]]
-      fi
+      [ "$status" -eq 0 ]
+      [[ "$output" == *"Install mailutils for email reports? (y/N): "* ]]
       [[ "$output" != *"Skipped the question about mailutils"* ]]
       run grep -c 'apt-get install -y mailutils' "$CALLS"
       [ "$output" = "$installs" ]
@@ -233,17 +223,12 @@ run_installer_on_terminal() {
     sudo systemctl daemon-reload
     run sudo systemctl start security-check.service
     printf '%s\n' "$output"
-    [ "$status" -ne 0 ]
-    if [ "$tree" = "$REPO_ROOT" ]; then
-      # PIN: the installer ends before it installs the unit.
-      [ ! -e "$UNIT" ]
-      continue
-    fi
-    # PIN: without the environment file systemd does not run the check
-    # ("Failed to load environment files", Result=resources), and there
-    # is no log directory.
-    [ "$(systemctl show -p Result --value security-check.service)" = resources ]
-    [ ! -e "$LOGS" ]
+    [ "$status" -eq 0 ]
+    [ "$(systemctl show -p Result --value security-check.service)" = success ]
+    # The check ran to its end and appended to its dated log.
+    run sudo bash -c 'cat "$1"/security_check_*.log' _ "$LOGS"
+    [[ "$output" == *"== linux-setup security verification =="* ]]
+    [[ "$output" == *"== Findings summary =="* ]]
     # The same start without the environment file fails: the unit names it
     # without "-".
     sudo rm -f "$DEFAULTS"
