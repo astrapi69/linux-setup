@@ -69,6 +69,12 @@ def test_restore_backup_passes_args(monkeypatch):
 
 
 def test_daemon_methods_delegate(monkeypatch):
+    from backend import auth
+
+    async def allow(bus, action_id=auth.ACTION_ID):
+        return True
+
+    monkeypatch.setattr(auth, "require_authorization", allow)
     monkeypatch.setattr(linux_setupd, "run_aide_check", lambda: REPORT)
     monkeypatch.setattr(linux_setupd, "run_compliance_scan", lambda profile: REPORT)
     monkeypatch.setattr(linux_setupd, "list_backups", lambda: {"backups": ["b1"]})
@@ -77,7 +83,7 @@ def test_daemon_methods_delegate(monkeypatch):
     async def run():
         assert json.loads(await svc.AideCheck.__wrapped__(svc)) == REPORT
         assert json.loads(await svc.ComplianceScan.__wrapped__(svc, "cis")) == REPORT
-        assert json.loads(svc.ListBackups.__wrapped__(svc)) == {"backups": ["b1"]}
+        assert json.loads(await svc.ListBackups.__wrapped__(svc)) == {"backups": ["b1"]}
 
     asyncio.run(run())
 

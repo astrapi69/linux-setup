@@ -95,6 +95,7 @@ install_tree() {
   # the trees it copies as a whole (backend, scripts, security, gui).
   [ -f "$LS_BASE/packaging/polkit/org.astrapi.linux-setup.policy" ]
   [ -f "$LS_BASE/packaging/dbus/org.astrapi.LinuxSetup1.conf" ]
+  [ -f "$LS_BASE/packaging/daemon-requirements.txt" ]
   [ -f "$LS_BASE/etc/logrotate.d/linux-setup" ]
   [ "$(stat -c '%U' "$LS_BASE/packaging/polkit/org.astrapi.linux-setup.policy")" = "root" ]
 }

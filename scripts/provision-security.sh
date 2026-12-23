@@ -38,8 +38,25 @@ if [[ "$MODE" != "plan" ]]; then
   [[ ${EUID:-$(id -u)} -eq 0 ]] || die "Run as root: sudo bash $0"
 fi
 
+# A profile is a name, never a path (is_profile_name in common.sh), checked
+# before the run writes anything. Whether security/profiles has its file is
+# checked where the profile is read (Unknown profile).
+if ! is_profile_name "$PROFILE"; then
+  die "Not a profile name (available: desktop, server, minimal)"
+fi
+
 LOG_DIR="/var/log/linux-setup"
-TS="$(date +%F_%H%M%S)"
+# The stamp in the names of this run's log and JSON. The backend
+# (run_provision) chooses one that no other run has used and hands it over
+# in LS_RUN_STAMP, so that it reads the JSON of this run and of no other.
+# Only a value of exactly that form counts, the digits listed one by one;
+# any other value is ignored and the clock gives the stamp, as for a run
+# started without the backend.
+if [[ "${LS_RUN_STAMP:-}" =~ ^[0123456789]{4}-[0123456789]{2}-[0123456789]{2}_[0123456789]{6}$ ]]; then
+  TS="$LS_RUN_STAMP"
+else
+  TS="$(date +%F_%H%M%S)"
+fi
 LOG_FILE="$LOG_DIR/provision-security_${TS}.log"
 JSON_FILE="$LOG_DIR/provision-security_${TS}.json"
 
@@ -63,7 +80,14 @@ if [[ "$MODE" != "plan" ]]; then
   chown -R "${SUDO_USER:-root}":"${SUDO_USER:-root}" "$(dirname "$SUMMARY_MD")" || true
 
   # Record all output (stdout + stderr) to both console and log file
-  exec > >(tee -a "$LOG_FILE") 2>&1
+  if [[ /dev/stdout -ef "$LOG_FILE" ]]; then
+    # Standard output already is this log (a run through the backend,
+    # run_provision): a tee onto the same file would write the end of the
+    # output into it a second time.
+    exec 2>&1
+  else
+    exec > >(tee -a "$LOG_FILE") 2>&1
+  fi
 
   # Initialize JSON
   echo '{}' > "$JSON_FILE"
@@ -544,16 +568,28 @@ OnCalendar=
 OnCalendar=Sun *-*-* 03:00:00
 EOF
     fi
-    MAIL_RCPT="$(jq -r '.["mail.recipient"] // ""' "$SETTINGS_FILE")"
-    if [[ -n "$MAIL_RCPT" ]]; then
-      log "System settings: mail recipient"
+    # mail.recipient goes into security.env, which root shells source, only
+    # as one e-mail address (is_mail_address, common.sh). jq prints the
+    # stored value as JSON text: a string in quotes, with any character
+    # outside the address alphabet escaped by a backslash, so the value
+    # passes only when the stored string is exactly an address. Another
+    # value (stored by an earlier version, or edited by hand) is not written:
+    # CHKROOTKIT_MAIL_TO is emptied, which also replaces a line written from
+    # it before, so no mail goes out until the setting is set again, and
+    # the run reports the finding.
+    MAIL_RCPT_JSON="$(jq -c '.["mail.recipient"] // ""' "$SETTINGS_FILE")"
+    if [[ "$MAIL_RCPT_JSON" != '""' ]]; then
       SEC_ENV="${LS_SECURITY_ENV:-/etc/linux-setup/security.env}"
       install -d -m 0755 "$(dirname -- "$SEC_ENV")"
-      touch "$SEC_ENV"
-      if grep -q "^CHKROOTKIT_MAIL_TO=" "$SEC_ENV"; then
-        sed -i "s|^CHKROOTKIT_MAIL_TO=.*|CHKROOTKIT_MAIL_TO=\"$MAIL_RCPT\"|" "$SEC_ENV"
+      MAIL_RCPT="${MAIL_RCPT_JSON#\"}"
+      MAIL_RCPT="${MAIL_RCPT%\"}"
+      if [[ "$MAIL_RCPT_JSON" == "\"$MAIL_RCPT\"" ]] && is_mail_address "$MAIL_RCPT"; then
+        log "System settings: mail recipient"
+        set_mail_recipient "$SEC_ENV" "$MAIL_RCPT"
       else
-        echo "CHKROOTKIT_MAIL_TO=\"$MAIL_RCPT\"" >> "$SEC_ENV"
+        warn "System settings: mail.recipient is not an e-mail address; it is not written, and chkrootkit mails nothing until it is set again"
+        set_mail_recipient "$SEC_ENV" ""
+        json_append "findings" '{"id":"settings.mail_recipient_invalid","title":"The stored mail recipient is not an e-mail address; chkrootkit mails nothing until it is set again","severity":"medium","status":"unfixed","source":"settings"}'
       fi
     fi
   fi
@@ -730,11 +766,19 @@ EOF
     python3 -m venv "$LS_BASE/venv" || warn "daemon venv creation failed"
   fi
   if [[ -x "$LS_BASE/venv/bin/pip" ]]; then
-    # Skip the network install when dbus_next is already present — keeps
-    # repeated harden runs (and CI) fast.
-    "$LS_BASE/venv/bin/python" -c "import dbus_next" 2>/dev/null \
-      || "$LS_BASE/venv/bin/pip" install --quiet dbus-next \
-      || warn "dbus-next install failed"
+    # dbus-next in the one version packaging/daemon-requirements.txt names,
+    # checked by pip against the hashes there (--require-hashes). No network
+    # install when the venv already holds that version and it imports, which
+    # keeps repeated harden runs (and CI) fast.
+    DAEMON_REQS="$LS_BASE/packaging/daemon-requirements.txt"
+    DBUS_NEXT_PIN="$(grep -m1 -oE '^dbus-next==[^[:space:]\\]+' "$DAEMON_REQS" 2>/dev/null || true)"
+    DBUS_NEXT_PIN="${DBUS_NEXT_PIN#dbus-next==}"
+    if [[ -z "$DBUS_NEXT_PIN" ]] || ! "$LS_BASE/venv/bin/python" -c \
+      'import sys, importlib.metadata as m; import dbus_next; sys.exit(m.version("dbus-next") != sys.argv[1])' \
+      "$DBUS_NEXT_PIN" 2>/dev/null; then
+      "$LS_BASE/venv/bin/pip" install --quiet --require-hashes --no-deps -r "$DAEMON_REQS" \
+        || warn "dbus-next install failed"
+    fi
   fi
   install -D -m 0644 "${REPO_ROOT}/packaging/polkit/org.astrapi.linux-setup.policy" \
     /usr/share/polkit-1/actions/org.astrapi.linux-setup.policy
