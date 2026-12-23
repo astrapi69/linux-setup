@@ -115,6 +115,9 @@ esac
 # Tuned configuration
 if [[ -f "${REPO_ROOT}/security/config/aide.conf" ]]; then
   log "Installing tuned aide.conf"
+  # The distribution's file is a conffile; keep its content (or the user's
+  # edits) as a backup unless the tuned file is already in place (issue #70).
+  backup_config_if_changed "$AIDE_CONF" "${REPO_ROOT}/security/config/aide.conf"
   sudo install -D -m 0644 "${REPO_ROOT}/security/config/aide.conf" "$AIDE_CONF"
   # AIDE 0.19 removed the 'database' directive; validate before use (#140).
   if command -v aide >/dev/null 2>&1; then

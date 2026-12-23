@@ -200,3 +200,36 @@ backup_content() {
   [ "$(backup_count falco_rules.local.yaml)" -eq 0 ]
   [ -f /etc/falco/falco_rules.local.yaml ]
 }
+
+# --- aide.conf ------------------------------------------------------------
+# LS_AIDE_CONF points the installer at a file in the stub directory.
+
+run_aide_installer() {
+  run sudo env PATH="$STUB:$PATH" LS_BACKUP_DIR="$BACKUPS" \
+    LS_AIDE_CONF="$STUB/aide.conf" LS_AIDE_DB="$STUB/aide.db" \
+    bash "$REPO_ROOT/scripts/install-aide.sh" --no-baseline
+  if [ "$status" -ne 0 ]; then
+    printf '%s\n' "$output" >&2
+  fi
+  [ "$status" -eq 0 ]
+}
+
+@test "install-aide.sh backs up an aide.conf that differs from the tuned one" {
+  printf '# the distribution conffile\n' > "$STUB/aide.conf"
+  run_aide_installer
+  cmp "$REPO_ROOT/security/config/aide.conf" "$STUB/aide.conf"
+  [ "$(backup_count aide.conf)" -eq 1 ]
+  [ "$(backup_content aide.conf)" = '# the distribution conffile' ]
+}
+
+@test "install-aide.sh takes no backup of an aide.conf that is the tuned one" {
+  cp "$REPO_ROOT/security/config/aide.conf" "$STUB/aide.conf"
+  run_aide_installer
+  [ "$(backup_count aide.conf)" -eq 0 ]
+}
+
+@test "install-aide.sh takes no backup and no error when there is no aide.conf yet" {
+  run_aide_installer
+  [ "$(backup_count aide.conf)" -eq 0 ]
+  cmp "$REPO_ROOT/security/config/aide.conf" "$STUB/aide.conf"
+}
