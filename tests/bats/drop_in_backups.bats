@@ -135,11 +135,11 @@ file_stamp() {
     name="$(drop_in_name "$entry")"
     file="$(drop_in_file "$entry")"
     echo "second harden: $name"
-    # PIN: the second harden backs up the content it installed itself.
-    [ "$(backup_count "$file")" -eq 2 ]
-    [ "$(newest_backup_content "$file")" = "$(cat "$(drop_in_source "$entry")")" ]
-    # PIN: and writes the file again.
-    [ "$(file_stamp "$file")" != "${stamp[$file]}" ]
+    # The second harden leaves the file as the first one installed it: no
+    # new backup, and no rewrite.
+    [ "$(backup_count "$file")" -eq 1 ]
+    [ "$(newest_backup_content "$file")" = "before the first harden: $name" ]
+    [ "$(file_stamp "$file")" = "${stamp[$file]}" ]
     sudo cmp "$(drop_in_source "$entry")" "$file"
   done
 }
