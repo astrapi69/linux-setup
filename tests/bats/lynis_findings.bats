@@ -7,9 +7,6 @@
 # line to the log; the report file is created anew by every run).
 # Runs as root on the disposable CI runner; skipped everywhere else,
 # because it writes below /var/log.
-#
-# RL-002 commit 1: the tests pin today's behaviour; the fix turns the
-# assertions marked PIN.
 
 setup() {
   [ -n "${GITHUB_ACTIONS:-}" ] || skip "runs as root, only on the CI runner"
@@ -106,9 +103,62 @@ lynis_findings() {
 @test "an audit takes over the warnings and suggestions Lynis reported" {
   audit
   grep -q "^lynis audit system" "$CALLS"
-  # PIN: the parser reads the log for lines that start with "!" or "*",
-  # which are console lines; nothing of the 13 reported items arrives.
-  [ "$(lynis_findings | jq 'length')" -eq 0 ]
+  # 1 warning, 10 of the 12 suggestions, 1 note about the other 2.
+  [ "$(lynis_findings | jq 'length')" -eq 12 ]
+}
+
+@test "a Lynis warning becomes a high finding under its test id" {
+  audit
+  local warning
+  warning="$(lynis_findings | jq -c '[.[] | select(.severity == "high")]')"
+  [ "$(jq 'length' <<<"$warning")" -eq 1 ]
+  [ "$(jq -r '.[0].id' <<<"$warning")" = "lynis.KRNL-5830" ]
+  [ "$(jq -r '.[0].title' <<<"$warning")" = "Reboot of system is most likely needed" ]
+  [ "$(jq -r '.[0].status' <<<"$warning")" = "unfixed" ]
+  [ "$(jq -r '.[0].solution' <<<"$warning")" = "text:reboot" ]
+  # Lynis gave no details for it: the key is left out, not set to "".
+  [ "$(jq '.[0] | has("detail")' <<<"$warning")" = "false" ]
+}
+
+@test "the first ten Lynis suggestions become medium findings, in Lynis' order" {
+  audit
+  local ids
+  ids="$(lynis_findings | jq -r '[.[] | select(.severity == "medium") | .id] | join(" ")')"
+  [ "$ids" = "lynis.LYNIS lynis.BOOT-5122 lynis.AUTH-9230 lynis.FILE-6310 lynis.FILE-7524 lynis.PKGS-7370 lynis.NETW-3200 lynis.NETW-3200 lynis.HRDN-7230 lynis.ACCT-9622" ]
+}
+
+@test "the suggestions that are not listed are counted, not dropped" {
+  audit
+  local note
+  note="$(lynis_findings | jq -c '[.[] | select(.id == "lynis.suggestions_not_listed")]')"
+  [ "$(jq 'length' <<<"$note")" -eq 1 ]
+  [ "$(jq -r '.[0].severity' <<<"$note")" = "low" ]
+  [ "$(jq -r '.[0].title' <<<"$note")" = "2 more Lynis suggestions are not listed here, see /var/log/lynis-report.dat" ]
+}
+
+@test "a report with ten suggestions or fewer gets no note about more" {
+  grep -v -e '^suggestion\[\]=TOOL-5002' -e '^suggestion\[\]=HRDN-7222' "$STUB/lynis-report.dat" > "$STUB/ten.dat"
+  mv "$STUB/ten.dat" "$STUB/lynis-report.dat"
+  audit
+  [ "$(lynis_findings | jq '[.[] | select(.severity == "medium")] | length')" -eq 10 ]
+  [ "$(lynis_findings | jq '[.[] | select(.id == "lynis.suggestions_not_listed")] | length')" -eq 0 ]
+}
+
+@test "quotes and a backslash in Lynis' text arrive unchanged" {
+  audit
+  local finding
+  finding="$(lynis_findings | jq -c '[.[] | select(.id == "lynis.FILE-7524")][0]')"
+  [ "$(jq -r '.title' <<<"$finding")" = "Consider restricting file permissions" ]
+  [ "$(jq -r '.detail' <<<"$finding")" = '/etc/cron.d/"odd" \name' ]
+  [ "$(jq -r '.solution' <<<"$finding")" = "text:Use chmod to change file permissions" ]
+}
+
+@test "the report for the user lists the Lynis findings" {
+  audit
+  local report
+  report="$(getent passwd "$(id -un)" | cut -d: -f6)/linux-setup-report/latest.md"
+  grep -qF "**[HIGH]** Reboot of system is most likely needed (lynis.KRNL-5830)" "$report"
+  grep -qF "**[MEDIUM]** Enable process accounting (lynis.ACCT-9622)" "$report"
 }
 
 @test "an audit says so when Lynis left no report in this run" {
@@ -117,6 +167,13 @@ lynis_findings() {
   sudo touch -d '2020-01-01 00:00:00' /var/log/lynis-report.dat
   touch "$STUB/lynis.fails"
   audit
-  # PIN: no finding at all, as if Lynis had found nothing.
-  [ "$(lynis_findings | jq 'length')" -eq 0 ]
+  # Nothing of the old report is taken over, and the gap is a finding.
+  [ "$(lynis_findings | jq -r '[.[].id] | join(" ")')" = "lynis.no_report" ]
+  [ "$(lynis_findings | jq -r '.[0].severity')" = "medium" ]
+}
+
+@test "an audit says so when Lynis left no report at all" {
+  touch "$STUB/lynis.fails"
+  audit
+  [ "$(lynis_findings | jq -r '[.[].id] | join(" ")')" = "lynis.no_report" ]
 }
