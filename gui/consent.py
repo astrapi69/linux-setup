@@ -13,7 +13,9 @@ FIX_DESCRIPTIONS = {
         "validated with sshd -t before reload and restored on failure."
     ),
     "firewall.disabled": (
-        "Enables the UFW firewall (ufw --force enable). Existing UFW rules "
+        "Adds a UFW rule for the port the SSH server listens on, then "
+        "enables the UFW firewall (ufw --force enable). When the rule "
+        "cannot be added, the firewall is not enabled. Existing UFW rules "
         "are kept. No backup is made."
     ),
     "lynis.KRNL-5830": (

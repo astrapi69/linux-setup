@@ -245,6 +245,15 @@ def test_firewall_consent_says_what_it_does():
     assert "no backup" in text.lower()
 
 
+def test_firewall_consent_names_the_ssh_rule_the_handler_adds():
+    """The handler adds the SSH rule before it enables UFW; the text says so."""
+    block = _handler_block("firewall.disabled")
+    assert block.index("ufw_allow_ssh") < block.index("ufw --force enable")
+    text = consent.format_fix_plan("firewall.disabled")
+    assert text.index("SSH") < text.index("ufw --force enable")
+    assert "not enabled" in text
+
+
 def test_default_fix_plan_makes_no_backup_promise_for_an_unknown_fix():
     text = consent.format_fix_plan("some.unknown_fix")
     assert "some.unknown_fix" in text

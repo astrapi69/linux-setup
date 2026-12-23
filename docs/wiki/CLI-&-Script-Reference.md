@@ -60,7 +60,7 @@ Only these findings have an automatic fix (GUI "Apply Fix" / "Apply All
 Fixes", CLI `fix <id>`); all others are informational:
 
 - `ssh.password_auth_enabled` — disables SSH password authentication
-- `firewall.disabled` — enables UFW
+- `firewall.disabled`: adds the UFW rule for the SSH server's port, then enables UFW; not applied when the rule cannot be added or UFW is not active afterwards
 - `lynis.KRNL-5830` — notes that a reboot applies kernel patches
 
 ## Consent on the CLI (issue #86)
