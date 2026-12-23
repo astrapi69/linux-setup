@@ -1,0 +1,5 @@
+xccdf_org.ssgproject.content_profile_anssi_bp28_enhanced:ANSSI-BP-028 (enhanced)
+xccdf_org.ssgproject.content_profile_anssi_bp28_high:ANSSI-BP-028 (high)
+xccdf_org.ssgproject.content_profile_anssi_bp28_intermediary:ANSSI-BP-028 (intermediary)
+xccdf_org.ssgproject.content_profile_anssi_bp28_minimal:ANSSI-BP-028 (minimal)
+xccdf_org.ssgproject.content_profile_standard:Standard System Security Profile for Debian 12

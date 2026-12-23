@@ -34,6 +34,7 @@ ok_bins=()
 missing_bins=()
 services_running=()
 services_stopped=()
+services_masked=()
 services_notfound=()
 falco_rules_validation="skipped"
 
@@ -76,20 +77,82 @@ echo
 
 # ---------- Services ----------
 echo "== Checking services =="
-for svc in "${SERVICES[@]}"; do
-  if systemctl list-unit-files "$svc" >/dev/null 2>&1; then
-    if systemctl is-active --quiet "$svc"; then
+
+# unit_state <unit>: prints notfound, masked, active or inactive. A masked
+# unit cannot be started on purpose (systemctl(1), is-enabled table), so it
+# is neither stopped nor a candidate for "systemctl enable".
+unit_state() {
+  local svc="$1" enabled
+  if ! systemctl list-unit-files "$svc" >/dev/null 2>&1; then
+    echo notfound
+    return 0
+  fi
+  enabled="$(systemctl is-enabled "$svc" 2>/dev/null || true)"
+  case "$enabled" in
+    masked | masked-runtime)
+      echo masked
+      return 0
+      ;;
+  esac
+  if systemctl is-active --quiet "$svc"; then echo active; else echo inactive; fi
+}
+
+# record_unit <unit> <state>: files a unit under running, stopped, masked or
+# not installed and prints its line.
+record_unit() {
+  local svc="$1" state="$2"
+  case "$state" in
+    active)
       services_running+=("$svc")
       ok "$svc is running"
-    else
+      ;;
+    inactive)
       services_stopped+=("$svc")
       err "$svc is not running"
-    fi
+      ;;
+    masked)
+      services_masked+=("$svc")
+      warn "$svc is masked (skipped)"
+      ;;
+    *)
+      services_notfound+=("$svc")
+      warn "$svc not installed"
+      ;;
+  esac
+}
+
+for svc in "${SERVICES[@]}"; do
+  record_unit "$svc" "$(unit_state "$svc")"
+done
+
+# Falco: the driver units are alternatives. Falco runs when any of them is
+# active; it is stopped once (the unit to start: the enabled one, else the
+# first installed) when none is; masked and missing drivers are no problem.
+falco_running=0
+falco_inactive=()
+for svc in "${FALCO_SERVICES[@]}"; do
+  state="$(unit_state "$svc")"
+  if [[ "$state" == "inactive" ]]; then
+    falco_inactive+=("$svc")
   else
-    services_notfound+=("$svc")
-    warn "$svc not installed"
+    record_unit "$svc" "$state"
+    if [[ "$state" == "active" ]]; then falco_running=1; fi
   fi
 done
+if ((${#falco_inactive[@]})); then
+  if ((falco_running)); then
+    ok "Falco is running; inactive alternative driver units ignored: ${falco_inactive[*]}"
+  else
+    falco_pick="${falco_inactive[0]}"
+    for svc in "${falco_inactive[@]}"; do
+      if [[ "$(systemctl is-enabled "$svc" 2>/dev/null || true)" == "enabled" ]]; then
+        falco_pick="$svc"
+        break
+      fi
+    done
+    record_unit "$falco_pick" inactive
+  fi
+fi
 echo
 
 # ---------- Falco rules validation ----------
@@ -224,7 +287,10 @@ apparmor_findings=()
 if command -v aa-status >/dev/null 2>&1; then
   if aa-status --enabled >/dev/null 2>&1; then
     ok "AppArmor enabled"
-    complain_count="$(aa-status --complaining 2>/dev/null | grep -c . || true)"
+    # aa-status(8): --complaining prints the NUMBER of loaded non-enforcing
+    # policies, not a list; counting its lines always gives 1.
+    complain_count="$(aa-status --complaining 2>/dev/null || true)"
+    [[ "$complain_count" =~ ^[0-9]+$ ]] || complain_count=0
     if [[ "$complain_count" -gt 0 ]]; then
       apparmor_findings+=("$(printf 'apparmor.complain_profiles\tmedium\t%s profiles in complain mode' "$complain_count")")
       err "AppArmor: $complain_count profiles in complain mode"
@@ -261,6 +327,7 @@ echo "== Summary =="
 ((${#missing_bins[@]}))     && warn "Missing binaries: ${missing_bins[*]}"
 ((${#services_running[@]})) && ok   "Running services: ${services_running[*]}"
 ((${#services_stopped[@]})) && err  "Stopped services: ${services_stopped[*]}"
+((${#services_masked[@]}))  && warn "Masked services: ${services_masked[*]}"
 ((${#services_notfound[@]}))&& warn "Not installed services: ${services_notfound[*]}"
 
 # ---------- Build fix commands ----------
@@ -296,6 +363,7 @@ write_list "$TMPDIR/ok_bins.txt"          "${ok_bins[@]}"
 write_list "$TMPDIR/missing_bins.txt"     "${missing_bins[@]}"
 write_list "$TMPDIR/services_running.txt" "${services_running[@]}"
 write_list "$TMPDIR/services_stopped.txt" "${services_stopped[@]}"
+write_list "$TMPDIR/services_masked.txt"  "${services_masked[@]}"
 write_list "$TMPDIR/services_none.txt"    "${services_notfound[@]}"
 write_list "$TMPDIR/sysctl_deviations.txt" "${sysctl_deviations[@]}"
 write_list "$TMPDIR/ssh_deviations.txt" "${ssh_deviations[@]}"
@@ -378,6 +446,7 @@ doc = {
   "services": {
     "running":       read_list("services_running.txt"),
     "stopped":       read_list("services_stopped.txt"),
+    "masked":        read_list("services_masked.txt"),
     "not_installed": read_list("services_none.txt"),
   },
   "falco_rules_validation": read_str("falco_val.txt") or "skipped",
