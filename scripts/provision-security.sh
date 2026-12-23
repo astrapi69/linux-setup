@@ -60,13 +60,32 @@ fi
 LOG_FILE="$LOG_DIR/provision-security_${TS}.log"
 JSON_FILE="$LOG_DIR/provision-security_${TS}.json"
 
-# Determine a suitable user home for the human-readable report
-# If running via sudo, HOME is /root. Prefer the invoking user’s home.
-if [[ -n "${SUDO_USER:-}" && "$HOME" = "/root" ]]; then
-  USER_HOME="$(getent passwd "$SUDO_USER" | cut -d: -f6)"
-  : "${USER_HOME:="/root"}"
-else
-  USER_HOME="$HOME"
+# The human-readable report goes to the home of the invoking user. Through
+# sudo, HOME is /root and SUDO_USER names that user; the daemon sets both
+# the same way for its caller. SUDO_USER counts only when it names an
+# account here other than root: REPORT_UID and REPORT_GID then hold that
+# account's ids, and a process with them writes the report (see
+# write_report_copy). Without such a user they stay empty and the report
+# goes to $HOME, written by root, and only when that home is root's alone
+# (see root_only_dir).
+USER_HOME="$HOME"
+REPORT_USER=""
+REPORT_UID=""
+REPORT_GID=""
+if [[ -n "${SUDO_USER:-}" && "$SUDO_USER" != "root" ]] \
+  && report_pw="$(getent passwd -- "$SUDO_USER")"; then
+  IFS=: read -r pw_name _ pw_uid pw_gid _ pw_home _ <<< "$report_pw"
+  # getent also answers a number with the account of that uid; only the
+  # entry of exactly this name with a home of its own counts.
+  if [[ "$pw_name" == "$SUDO_USER" && "$pw_uid" =~ ^[0-9]+$ && "$pw_uid" != 0 \
+    && "$pw_gid" =~ ^[0-9]+$ && "$pw_home" == /* ]]; then
+    REPORT_USER="$pw_name"
+    REPORT_UID="$pw_uid"
+    REPORT_GID="$pw_gid"
+    if [[ "$HOME" == "/root" ]]; then
+      USER_HOME="$pw_home"
+    fi
+  fi
 fi
 
 SUMMARY_MD="$USER_HOME/linux-setup-report/latest.md"
@@ -74,10 +93,7 @@ SUMMARY_MD="$USER_HOME/linux-setup-report/latest.md"
 # plan mode is read-only and runs without root: no log dirs, no report
 # writes, no output tee (issue #86).
 if [[ "$MODE" != "plan" ]]; then
-  mkdir -p "$LOG_DIR" "$(dirname "$SUMMARY_MD")"
-
-  # Ensure the user can read the report directory/file
-  chown -R "${SUDO_USER:-root}":"${SUDO_USER:-root}" "$(dirname "$SUMMARY_MD")" || true
+  mkdir -p "$LOG_DIR"
 
   # Record all output (stdout + stderr) to both console and log file
   if [[ /dev/stdout -ef "$LOG_FILE" ]]; then
@@ -1265,7 +1281,10 @@ if [[ "$MODE" == "fix" && -n "$TARGET" ]]; then
 fi
 
 # --- Generate user-friendly Markdown report
-cat > "$SUMMARY_MD" <<EOF
+# Root writes it beside the run's log and JSON; write_report_copy puts the
+# copy at $SUMMARY_MD.
+REPORT_MD="$LOG_DIR/provision-security_${TS}.md"
+cat > "$REPORT_MD" <<EOF
 # Linux-Setup Security Report
 **Generated:** $(date)
 **Distro:** $(source /etc/os-release; echo "$NAME $VERSION_ID")
@@ -1287,10 +1306,80 @@ $(jq -r '.findings[] | "- **[\(.severity | ascii_upcase)]** \(.title) (\(.id))"'
 > 💡 Open this report anytime with: \`xdg-open "$SUMMARY_MD"\`
 EOF
 
+# root_only_dir <path> - true when <path> and every directory above it up to
+# / is a directory, not a link, owned by uid 0 and writable by neither its
+# group nor others, so that no other account can put a link there or swap a
+# directory on the way down. An absolute path without "." or ".." parts is
+# required. bash's -L tests a link itself and -d its target (help test);
+# stat without -L reports on a link itself (GNU coreutils, "stat
+# invocation"), and is reached only for a path that is no link.
+root_only_dir() {
+  local p="$1" st re='^0 ([0-7]+)$' two='//' one='/'
+  [[ "$p" == /* ]] || return 1
+  while [[ "$p" == *//* ]]; do p="${p//"$two"/"$one"}"; done
+  while [[ "$p" == */ && "$p" != / ]]; do p="${p%/}"; done
+  [[ "$p/" != */../* && "$p/" != */./* ]] || return 1
+  while :; do
+    [[ ! -L "$p" && -d "$p" ]] || return 1
+    st="$(stat -c '%u %a' -- "$p")" || return 1
+    [[ "$st" =~ $re ]] || return 1
+    (( (8#${BASH_REMATCH[1]} & 8#022) == 0 )) || return 1
+    [[ "$p" != / ]] || return 0
+    p="$(dirname -- "$p")"
+  done
+}
+
+# write_report_copy - put the copy of $REPORT_MD at $SUMMARY_MD.
+# With an invoking user the copy is that user's own file (editors open it
+# read-write, issue #130), and root does nothing below that user's home: a
+# process with the user's uid, gid and groups, no capabilities and an
+# environment of PATH alone creates the directory and writes the file,
+# reading the report from its standard input. setpriv(1) changes the ids without
+# a PAM session, which runuser(1) recommends when none is needed. The
+# file is written under a temporary name and renamed onto latest.md, so
+# whatever stood at that name is replaced, not written through. timeout
+# bounds a home that does not answer. Without an invoking user root writes
+# the copy itself, the same way, and only below a home that is root's
+# alone ($HOME is the caller's to set): the home and, when it is there, the
+# report directory must pass root_only_dir, else no copy is written. What
+# failed goes to stderr, in one line.
+write_report_copy() {
+  local dir tmp
+  dir="$(dirname -- "$SUMMARY_MD")"
+  if [[ -z "$REPORT_UID" ]]; then
+    if ! root_only_dir "$USER_HOME"; then
+      echo "the home $USER_HOME is not a directory that only root may change" >&2
+      return 1
+    fi
+    if [[ -e "$dir" || -L "$dir" ]] && ! root_only_dir "$dir"; then
+      echo "$dir is not a directory that only root may change" >&2
+      return 1
+    fi
+    tmp="$dir/.latest.md.new"
+    mkdir -p -- "$dir" && rm -f -- "$tmp" && cat -- "$REPORT_MD" > "$tmp" \
+      && mv -f -T -- "$tmp" "$SUMMARY_MD" && return 0
+    rm -f -- "$tmp"
+    return 1
+  fi
+  timeout 60 setpriv --reuid="$REPORT_UID" --regid="$REPORT_GID" --init-groups --inh-caps=-all \
+    -- /usr/bin/env -i PATH=/usr/bin:/bin /bin/sh -c '
+      cd / && mkdir -p -- "$1" || exit 1
+      tmp="$1/.latest.md.new"
+      rm -f -- "$tmp" && cat > "$tmp" && mv -f -T -- "$tmp" "$2" && exit 0
+      rm -f -- "$tmp"
+      exit 1' sh "$dir" "$SUMMARY_MD" < "$REPORT_MD"
+}
+
 log "Report: $SUMMARY_MD"
-# The report must be owned by the invoking user: editors/viewers open it
-# read-write and would get EACCES on a root-owned file (issue #130).
-chown "${SUDO_USER:-root}":"${SUDO_USER:-root}" "$SUMMARY_MD" || true
+# A copy that could not be written is a finding, not the end of the run:
+# the report stays in the log directory.
+if ! copy_error="$(write_report_copy 2>&1 >/dev/null)"; then
+  warn "The report could not be written to $SUMMARY_MD${REPORT_USER:+ as $REPORT_USER}; it is in $REPORT_MD${copy_error:+ ($copy_error)}"
+  json_append "findings" "$(jq -n -c --arg path "$SUMMARY_MD" --arg kept "$REPORT_MD" \
+    '{id: "report.copy_failed",
+      title: ("The report could not be written to " + $path + ", it is in " + $kept),
+      severity: "low", status: "unfixed", source: "report"}')"
+fi
 # Last JSON write: a run JSON without `finished` is a run still going or one
 # that died. The backend's GetLatest shows only finished runs.
 json_set "finished" "$(date -Iseconds)"
