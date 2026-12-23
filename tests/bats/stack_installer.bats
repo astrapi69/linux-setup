@@ -230,9 +230,11 @@ run_installer_on_terminal() {
     [[ "$output" == *"== linux-setup security verification =="* ]]
     [[ "$output" == *"== Findings summary =="* ]]
     # The same start without the environment file fails: the unit names it
-    # without "-".
+    # without "-". There is no failed state to reset first: the start above
+    # succeeded, and systemd unloads an inactive unit nothing references
+    # (CollectMode=, systemd.unit(5)), so reset-failed would fail with
+    # "Unit security-check.service not loaded".
     sudo rm -f "$DEFAULTS"
-    sudo systemctl reset-failed security-check.service
     run sudo systemctl start security-check.service
     [ "$status" -ne 0 ]
     [ "$(systemctl show -p Result --value security-check.service)" = resources ]
