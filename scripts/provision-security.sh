@@ -299,6 +299,31 @@ record_ufw_state() {
   fi
 }
 
+# record_aide_renewal <mark> - say in the run's findings what a renewal of
+# the AIDE baseline accepted. install-aide.sh --renew writes what the check
+# found against the old baseline to its pre-renewal report; a report older
+# than <mark> (a file made just before the renewal) is that of an earlier
+# run, for example when this run took the first baseline. No finding when
+# the check found nothing. LS_AIDE_PRE_RENEW_REPORT is the seam of
+# install-aide.sh.
+record_aide_renewal() {
+  local mark="$1"
+  local report="${LS_AIDE_PRE_RENEW_REPORT:-/var/lib/linux-setup/reports/aide_pre_renew_report.json}"
+  [[ -f "$report" && ! "$mark" -nt "$report" ]] || return 0
+  local finding
+  finding="$(jq -c --arg report "$report" '
+    [.findings // [] | .[] | select(type == "object")] | .[0] // empty
+    | {id: "aide.baseline_renewed",
+       title: "AIDE baseline renewed: it now holds what the check found against the old baseline",
+       severity: "info", status: "ok", source: "aide",
+       detail: (((if .id == "aide.changes_detected" then .detail else .title end) // "no detail")
+                + "; recorded in " + $report)}
+  ' "$report" 2>/dev/null || true)"
+  if [[ -n "$finding" ]]; then
+    json_append "findings" "$finding"
+  fi
+}
+
 # --- provisioning: only harden changes the system; audit is read-only
 if [[ "$MODE" == "harden" ]]; then
   log "Installing packages…"
@@ -562,9 +587,13 @@ EOF
   # excludes or does not watch.
   if [[ "$ENABLE_AIDE" == "true" ]]; then
     log "Taking the AIDE baseline"
-    if ! bash "${SCRIPT_DIR}/install-aide.sh" --renew; then
+    AIDE_RENEW_MARK="$(mktemp)"
+    if bash "${SCRIPT_DIR}/install-aide.sh" --renew; then
+      record_aide_renewal "$AIDE_RENEW_MARK"
+    else
       warn "AIDE baseline failed; the integrity check may report this run's own changes"
     fi
+    rm -f "$AIDE_RENEW_MARK"
   fi
 fi
 

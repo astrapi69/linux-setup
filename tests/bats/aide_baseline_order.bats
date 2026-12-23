@@ -163,6 +163,64 @@ EOF
   [ "$output" = "0" ]
 }
 
+# The findings with the id aide.baseline_renewed in the run JSON of the
+# provision-security.sh run in $output, as a JSON array.
+renewal_findings() {
+  local json
+  json="$(run_json)"
+  [ -n "$json" ] || return 1
+  sudo jq -c '[.findings // [] | .[] | select(.id == "aide.baseline_renewed")]' "$json"
+}
+
+@test "a later harden records what its renewal accepted as a finding of the run" {
+  echo old-baseline > "$DB"
+  run run_env bash "$REPO_ROOT/scripts/provision-security.sh" harden
+  [ "$status" -eq 0 ]
+  local found
+  found="$(renewal_findings)"
+  [ "$(jq 'length' <<<"$found")" -eq 1 ]
+  [ "$(jq -r '.[0].severity' <<<"$found")" = "info" ]
+  [ "$(jq -r '.[0].status' <<<"$found")" = "ok" ]
+  [ "$(jq -r '.[0].source' <<<"$found")" = "aide" ]
+  [ "$(jq -r '.[0].detail' <<<"$found")" = "added: 3, removed: 0, changed: 4; recorded in $PRE_REPORT" ]
+}
+
+@test "a harden whose renewal found no change records no renewal finding" {
+  echo old-baseline > "$DB"
+  AIDE_STUB_DIFFS=0 run run_env bash "$REPO_ROOT/scripts/provision-security.sh" harden
+  [ "$status" -eq 0 ]
+  [ "$(cat "$DB")" = "updated-baseline" ]
+  local found
+  found="$(renewal_findings)"
+  [ "$(jq 'length' <<<"$found")" -eq 0 ]
+}
+
+@test "a first harden records no renewal finding next to the report of an earlier renewal" {
+  # No baseline yet, so this run takes one and renews nothing; the report of
+  # a renewal long ago is still there and is not this run's.
+  cat > "$PRE_REPORT" <<'EOF'
+{
+  "source": "aide",
+  "findings": [
+    {
+      "id": "aide.changes_detected",
+      "title": "AIDE found filesystem changes",
+      "severity": "high",
+      "status": "unfixed",
+      "source": "aide",
+      "detail": "added: 9, removed: 9, changed: 9"
+    }
+  ]
+}
+EOF
+  run run_env bash "$REPO_ROOT/scripts/provision-security.sh" harden
+  [ "$status" -eq 0 ]
+  [ "$(cat "$DB")" = "new-baseline" ]
+  local found
+  found="$(renewal_findings)"
+  [ "$(jq 'length' <<<"$found")" -eq 0 ]
+}
+
 @test "a renewal against an unchanged filesystem records no finding" {
   echo old-baseline > "$DB"
   AIDE_STUB_DIFFS=0 run run_env bash "$REPO_ROOT/scripts/install-aide.sh" --renew
