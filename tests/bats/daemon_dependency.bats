@@ -79,8 +79,10 @@ pip_calls() {
 
 @test "harden installs dbus-next into a daemon venv that lacks it" {
   harden
-  # PIN: one unpinned install, without hashes.
-  [ "$(pip_calls)" = "venv-pip install --quiet dbus-next" ]
+  # One install, from the requirements file in the installed tree, with
+  # pip's hash check and without dependencies.
+  [ "$(pip_calls)" = "venv-pip install --quiet --require-hashes --no-deps -r $LS_BASE/packaging/daemon-requirements.txt" ]
+  cmp "$REPO_ROOT/packaging/daemon-requirements.txt" "$LS_BASE/packaging/daemon-requirements.txt"
 }
 
 @test "harden makes no install call when the daemon venv holds dbus-next 0.2.3" {
@@ -89,11 +91,10 @@ pip_calls() {
   [ -z "$(pip_calls)" ]
 }
 
-@test "harden with another version of dbus-next in the daemon venv" {
+@test "harden replaces another version of dbus-next in the daemon venv" {
   put_dbus_next 0.2.2
   harden
-  # PIN: any version that imports is kept.
-  [ -z "$(pip_calls)" ]
+  [ "$(pip_calls)" = "venv-pip install --quiet --require-hashes --no-deps -r $LS_BASE/packaging/daemon-requirements.txt" ]
 }
 
 @test "a failed install of dbus-next is reported and harden goes on" {
