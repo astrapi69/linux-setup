@@ -83,52 +83,99 @@ plant() {
 
 # --- audit rules ---------------------------------------------------------
 
-@test "PIN harden installs the audit rules but never loads them" {
+@test "harden loads the audit rules with augenrules after it enabled auditd" {
   run_harden
   sudo test -f /etc/audit/rules.d/linux-setup.rules
-  # PIN: no augenrules call at all.
-  run grep '^augenrules' "$CALLS"
-  [ "$status" -ne 0 ]
+  local enable load
+  enable="$(grep -n '^systemctl enable --now auditd' "$CALLS" | head -n 1 | cut -d: -f1)"
+  load="$(grep -n '^augenrules --load' "$CALLS" | head -n 1 | cut -d: -f1)"
+  [ -n "$enable" ]
+  [ -n "$load" ]
+  [ "$load" -gt "$enable" ]
 }
 
-@test "PIN the two installers name the audit rules differently" {
-  run_installer install-auditd.sh
-  # PIN: install-auditd.sh writes 99-linux-setup.rules, harden linux-setup.rules.
-  sudo test -f /etc/audit/rules.d/99-linux-setup.rules
-  run sudo test -f /etc/audit/rules.d/linux-setup.rules
-  [ "$status" -ne 0 ]
+@test "a failed audit rule load is a warning and a finding, not an abort" {
+  : > "$STUB/augenrules.fails"
+  run_harden
+  [[ "$output" == *"augenrules --load failed"* ]]
+  local finding
+  finding="$(sudo jq -c '[.findings[] | select(.id == "auditd.rules_not_loaded")]' "$RUN_JSON")"
+  [ "$(jq 'length' <<<"$finding")" -eq 1 ]
+  [ "$(jq -r '.[0].status' <<<"$finding")" = "unfixed" ]
+  [ "$(jq -r '.[0].source' <<<"$finding")" = "auditd" ]
+  [ "$(jq -r '.[0].severity' <<<"$finding")" = "medium" ]
 }
 
-@test "PIN install-auditd.sh leaves the file of the other installer next to its own" {
-  plant /etc/audit/rules.d/linux-setup.rules
+@test "a successful audit rule load leaves no finding" {
+  run_harden
+  local count
+  count="$(sudo jq '[.findings[] | select(.id == "auditd.rules_not_loaded")] | length' "$RUN_JSON")"
+  [ "$count" -eq 0 ]
+}
+
+@test "install-auditd.sh and harden write the audit rules under the same name" {
   run_installer install-auditd.sh
-  # PIN: both files are left, so the rules are loaded twice.
   sudo test -f /etc/audit/rules.d/linux-setup.rules
-  sudo test -f /etc/audit/rules.d/99-linux-setup.rules
+  run sudo test -f /etc/audit/rules.d/99-linux-setup.rules
+  [ "$status" -ne 0 ]
+  grep -q '^augenrules --load' "$CALLS"
+}
+
+@test "install-auditd.sh removes the file its older version wrote" {
+  plant /etc/audit/rules.d/99-linux-setup.rules
+  run_installer install-auditd.sh
+  sudo test -f /etc/audit/rules.d/linux-setup.rules
+  run sudo test -f /etc/audit/rules.d/99-linux-setup.rules
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"99-linux-setup.rules"* ]]
+}
+
+@test "harden removes the audit rules file an older install-auditd.sh wrote" {
+  plant /etc/audit/rules.d/99-linux-setup.rules
+  run_harden
+  sudo test -f /etc/audit/rules.d/linux-setup.rules
+  run sudo test -f /etc/audit/rules.d/99-linux-setup.rules
+  [ "$status" -ne 0 ]
 }
 
 # --- Falco local rules ---------------------------------------------------
 
-@test "PIN harden writes the Falco local rules before the package is installed" {
-  run_harden
-  # PIN: present at the time of the install call.
-  run grep -E '^apt-get install .*falco' "$CALLS"
-  [ "$status" -eq 0 ]
-  [[ "$output" == *"[local_rules=present]"* ]]
-}
-
-@test "PIN the apt-get install of falco passes no conffile option" {
+@test "harden writes the Falco local rules only after the package is installed" {
   run_harden
   run grep -E '^apt-get install .*falco' "$CALLS"
   [ "$status" -eq 0 ]
-  # PIN: no --force-confold.
-  [[ "$output" != *"force-conf"* ]]
+  [[ "$output" == *"[local_rules=absent]"* ]]
+  # The file is there when harden is done.
+  cmp "$REPO_ROOT/security/config/falco_rules_local.yaml" /etc/falco/falco_rules.local.yaml
 }
 
-@test "PIN install-falco.sh copies the rules under a name Falco does not read" {
+@test "the apt-get install of falco keeps a modified conffile without asking" {
+  run_harden
+  run grep -E '^apt-get install .*falco' "$CALLS"
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"--force-confold"* ]]
+}
+
+@test "install-falco.sh copies the rules to the file falco.yaml reads" {
   run_installer install-falco.sh
-  # PIN: falco.yaml reads falco_rules.local.yaml, the installer wrote the underscore name.
-  sudo test -f /etc/falco/falco_rules_local.yaml
-  run sudo test -f /etc/falco/falco_rules.local.yaml
+  cmp "$REPO_ROOT/security/config/falco_rules_local.yaml" /etc/falco/falco_rules.local.yaml
+  run sudo test -f /etc/falco/falco_rules_local.yaml
   [ "$status" -ne 0 ]
+}
+
+@test "install-falco.sh removes the underscore file an older version wrote and says so" {
+  plant /etc/falco/falco_rules_local.yaml
+  run_installer install-falco.sh
+  run sudo test -f /etc/falco/falco_rules_local.yaml
+  [ "$status" -ne 0 ]
+  cmp "$REPO_ROOT/security/config/falco_rules_local.yaml" /etc/falco/falco_rules.local.yaml
+  [[ "$output" == *"falco_rules_local.yaml"* ]]
+}
+
+@test "install-falco.sh restarts Falco after it deployed the rules" {
+  run_installer install-falco.sh
+  local last_restart
+  last_restart="$(grep -n '^systemctl restart' "$CALLS" | tail -n 1 | cut -d: -f1)"
+  [ -n "$last_restart" ]
+  [ "$last_restart" -eq "$(grep -c . "$CALLS")" ]
 }
