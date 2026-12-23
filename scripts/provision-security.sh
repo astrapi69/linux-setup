@@ -1001,6 +1001,63 @@ if [[ "$MODE" == "audit" || "$MODE" == "harden" ]]; then
   fi
 fi
 
+# --- SSH password fix: the effective configuration ----------------------------
+# sshd takes the first value it obtains for a keyword, and Debian and Ubuntu
+# include /etc/ssh/sshd_config.d/*.conf at the start of sshd_config, so a
+# drop-in there overrides sshd_config (sshd_config(5)). sshd -T prints the
+# effective configuration, one lowercase keyword and its value per line
+# (sshd(8)). LS_SSHD_CONFIG_D is the test seam for the drop-in directory.
+SSHD_CONFIG_D="${LS_SSHD_CONFIG_D:-/etc/ssh/sshd_config.d}"
+
+# The value of passwordauthentication that sshd -T reports, nothing when it
+# reports none.
+sshd_effective_password_auth() {
+  { sshd -T 2>/dev/null || true; } | awk '$1 == "passwordauthentication" { print $2; exit }'
+}
+
+# The drop-ins that set PasswordAuthentication to anything but no, one per
+# line, in the order of the glob. Keywords are case-insensitive
+# (sshd_config(5)); a line may be indented, as in a Match block.
+sshd_password_auth_dropins() {
+  local f
+  for f in "$SSHD_CONFIG_D"/*.conf; do
+    [[ -f "$f" ]] || continue
+    if awk '
+      { sub(/^[ \t]+/, ""); n = split($0, w, /[ \t=]+/); v = w[2]; gsub(/"/, "", v) }
+      n >= 2 && tolower(w[1]) == "passwordauthentication" && v != "no" { found = 1 }
+      END { exit !found }' "$f"; then
+      printf '%s\n' "$f"
+    fi
+  done
+}
+
+# The fix_error of an SSH password fix that sshd -T does not confirm: what
+# sshd -T reports ($1) and the drop-ins that keep password login on.
+sshd_password_auth_error() {
+  local effective="$1" files
+  if [[ -z "$effective" ]]; then
+    printf 'sshd -T did not report passwordauthentication after the change\n'
+    return 0
+  fi
+  files="$(sshd_password_auth_dropins | paste -sd, -)"
+  if [[ -n "$files" ]]; then
+    printf 'sshd -T reports passwordauthentication %s after the change: another file of the sshd configuration still sets it: %s\n' \
+      "$effective" "${files//,/, }"
+  else
+    printf 'sshd -T reports passwordauthentication %s after the change: no file in %s sets it, so another file of the sshd configuration or the default (yes) does\n' \
+      "$effective" "$SSHD_CONFIG_D"
+  fi
+}
+
+# Put /etc/ssh/sshd_config back from the backup the SSH fix took ($1).
+restore_sshd_config() {
+  if [[ -f "$1" ]]; then
+    cp -a "$1" /etc/ssh/sshd_config
+  else
+    warn "Backup $1 missing; cannot restore previous sshd_config"
+  fi
+}
+
 # --- Fix handler (targeted; no provisioning in fix mode) ----------------------
 if [[ "$MODE" == "fix" && -n "$TARGET" ]]; then
   case "$TARGET" in
@@ -1012,21 +1069,31 @@ if [[ "$MODE" == "fix" && -n "$TARGET" ]]; then
       ;;
     ssh.password_auth_enabled)
       log "Fix: Disabling SSH password authentication"
+      # The script runs as root here: its root check at the top ends every
+      # mode but plan for any other user. So nothing goes through sudo.
       SSHD_BAK="$(backup_config /etc/ssh/sshd_config)"
-      sudo sed -i 's/#\?PasswordAuthentication.*/PasswordAuthentication no/' /etc/ssh/sshd_config
-      if ! sudo sshd -t; then
+      sed -i 's/#\?PasswordAuthentication.*/PasswordAuthentication no/' /etc/ssh/sshd_config
+      if ! sshd -t; then
         warn "sshd -t validation failed, keeping previous config"
-        if [[ -f "$SSHD_BAK" ]]; then
-          cp -a "$SSHD_BAK" /etc/ssh/sshd_config
-        else
-          warn "Backup $SSHD_BAK missing; cannot restore previous sshd_config"
-        fi
+        restore_sshd_config "$SSHD_BAK"
         json_add "fix_applied" "false"
         json_add "fix_error" "sshd validation failed"
       else
-        sudo systemctl reload sshd
-        json_add "fix_applied" "true"
-        json_add "fix_note" "SSH password auth disabled"
+        # Applied only when the effective configuration has password login
+        # off: a drop-in can keep it on whatever sshd_config says. sshd is
+        # reloaded only then.
+        SSHD_PW_AUTH="$(sshd_effective_password_auth)"
+        if [[ "$SSHD_PW_AUTH" == "no" ]]; then
+          systemctl reload sshd
+          json_add "fix_applied" "true"
+          json_add "fix_note" "SSH password auth disabled"
+        else
+          SSHD_PW_ERROR="$(sshd_password_auth_error "$SSHD_PW_AUTH")"
+          warn "$SSHD_PW_ERROR; keeping previous config"
+          restore_sshd_config "$SSHD_BAK"
+          json_add "fix_applied" "false"
+          json_add "fix_error" "$SSHD_PW_ERROR"
+        fi
       fi
       ;;
     firewall.disabled)

@@ -101,56 +101,55 @@ PasswordAuthentication no" ]
   [ -n "$check_line" ]
   [ -n "$reload_line" ]
   [ "$check_line" -lt "$reload_line" ]
-  # PIN: the handler runs sed, sshd -t and the reload through sudo,
-  # although the script runs as root there.
-  [ "$(calls 'sudo ')" = "3" ]
+  # The script runs as root in fix mode (it ends at its root check
+  # otherwise), so the handler calls nothing through sudo.
+  [ "$(calls 'sudo ')" = "0" ]
 }
 
 @test "the SSH fix is not applied while the effective configuration keeps password login on" {
-  local name named not_named
-  for name in one-drop-in-sets-yes earlier-drop-in-sets-yes no-drop-in-sets-it sshd-T-reports-nothing; do
+  local name expected_error
+  for name in one-drop-in-sets-yes drop-ins-around-the-baseline-set-yes no-drop-in-sets-it sshd-T-reports-nothing; do
     echo "case: $name"
     rm -f "$DROPINS"/*.conf "$STUB/sshd.T"
     : > "$CALLS"
     printf '%s\n' "$SSHD_FIXTURE" | sudo tee /etc/ssh/sshd_config >/dev/null
-    # The drop-ins the error of a refused fix names, and those it must not.
-    named=()
-    not_named=()
+    # The error names what sshd -T says and the drop-ins that set
+    # PasswordAuthentication to anything but no.
     case "$name" in
       one-drop-in-sets-yes)
         # cloud-init writes this file when it allows password login.
         printf 'PasswordAuthentication yes\n' > "$DROPINS/50-cloud-init.conf"
         printf 'passwordauthentication yes\n' > "$STUB/sshd.T"
-        named=("$DROPINS/50-cloud-init.conf")
+        expected_error="sshd -T reports passwordauthentication yes after the change: another file of the sshd configuration still sets it: $DROPINS/50-cloud-init.conf"
         ;;
-      earlier-drop-in-sets-yes)
-        # A file that sorts before the baseline's drop-in wins over it.
-        printf 'PasswordAuthentication yes\n' > "$DROPINS/00-early.conf"
+      drop-ins-around-the-baseline-set-yes)
+        # A file that sorts before the baseline's drop-in wins over it;
+        # keywords are case-insensitive. The baseline's drop-in says no.
+        printf 'passwordauthentication yes\n' > "$DROPINS/00-early.conf"
         cp "$REPO_ROOT/security/config/ssh/00-linux-setup.conf" "$DROPINS/00-linux-setup.conf"
+        printf 'PasswordAuthentication yes\n' > "$DROPINS/50-cloud-init.conf"
         printf 'passwordauthentication yes\n' > "$STUB/sshd.T"
-        named=("$DROPINS/00-early.conf")
-        not_named=("$DROPINS/00-linux-setup.conf")
+        expected_error="sshd -T reports passwordauthentication yes after the change: another file of the sshd configuration still sets it: $DROPINS/00-early.conf, $DROPINS/50-cloud-init.conf"
         ;;
       no-drop-in-sets-it)
         printf 'Banner none\n' > "$DROPINS/10-banner.conf"
         printf 'passwordauthentication yes\n' > "$STUB/sshd.T"
-        not_named=("$DROPINS/10-banner.conf")
+        expected_error="sshd -T reports passwordauthentication yes after the change: no file in $DROPINS sets it, so another file of the sshd configuration or the default (yes) does"
         ;;
       sshd-T-reports-nothing)
         : > "$STUB/sshd.T"
+        expected_error="sshd -T did not report passwordauthentication after the change"
         ;;
     esac
     run_fix
     [ "$status" -eq 0 ]
     [ -n "$JSON" ]
-    # PIN: the fix reports success whatever sshd -T says.
-    [ "$(key fix_applied)" = "true" ]
-    [ "$(key fix_note)" = "SSH password auth disabled" ]
-    [ "$(key fix_error)" = "absent" ]
-    # PIN: sshd_config keeps the change and sshd is reloaded.
+    [ "$(key fix_applied)" = "false" ]
+    [ "$(key fix_note)" = "absent" ]
+    [ "$(key fix_error)" = "$expected_error" ]
+    # sshd_config is put back as it was, and sshd is not reloaded.
     run sudo cat /etc/ssh/sshd_config
-    [ "$output" = "Include /etc/ssh/sshd_config.d/*.conf
-PasswordAuthentication no" ]
-    [ "$(calls 'systemctl reload sshd')" = "1" ]
+    [ "$output" = "$SSHD_FIXTURE" ]
+    [ "$(calls 'systemctl reload sshd')" = "0" ]
   done
 }

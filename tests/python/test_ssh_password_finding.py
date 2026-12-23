@@ -60,8 +60,8 @@ def test_each_ssh_deviation_keeps_its_title_and_severity_under_its_id(tmp_path):
     expected = {}
     expected.update(_finding("ssh.permitrootlogin",
                              "sshd permitrootlogin=yes (expected no)", "high"))
-    # PIN: password login is reported under ssh.<key>, an id no fix has.
-    expected.update(_finding("ssh.passwordauthentication",
+    # Password login carries the id of its fix; the other keys keep ssh.<key>.
+    expected.update(_finding("ssh.password_auth_enabled",
                              "sshd passwordauthentication=yes (expected no)", "high"))
     expected.update(_finding("ssh.maxauthtries",
                              "sshd maxauthtries=6 (expected 3)", "medium"))
@@ -77,9 +77,9 @@ def test_the_password_login_finding_is_the_one_its_fix_belongs_to(tmp_path):
     )
     assert len(found) == 1
     (finding_id,) = found
-    # PIN: the GUI offers no fix for the finding the check reports.
-    assert finding_id == "ssh.passwordauthentication"
-    assert not findings_logic.is_fixable(finding_id)
+    # The GUI offers the fix for the finding the check reports.
+    assert finding_id == "ssh.password_auth_enabled"
+    assert findings_logic.is_fixable(finding_id)
 
 
 def test_no_password_login_finding_when_password_login_is_off(tmp_path):
