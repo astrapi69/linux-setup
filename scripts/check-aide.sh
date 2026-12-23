@@ -5,7 +5,7 @@ set -euo pipefail
 # in the shared schema (issue #75).
 #
 # Usage:
-#   bash scripts/check-aide.sh [--json-out PATH]
+#   bash scripts/check-aide.sh [--update] [--json-out PATH]
 #
 # AIDE_BIN overrides the aide binary (test seam).
 # Exit codes: 0 = no differences, 1 = differences found, 3 = aide missing.
@@ -17,9 +17,19 @@ if [[ ${EUID:-$(id -u)} -eq 0 ]]; then
 else
   JSON_OUT="${HOME}/tmp/linux_setup_aide_report.json"
 fi
-if [[ "${1:-}" == "--json-out" ]] && [[ -n "${2:-}" ]]; then
-  JSON_OUT="$2"
-fi
+# --update runs "aide --update" instead of "aide --check": the same report,
+# and the new database is written as well (install-aide.sh --renew uses it
+# to record the changes it accepts in one filesystem scan).
+AIDE_ACTION="--check"
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --json-out)
+      if [[ -n "${2:-}" ]]; then JSON_OUT="$2"; shift; fi
+      ;;
+    --update) AIDE_ACTION="--update" ;;
+  esac
+  shift
+done
 mkdir -p -- "$(dirname -- "$JSON_OUT")"
 
 AIDE_BIN="${AIDE_BIN:-aide}"
@@ -30,7 +40,7 @@ fi
 
 # aide exits non-zero when differences are found; capture either way.
 # Explicit --config: default config resolution differs across versions (#140).
-OUTPUT="$("$AIDE_BIN" --config "${LS_AIDE_CONF:-/etc/aide/aide.conf}" --check 2>&1 || true)"
+OUTPUT="$("$AIDE_BIN" --config "${LS_AIDE_CONF:-/etc/aide/aide.conf}" "$AIDE_ACTION" 2>&1 || true)"
 
 TMPDIR="$(mktemp -d)"
 cleanup() { rm -rf -- "$TMPDIR"; }
