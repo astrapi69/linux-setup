@@ -568,16 +568,28 @@ OnCalendar=
 OnCalendar=Sun *-*-* 03:00:00
 EOF
     fi
-    MAIL_RCPT="$(jq -r '.["mail.recipient"] // ""' "$SETTINGS_FILE")"
-    if [[ -n "$MAIL_RCPT" ]]; then
-      log "System settings: mail recipient"
+    # mail.recipient goes into security.env, which root shells source, only
+    # as one e-mail address (is_mail_address, common.sh). jq prints the
+    # stored value as JSON text: a string in quotes, with any character
+    # outside the address alphabet escaped by a backslash, so the value
+    # passes only when the stored string is exactly an address. Another
+    # value (stored by an earlier version, or edited by hand) is not written:
+    # CHKROOTKIT_MAIL_TO is emptied, which also replaces a line written from
+    # it before, so no mail goes out until the setting is set again, and
+    # the run reports the finding.
+    MAIL_RCPT_JSON="$(jq -c '.["mail.recipient"] // ""' "$SETTINGS_FILE")"
+    if [[ "$MAIL_RCPT_JSON" != '""' ]]; then
       SEC_ENV="${LS_SECURITY_ENV:-/etc/linux-setup/security.env}"
       install -d -m 0755 "$(dirname -- "$SEC_ENV")"
-      touch "$SEC_ENV"
-      if grep -q "^CHKROOTKIT_MAIL_TO=" "$SEC_ENV"; then
-        sed -i "s|^CHKROOTKIT_MAIL_TO=.*|CHKROOTKIT_MAIL_TO=\"$MAIL_RCPT\"|" "$SEC_ENV"
+      MAIL_RCPT="${MAIL_RCPT_JSON#\"}"
+      MAIL_RCPT="${MAIL_RCPT%\"}"
+      if [[ "$MAIL_RCPT_JSON" == "\"$MAIL_RCPT\"" ]] && is_mail_address "$MAIL_RCPT"; then
+        log "System settings: mail recipient"
+        set_mail_recipient "$SEC_ENV" "$MAIL_RCPT"
       else
-        echo "CHKROOTKIT_MAIL_TO=\"$MAIL_RCPT\"" >> "$SEC_ENV"
+        warn "System settings: mail.recipient is not an e-mail address; it is not written, and chkrootkit mails nothing until it is set again"
+        set_mail_recipient "$SEC_ENV" ""
+        json_append "findings" '{"id":"settings.mail_recipient_invalid","title":"The stored mail recipient is not an e-mail address; chkrootkit mails nothing until it is set again","severity":"medium","status":"unfixed","source":"settings"}'
       fi
     fi
   fi

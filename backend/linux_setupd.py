@@ -27,6 +27,22 @@ UNIT = "linux-setupd.service"
 # Time for the reply of the method to leave before the restart is asked for.
 RESTART_DELAY_SEC = 2.0
 
+def _is_plan(doc):
+    """True for a plan document, the only thing a consent binds to.
+
+    `provision-security.sh plan` writes {"mode": "plan", "profile": <name>,
+    "actions": [...]}. run_plan returns a document with "error" when no
+    plan could be computed, and its json.load returns whatever the plan
+    file holds.
+    """
+    return (
+        isinstance(doc, dict)
+        and "error" not in doc
+        and doc.get("mode") == "plan"
+        and isinstance(doc.get("profile"), str)
+        and isinstance(doc.get("actions"), list)
+    )
+
 def _plan_hash(plan):
     return hashlib.sha256(json.dumps(plan, sort_keys=True).encode("utf-8")).hexdigest()
 
@@ -62,6 +78,16 @@ def _restart_self():
     return True
 
 class LinuxSetupService(ServiceInterface):
+    """The daemon's D-Bus interface.
+
+    Every method except Version and Preview asks for the caller's
+    authorization (auth.require_authorization) before it does anything.
+    Version tells only the version; Preview shows the plan before the
+    authentication of the consent flow (issue #86). A method that awaits
+    the authorization is a coroutine function; dbus-next runs it as a task
+    and turns a DBusError it raises into the error reply.
+    """
+
     def __init__(self, bus=None):
         super().__init__(IFACE)
         self.bus = bus
@@ -79,35 +105,45 @@ class LinuxSetupService(ServiceInterface):
         plan = run_plan(profile)
         sender = auth.current_sender.get()
         if sender is not None:
-            self._preview_hashes[sender] = _plan_hash(plan)
-            # Bounded store (issue #113): drop oldest entries.
-            while len(self._preview_hashes) > 256:
-                self._preview_hashes.pop(next(iter(self._preview_hashes)))
+            if _is_plan(plan):
+                self._preview_hashes[sender] = _plan_hash(plan)
+                # Bounded store (issue #113): drop oldest entries.
+                while len(self._preview_hashes) > 256:
+                    self._preview_hashes.pop(next(iter(self._preview_hashes)))
+            else:
+                # A preview without a plan ends the caller's earlier binding.
+                self._preview_hashes.pop(sender, None)
+        # The document goes back as it is, an error document included.
         return json.dumps(plan)
 
     @method()
     async def ProcessCheck(self) -> 's':
-        # Read-only process snapshot check (issues #58, #78): no polkit needed.
+        # Process snapshot check, changes nothing (issues #58, #78).
+        await auth.require_authorization(self.bus)
         return json.dumps(run_process_check())
 
     @method()
     async def AideCheck(self) -> 's':
-        # Read-only AIDE integrity check (issues #75, #78).
+        # AIDE integrity check, changes nothing (issues #75, #78).
+        await auth.require_authorization(self.bus)
         return json.dumps(run_aide_check())
 
     @method()
     async def ComplianceScan(self, profile: 's') -> 's':
-        # Read-only OpenSCAP compliance scan (issues #76, #78).
+        # OpenSCAP compliance scan, changes nothing (issues #76, #78).
+        await auth.require_authorization(self.bus)
         return json.dumps(run_compliance_scan(profile))
 
     @method()
-    def ListBackups(self) -> 's':
-        # Read-only backup listing (issue #78).
+    async def ListBackups(self) -> 's':
+        # Backup listing (issue #78).
+        await auth.require_authorization(self.bus)
         return json.dumps(list_backups())
 
     @method()
     async def ReadBackup(self, name: 's') -> 's':
-        # Read-only backup content for inspection before restore (issue #128).
+        # Backup content for inspection before restore (issue #128).
+        await auth.require_authorization(self.bus)
         return json.dumps(read_backup(name))
 
     @method()
@@ -131,7 +167,13 @@ class LinuxSetupService(ServiceInterface):
         # Consent binding (issue #86): apply only the exact previewed plan.
         sender = auth.current_sender.get()
         expected = self._preview_hashes.get(sender) if sender else None
-        current_hash = _plan_hash(run_plan(profile))
+        plan = run_plan(profile)
+        if not _is_plan(plan):
+            raise DBusError(
+                PLAN_CHANGED,
+                "No plan could be computed for this profile; request Preview and consent again",
+            )
+        current_hash = _plan_hash(plan)
         if expected is None or expected != current_hash:
             raise DBusError(
                 PLAN_CHANGED,
@@ -149,12 +191,15 @@ class LinuxSetupService(ServiceInterface):
         return json.dumps(meta)
 
     @method()
-    def GetLatest(self) -> 's':
+    async def GetLatest(self) -> 's':
+        # The last finished run and its findings.
+        await auth.require_authorization(self.bus)
         return json.dumps(get_latest())
 
     @method()
-    def GetSettings(self) -> 's':
-        # Read-only system-level settings (issue #88).
+    async def GetSettings(self) -> 's':
+        # System-level settings, changes nothing (issue #88).
+        await auth.require_authorization(self.bus)
         return json.dumps(settings.system_store().as_dict())
 
     @method()
