@@ -97,6 +97,73 @@ SERVICES=(
 
 BINARIES=(falco lynis rkhunter chkrootkit ufw fail2ban-client auditctl ss lsof mail)
 
+# is_profile_name <value>: true when the value is a profile name. A profile
+# is a name, never a path: 1 to 64 ASCII letters, digits, "_" and "-", the
+# first a letter or digit. Whether security/profiles/<name>.conf exists is
+# the caller's check. The characters are listed, not given as ranges: a
+# range in a bracket expression follows the locale's collating sequence
+# (bash(1), Pattern Matching). The same rule for Python:
+# check_profile_name in backend/linux_setup_backend.py.
+is_profile_name() {
+  local name="${1-}"
+  case "$name" in
+    "" | [!ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789]*) return 1 ;;
+    *[!ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-]*) return 1 ;;
+  esac
+  [[ ${#name} -le 64 ]]
+}
+
+# is_mail_address <value>: true when the value is one e-mail address in the
+# form mail.recipient takes: ASCII letters, digits, ".", "_", "+" and "-"
+# before exactly one "@", the first a letter or digit and no empty part
+# between dots; then labels of ASCII letters, digits and "-" (not first or
+# last) joined by single dots; at most 64 characters before the "@" and 254
+# in all (RFC 5321 section 4.5.3.1). Empty is not an address. The letters
+# are listed, not given as ranges, which follow the locale's collating
+# sequence (bash(1), Pattern Matching). The same rule for Python:
+# is_mail_address in backend/settings.py.
+is_mail_address() {
+  local value="${1-}"
+  local an='ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789'
+  local label="[$an]([$an-]*[$an])?"
+  local re="^[$an][${an}_+-]*(\\.[${an}_+-]+)*@${label}(\\.${label})*\$"
+  [[ ${#value} -le 254 ]] || return 1
+  [[ $value =~ $re ]] || return 1
+  local local_part="${value%@*}"
+  [[ ${#local_part} -le 64 ]]
+}
+
+# set_mail_recipient <file> <address>: set CHKROOTKIT_MAIL_TO in <file>, a
+# file that root shells source (etc/cron.daily/chkrootkit.sh). Every line
+# that sets it is replaced, or one is appended; every other line stays.
+# <address> is empty (no mail) or passes is_mail_address, so the line is
+# plain data for the shell; any other value is refused (return 1) before
+# the file is touched. The file is rewritten in place with cat, so its owner
+# and mode stay. apply_system_setting in backend/linux_setup_backend.py
+# writes the same line.
+set_mail_recipient() {
+  local file="$1" address="$2" line found=false tmp
+  if [[ -n "$address" ]] && ! is_mail_address "$address"; then
+    return 1
+  fi
+  tmp="$(mktemp)"
+  if [[ -f "$file" ]]; then
+    while IFS= read -r line || [[ -n "$line" ]]; do
+      if [[ "$line" == CHKROOTKIT_MAIL_TO=* ]]; then
+        printf 'CHKROOTKIT_MAIL_TO="%s"\n' "$address"
+        found=true
+      else
+        printf '%s\n' "$line"
+      fi
+    done < "$file" > "$tmp"
+  fi
+  if [[ "$found" != true ]]; then
+    printf 'CHKROOTKIT_MAIL_TO="%s"\n' "$address" >> "$tmp"
+  fi
+  cat -- "$tmp" > "$file"
+  rm -f -- "$tmp"
+}
+
 # backup_config <path>: copy a config file to the backup dir before it is
 # changed (issue #70). Prints the created backup path; missing files are
 # skipped silently. LS_BACKUP_DIR overrides the location (test seam).
