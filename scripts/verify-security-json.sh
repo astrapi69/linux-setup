@@ -522,8 +522,12 @@ doc = {
     for parts in [line.split("\t")]
     if len(parts) == 3
   ] + [
+    # Password login carries the id of the fix that switches it off
+    # (provision-security.sh fix --fix ssh.password_auth_enabled), so the
+    # GUI offers that fix for it; the other keys keep ssh.<key>.
     {
-      "id": f"ssh.{parts[0]}",
+      "id": ("ssh.password_auth_enabled" if parts[0] == "passwordauthentication"
+             else f"ssh.{parts[0]}"),
       "title": f"sshd {parts[0]}={parts[1]} (expected {parts[2]})",
       "severity": "high" if parts[0] in ("permitrootlogin", "passwordauthentication") else "medium",
       "status": "unfixed",

@@ -32,6 +32,7 @@ runs no scanner; see [What harden skips, and what always runs fresh](#what-harde
 - Drop-in: `security/config/ssh/00-linux-setup.conf` → `/etc/ssh/sshd_config.d/00-linux-setup.conf`
 - PermitRootLogin no, PasswordAuthentication no, MaxAuthTries 3, modern Ciphers/MACs/Kex
 - Validated with `sshd -t` before reload; removed again on validation failure
+- Password login and root login over SSH end with it (`PermitRootLogin no` keeps root out with a key too, sshd_config(5)): key login as a user other than root must work before harden runs. The preview (`plan`) says so in a note on the drop-in's entry.
 
 ## 📦 Automatic security updates
 - `unattended-upgrades` + `apt-listchanges` installed and enabled via `/etc/apt/apt.conf.d/20auto-upgrades`
@@ -102,6 +103,10 @@ harden also deploys the GUI backend stack (issue #108):
 - polkit policy → `/usr/share/polkit-1/actions/org.astrapi.linux-setup.policy`
 - D-Bus conf → `/etc/dbus-1/system.d/org.astrapi.LinuxSetup1.conf`
 - backend (root-owned) → `/usr/local/lib/linux-setup/backend/` + venv with `dbus-next`
+  in the one version `packaging/daemon-requirements.txt` names (0.2.3), installed
+  with `pip install --require-hashes --no-deps`, so pip takes only the wheel or
+  sdist whose sha256 the file lists; a venv that already holds that version
+  gets no install call
 - `linux-setupd.service` (canonical unit in `security/systemd/`) installed and enabled
 
 ➡️ **See also:** [🔍 Audit & Reporting](Audit-&-Reporting.md)

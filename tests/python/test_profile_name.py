@@ -194,7 +194,9 @@ def test_preview_takes_each_profile_of_the_tree(daemon, processes, name):
     kind, _text = asyncio.run(daemon_outcome(lambda: daemon.Preview.__wrapped__(daemon, name)))
     assert kind == "ran"
     assert processes.commands[0][-2:] == ["--profile", name]
-    assert CALLER in daemon._preview_hashes
+    # The stand-in's run ends with return code 1, so run_plan returns an
+    # error document and no plan: only a plan is bound (test_plan_binding.py).
+    assert CALLER not in daemon._preview_hashes
 
 
 # --- CLI ----------------------------------------------------------------------

@@ -20,14 +20,21 @@ overwrites it, a copy is made of:
 | `/etc/fail2ban/jail.d/linux-setup.local` | the Fail2ban jail |
 | `/etc/audit/rules.d/linux-setup.rules` | the audit rules |
 | `/etc/apt/apt.conf.d/20auto-upgrades` | the automatic updates step |
+| `/etc/ufw/sysctl.conf` | setting the values of the sysctl baseline in UFW's own sysctl file |
 | `/etc/ufw/ufw.conf`, `/etc/default/ufw`, `/etc/ufw/user.rules`, `/etc/ufw/user6.rules` | enabling UFW, its default policies and its rules (only the files UFW really changed) |
 | `/etc/falco/falco_rules.local.yaml` | `install-falco.sh` |
+| `/etc/aide/aide.conf` | `install-aide.sh` |
 
 The automatic updates file, the UFW files, UFW's sysctl file, the Falco
 rules and `aide.conf` get no backup when the step leaves their content as
 it is. The SSH baseline, the sysctl baseline, the Fail2ban jail and the
 audit rules are backed up on every `harden` run that finds them, so each
 run adds one copy, also when the content stays the same.
+
+This table is the list `BACKED_UP_FILES` in `scripts/common.sh`: the files
+a restore writes. A backup is named after its file:
+`<file name>_<YYYY-MM-DD>_<HHMMSS>`, for example
+`sshd_config_2026-01-01_070000` for `/etc/ssh/sshd_config`.
 
 ## What is not backed up
 
@@ -80,8 +87,17 @@ sudo bash scripts/rollback.sh --list
 
 ```bash
 sudo bash scripts/rollback.sh --restore \
-  /var/backups/linux-setup/sshd_config_2026-01-01_070000 /etc/ssh/sshd_config
+  sshd_config_2026-01-01_070000 /etc/ssh/sshd_config
 ```
+
+A restore copies a backup back onto the file it was taken from, and
+nothing else. Give the backup by its name as `--list` prints it (a file
+directly in `/var/backups/linux-setup/`, not a link) and as the target the
+file from the table above that the backup was taken of. `linux-setup
+rollback restore BACKUP TARGET` and the GUI take the same arguments. Any
+other backup or target (a path as the backup, a file not in the table, the
+backup of another file, a target that is a link) is refused: nothing is
+copied, one line on stderr says why, and the command exits with 2.
 
 Restoring an `sshd_config` validates with `sshd -t` first: on failure the
 previous state is kept and the command exits non-zero; on success the SSH
@@ -99,8 +115,8 @@ A restore also applies the file it copied back, chosen by the target path:
 The command prints a line `Applied: ...` when it ran. If it fails, the
 restore exits non-zero and says so on stderr; the restored file stays in
 place, it is what you asked for, but it is not in effect yet. Fix the cause
-and run the command from the table by hand. Any other target is only copied
-back.
+and run the command from the table by hand. Any other file of the list is
+only copied back.
 
 ➡️ Verify integrity after a restore:
 
