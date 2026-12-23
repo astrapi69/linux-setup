@@ -124,6 +124,51 @@ fi
 source "$PROFILE_FILE"
 log "Profile: $PROFILE (falco=$ENABLE_FALCO aide=$ENABLE_AIDE outgoing=$UFW_DEFAULT_OUTGOING)"
 
+# UFW reads its own sysctl file (IPT_SYSCTL in /etc/default/ufw, by default
+# /etc/ufw/sysctl.conf) when it starts the firewall, and that file overrides
+# /etc/sysctl.d (ufw-framework(8), KERNEL PARAMETERS). It ships
+# log_martians=0 where the baseline wants 1. LS_UFW_SYSCTL_CONF is the test
+# seam for the path.
+UFW_SYSCTL_CONF="${LS_UFW_SYSCTL_CONF:-/etc/ufw/sysctl.conf}"
+SYSCTL_BASELINE="${CFG_DIR}/sysctl-hardening.conf"
+
+# Read the baseline and UFW's file (keys with slashes there, with dots and
+# spaces around "=" in the baseline; compared normalized). mode "list" prints
+# the dotted name of each key that an active line of UFW's file sets to a
+# value other than the baseline's; mode "rewrite" prints UFW's file with the
+# value of exactly those lines replaced, every other line as it is.
+ufw_sysctl_filter() {
+  awk -v mode="$1" '
+    function trim(s) { gsub(/^[ \t\r]+|[ \t\r]+$/, "", s); return s }
+    NR == FNR {
+      if ($0 ~ /^[ \t]*[#;]/ || index($0, "=") == 0) next
+      k = trim(substr($0, 1, index($0, "=") - 1))
+      base[k] = trim(substr($0, index($0, "=") + 1))
+      next
+    }
+    {
+      if ($0 !~ /^[ \t]*[#;]/ && index($0, "=") > 0) {
+        k = trim(substr($0, 1, index($0, "=") - 1))
+        gsub("/", ".", k)
+        v = trim(substr($0, index($0, "=") + 1))
+        if ((k in base) && base[k] != v) {
+          if (mode == "list") { print k; next }
+          match($0, /=[ \t]*/)
+          print substr($0, 1, RSTART + RLENGTH - 1) base[k]
+          next
+        }
+      }
+      if (mode == "rewrite") print
+    }' "$SYSCTL_BASELINE" "$UFW_SYSCTL_CONF"
+}
+
+# The dotted names of the keys UFW's file would override, nothing when the
+# file or the baseline is missing or they agree.
+ufw_sysctl_overrides() {
+  [[ -f "$SYSCTL_BASELINE" && -f "$UFW_SYSCTL_CONF" ]] || return 0
+  ufw_sysctl_filter list
+}
+
 # --- plan mode (issue #86): read-only preview of what harden would do.
 # Emits a JSON action plan for the GUI/CLI consent flow; changes nothing.
 if [[ "$MODE" == "plan" ]]; then
@@ -176,6 +221,10 @@ if [[ "$MODE" == "plan" ]]; then
   done
   plan_add timer security-check.timer install-enable "daily 07:00, root-owned scripts"
 
+  ufw_overrides="$(ufw_sysctl_overrides | paste -sd, -)"
+  if [[ -n "$ufw_overrides" ]]; then
+    plan_add config "$UFW_SYSCTL_CONF" update "set the values of the sysctl baseline that UFW's file overrides (before enabling): ${ufw_overrides//,/, }"
+  fi
   plan_add firewall ufw apply "allow the SSH server's ports (before enabling)"
   plan_add firewall ufw apply "enable"
   plan_add firewall ufw apply "default deny incoming"
@@ -297,6 +346,30 @@ record_ufw_state() {
   else
     json_append "findings" '{"id":"firewall.disabled","title":"UFW firewall is not active","severity":"high","status":"unfixed","source":"ufw"}'
   fi
+}
+
+# Set the values of the sysctl baseline in UFW's own sysctl file, so that
+# starting UFW does not turn them back (see ufw_sysctl_filter). The file is
+# backed up first, and only when a key differs; a file that is missing or
+# already agrees is left alone. Leaves UFW_SYSCTL_ALIGNED=true when it wrote
+# the file, and records a finding when it could not.
+UFW_SYSCTL_ALIGNED=false
+align_ufw_sysctl() {
+  local keys tmp
+  keys="$(ufw_sysctl_overrides | paste -sd, -)" || keys=""
+  [[ -n "$keys" ]] || return 0
+  tmp="$(mktemp)"
+  # The file is replaced in place with cat, so its owner and mode stay.
+  if backup_config "$UFW_SYSCTL_CONF" >/dev/null \
+    && ufw_sysctl_filter rewrite > "$tmp" \
+    && cat -- "$tmp" > "$UFW_SYSCTL_CONF"; then
+    UFW_SYSCTL_ALIGNED=true
+    log "Aligned $UFW_SYSCTL_CONF with the sysctl baseline: ${keys//,/, }"
+  else
+    warn "Could not align $UFW_SYSCTL_CONF with the sysctl baseline; UFW may override it"
+    json_append "findings" '{"id":"firewall.ufw_sysctl_not_aligned","title":"UFW sysctl file overrides the sysctl baseline and could not be aligned","severity":"medium","status":"unfixed","source":"ufw"}'
+  fi
+  rm -f -- "$tmp"
 }
 
 # --- provisioning: only harden changes the system; audit is read-only
@@ -426,6 +499,11 @@ EOF
   # UFW status goes into the findings array of the shared schema.
   # (Previously findings.ufw.* made .findings an object, which broke
   # json_append and the backend's list contract, issue #58.)
+  #
+  # UFW's own sysctl file overrides the baseline when UFW starts, so it is
+  # aligned first (even when UFW is left as it is below: a later reload
+  # reads it).
+  align_ufw_sysctl
   if ufw_allow_ssh; then
     ufw --force enable || true
     ufw default deny incoming
@@ -445,6 +523,13 @@ EOF
   else
     warn "The UFW rule for SSH could not be added; leaving the firewall as it is"
     json_append "findings" '{"id":"firewall.ssh_rule_missing","title":"UFW was left unchanged: the rule for SSH could not be added","severity":"high","status":"unfixed","source":"ufw"}'
+  fi
+  # ufw --force enable runs "ufw-init start", which returns at once with
+  # "Firewall already started" when UFW was active before this run
+  # (ufw-init-functions, ufw_start), so it does not read the aligned file
+  # then. Apply the baseline again so the live values are the baseline's.
+  if [[ "$UFW_SYSCTL_ALIGNED" == "true" ]]; then
+    sysctl --system || true
   fi
   record_ufw_state
 

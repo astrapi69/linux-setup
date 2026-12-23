@@ -121,19 +121,33 @@ ufw_backups() {
 @test "harden sets the keys of the baseline in UFW's file and keeps the old file in the backup" {
   cp "$UFW_CONF" "$UFW_CONF.orig"
   provision harden
-  # PIN: today the file keeps =0; after the fix both keys carry the baseline's 1.
-  grep -qx 'net/ipv4/conf/all/log_martians=0' "$UFW_CONF"
-  grep -qx 'net/ipv4/conf/default/log_martians=0' "$UFW_CONF"
-  # PIN: today there is no backup; after the fix there is one, with the old content.
-  [ -z "$(ufw_backups)" ]
+  grep -qx 'net/ipv4/conf/all/log_martians=1' "$UFW_CONF"
+  grep -qx 'net/ipv4/conf/default/log_martians=1' "$UFW_CONF"
+  run grep -E '^net/ipv4/conf/(all|default)/log_martians=0$' "$UFW_CONF"
+  [ "$status" -ne 0 ]
+  # The old file is in the backup, unchanged.
+  [ "$(ufw_backups | wc -l)" -eq 1 ]
+  cmp "$(ufw_backups)" "$UFW_CONF.orig"
+}
+
+@test "every key of the baseline that UFW's file sets differently is aligned, not only log_martians" {
+  # Both spellings of the key name occur in the wild: with slashes (UFW) and
+  # the value with or without spaces around "=".
+  printf 'net/ipv4/tcp_syncookies=0\nnet/ipv4/conf/all/rp_filter = 0\n' >> "$UFW_CONF"
+  provision harden
+  grep -qx 'net/ipv4/tcp_syncookies=1' "$UFW_CONF"
+  grep -qx 'net/ipv4/conf/all/rp_filter = 1' "$UFW_CONF"
 }
 
 @test "the alignment changes no other line of UFW's file" {
   cp "$UFW_CONF" "$UFW_CONF.orig"
   provision harden
-  # PIN: today the file is untouched; after the fix it equals the fixture
-  # with exactly the two log_martians lines turned to 1.
-  cmp "$UFW_CONF" "$UFW_CONF.orig"
+  # The file equals the fixture with exactly the two log_martians lines
+  # turned to 1: every other line, comments and order included, is the same.
+  sed 's#^\(net/ipv4/conf/\(all\|default\)/log_martians\)=0$#\1=1#' "$UFW_CONF.orig" > "$UFW_CONF.expected"
+  run cmp -s "$UFW_CONF.expected" "$UFW_CONF.orig"
+  [ "$status" -ne 0 ]
+  cmp "$UFW_CONF" "$UFW_CONF.expected"
 }
 
 @test "a commented-out key and a key the baseline does not name stay as they are" {
@@ -156,9 +170,13 @@ ufw_backups() {
 
 @test "a second harden changes nothing more and makes no second backup" {
   provision harden
+  cp -p "$UFW_CONF" "$UFW_CONF.after-first"
+  sleep 1
   provision harden
-  # PIN: today no backup at all; after the fix exactly one, from the first run.
-  [ "$(ufw_backups | wc -l)" -eq 0 ]
+  # Exactly one backup, from the first run; the second run left the file alone.
+  [ "$(ufw_backups | wc -l)" -eq 1 ]
+  cmp "$UFW_CONF" "$UFW_CONF.after-first"
+  [ "$(stat -c %Y "$UFW_CONF")" = "$(stat -c %Y "$UFW_CONF.after-first")" ]
 }
 
 @test "a missing UFW file is no error and is not created" {
@@ -173,10 +191,9 @@ ufw_backups() {
 @test "the alignment comes before ufw --force enable" {
   provision harden
   [ -f "$STUB/ufw-conf-at-enable" ]
-  # PIN: today UFW reads the old value when it starts; after the fix it
-  # reads the baseline's.
-  grep -qx 'net/ipv4/conf/all/log_martians=0' "$STUB/ufw-conf-at-enable"
-  grep -qx 'net/ipv4/conf/default/log_martians=0' "$STUB/ufw-conf-at-enable"
+  # UFW reads the baseline's value when it starts.
+  grep -qx 'net/ipv4/conf/all/log_martians=1' "$STUB/ufw-conf-at-enable"
+  grep -qx 'net/ipv4/conf/default/log_martians=1' "$STUB/ufw-conf-at-enable"
 }
 
 @test "the baseline is applied again after the UFW step, for a firewall that was already active" {
@@ -190,8 +207,7 @@ ufw_backups() {
   last="$(line_of_last '^sysctl --system')"
   [ -n "$enable" ]
   [ -n "$last" ]
-  # PIN: today the only sysctl --system runs before the UFW step.
-  [ "$last" -lt "$enable" ]
+  [ "$last" -gt "$enable" ]
 }
 
 @test "an audit does not touch UFW's file" {
@@ -207,9 +223,12 @@ ufw_backups() {
   run env LS_PLAN_OUT="$plan" LS_UFW_SYSCTL_CONF="$UFW_CONF" \
     bash "$REPO_ROOT/scripts/provision-security.sh" plan
   [ "$status" -eq 0 ]
-  # PIN: today the plan has no action for UFW's file.
   run jq -r --arg p "$UFW_CONF" '[.actions[] | select(.target == $p)] | length' "$plan"
-  [ "$output" -eq 0 ]
+  [ "$output" -eq 1 ]
+  run jq -r --arg p "$UFW_CONF" '.actions[] | select(.target == $p) | "\(.type) \(.action) \(.detail)"' "$plan"
+  [[ "$output" == "config update "* ]]
+  [[ "$output" == *"net.ipv4.conf.all.log_martians"* ]]
+  [[ "$output" == *"net.ipv4.conf.default.log_martians"* ]]
   cmp "$UFW_CONF" "$UFW_CONF.orig"
 }
 
