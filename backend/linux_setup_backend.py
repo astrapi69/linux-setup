@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-import json, os, glob, subprocess, datetime, pathlib, pwd, tempfile
+import json, os, glob, re, subprocess, datetime, pathlib, pwd, tempfile
 
 LOG_BASE   = "/var/log/linux-setup"
 REPORT_DIR = "/var/lib/linux-setup/reports"   # backend-owned
@@ -409,16 +409,92 @@ def run_provision(mode: str, profile: str = "", quick: bool=False, extra_env=Non
 
     return meta["ok"], meta
 
+RUN_JSON_RE = re.compile(r"^provision-security_(\d{4}-\d{2}-\d{2}_\d{6})\.json$")
+RUN_JSON_LOOKBACK = 20   # newest run JSON files looked at, at most
+
+
+def _parse_aware(value):
+    """A timezone-aware datetime from an ISO string, None when it is not one."""
+    try:
+        parsed = datetime.datetime.fromisoformat(str(value))
+    except (TypeError, ValueError):
+        return None
+    return parsed if parsed.tzinfo is not None else None
+
+
+def _newest_finished_run():
+    """State derived from the newest finished audit or harden run JSON.
+
+    provision-security.sh writes `finished` as the last JSON write of a run,
+    so a run started in a terminal (make audit, make harden, the TUI) is
+    found here although it never went through run_provision. Files are
+    ordered by the timestamp in their name, which the script writes, not by
+    mtime. Fix runs and runs without `finished` are skipped, as is any file
+    that cannot be read. Reading only; None when there is no such run.
+    """
+    try:
+        names = [n for n in os.listdir(LOG_BASE) if RUN_JSON_RE.match(n)]
+    except OSError:
+        return None
+    names.sort(key=lambda n: RUN_JSON_RE.match(n).group(1), reverse=True)
+    for name in names[:RUN_JSON_LOOKBACK]:
+        path = os.path.join(LOG_BASE, name)
+        try:
+            with open(path, encoding="utf-8") as f:
+                doc = json.load(f)
+        except (OSError, ValueError):
+            continue
+        if not isinstance(doc, dict) or doc.get("mode") not in ("audit", "harden"):
+            continue
+        finished = _parse_aware(doc.get("finished"))
+        if finished is None:
+            continue
+        findings = doc.get("findings", [])
+        if not isinstance(findings, list):
+            continue
+        # The script writes `finished` only after every earlier step
+        # succeeded (set -e), so a run that has it ended with return code 0.
+        # The key is absent from a finding-free run: none were appended.
+        return {
+            "mode": doc["mode"],
+            "profile": doc.get("profile") or "default",
+            "ts": doc["finished"],
+            "findings": findings,
+            "ok": True,
+            "returncode": 0,
+            "artifacts": {"json": path},
+            "origin": "run-json",
+            "_finished": finished,
+        }
+    return None
+
+
 def get_latest():
     _ensure_dirs()
     latest_state = os.path.join(STATE_DIR, "latest.json")
     result = {"ts": _ts(), "state": None}
+    stored = None
     if os.path.exists(latest_state):
         try:
             with open(latest_state, "r", encoding="utf-8") as f:
-                result["state"] = json.load(f)
+                stored = json.load(f)
+            result["state"] = stored
         except Exception as e:
             result["error"] = f"Failed to read state: {e}"
-    else:
+
+    # A run started outside the backend leaves only its run JSON. It wins
+    # when it finished after the stored run (run_provision stores `ts` after
+    # its script ended, in UTC with an offset like the script's `finished`).
+    derived = _newest_finished_run()
+    if derived is not None:
+        finished = derived.pop("_finished")
+        stored_ts = _parse_aware(stored.get("ts")) if isinstance(stored, dict) else None
+        if stored is None or (stored_ts is not None and finished > stored_ts):
+            result["state"] = derived
+            result.pop("error", None)
+            result.pop("info", None)
+            return result
+
+    if stored is None and "error" not in result:
         result["info"] = "No runs yet."
     return result
