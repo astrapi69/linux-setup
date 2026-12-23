@@ -10,9 +10,6 @@
 # script.
 # Runs as root on the disposable CI runner; skipped everywhere else,
 # because it writes below /var/log and harden installs below /etc.
-#
-# RL-002 commit 1: the tests pin today's behaviour; the fix turns the
-# assertions marked PIN.
 
 setup() {
   [ -n "${GITHUB_ACTIONS:-}" ] || skip "runs as root, only on the CI runner"
@@ -107,10 +104,18 @@ baseline_calls() {
 
 @test "an audit takes over the findings of the baseline check" {
   provision audit
-  # PIN: an audit does not run the baseline check at all.
-  [ "$(baseline_calls)" -eq 0 ]
-  [ "$(finding sysctl.kernel.dmesg_restrict | jq 'length')" -eq 0 ]
-  [ "$(finding service.not_running.auditd.service | jq 'length')" -eq 0 ]
+  [ "$(baseline_calls)" -eq 1 ]
+  local sysctl service
+  sysctl="$(finding sysctl.kernel.dmesg_restrict)"
+  [ "$(jq 'length' <<<"$sysctl")" -eq 1 ]
+  [ "$(jq -r '.[0].title' <<<"$sysctl")" = "sysctl kernel.dmesg_restrict=0 (expected 1)" ]
+  [ "$(jq -r '.[0].severity' <<<"$sysctl")" = "medium" ]
+  [ "$(jq -r '.[0].source' <<<"$sysctl")" = "sysctl" ]
+  service="$(finding service.not_running.auditd.service)"
+  [ "$(jq 'length' <<<"$service")" -eq 1 ]
+  [ "$(jq -r '.[0].severity' <<<"$service")" = "high" ]
+  # The findings array stays an array of objects with an id each.
+  [ "$(sudo jq '[.findings[] | select(type != "object" or (has("id") | not))] | length' "$RUN_JSON")" -eq 0 ]
 }
 
 @test "a harden run takes them over too and names the profile it applied" {
@@ -118,9 +123,15 @@ baseline_calls() {
   printf '#!/usr/bin/env bash\necho "python3 $*" >> "%s"\nexit 0\n' "$CALLS" > "$STUB/python3"
   chmod +x "$STUB/python3"
   provision harden --profile minimal
-  # PIN: harden does not run the baseline check either.
-  [ "$(baseline_calls)" -eq 0 ]
-  [ "$(finding service.not_running.auditd.service | jq 'length')" -eq 0 ]
+  [ "$(baseline_calls)" -eq 1 ]
+  grep -q "^verify-baseline .* LS_PROFILE=minimal$" "$CALLS"
+  [ "$(finding service.not_running.auditd.service | jq 'length')" -eq 1 ]
+  # The check comes after the last step of harden that changes the system.
+  local last_change check
+  last_change="$(grep -n "^systemctl enable --now auditd" "$CALLS" | tail -n 1 | cut -d: -f1)"
+  check="$(grep -n "^verify-baseline " "$CALLS" | head -n 1 | cut -d: -f1)"
+  [ -n "$last_change" ]
+  [ "$last_change" -lt "$check" ]
 }
 
 @test "a finding the run recorded itself is not added a second time" {
@@ -132,14 +143,26 @@ baseline_calls() {
   rm -f "$BASELINE_REPORT"
   echo 2 > "$BASELINE_RC"
   provision audit
-  # PIN: nothing says that the baseline was not checked.
-  [ "$(finding baseline.check_failed | jq 'length')" -eq 0 ]
+  [ "$(baseline_calls)" -eq 1 ]
+  local failed
+  failed="$(finding baseline.check_failed)"
+  [ "$(jq 'length' <<<"$failed")" -eq 1 ]
+  [ "$(jq -r '.[0].status' <<<"$failed")" = "unfixed" ]
+  [ "$(jq -r '.[0].source' <<<"$failed")" = "baseline" ]
+}
+
+@test "a baseline check that exits with findings but left no report is a finding too" {
+  rm -f "$BASELINE_REPORT"
+  echo 1 > "$BASELINE_RC"
+  provision audit
+  [ "$(finding baseline.check_failed | jq 'length')" -eq 1 ]
 }
 
 @test "a baseline check without findings adds nothing" {
   printf '{"findings": []}\n' > "$BASELINE_REPORT"
   echo 0 > "$BASELINE_RC"
   provision audit
+  [ "$(baseline_calls)" -eq 1 ]
   [ "$(finding baseline.check_failed | jq 'length')" -eq 0 ]
   [ "$(sudo jq '[.findings // [] | .[] | select(.source == "sysctl" or .source == "services")] | length' "$RUN_JSON")" -eq 0 ]
 }
@@ -157,6 +180,6 @@ baseline_calls() {
   [ "$status" -eq 0 ]
   RUN_JSON="$(printf '%s\n' "$output" | grep -oE '/var/log/linux-setup/provision-security_[0-9_-]+\.json' | tail -n 1)"
   [ -n "$RUN_JSON" ]
-  # PIN: none of them reaches the run's JSON.
-  [ "$(sudo jq '[.findings // [] | .[] | select(.source == "sysctl")] | length' "$RUN_JSON")" -eq 0 ]
+  [ "$(sudo jq '[.findings // [] | .[] | select(.source == "sysctl")] | length' "$RUN_JSON")" -gt 0 ]
+  [ "$(finding baseline.check_failed | jq 'length')" -eq 0 ]
 }
