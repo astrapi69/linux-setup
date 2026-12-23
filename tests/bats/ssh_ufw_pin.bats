@@ -6,12 +6,13 @@
 # firewall or systemd is touched.
 
 setup() {
+  [ -n "${GITHUB_ACTIONS:-}" ] || skip "runs as root, only on the CI runner"
   REPO_ROOT="$(cd "$BATS_TEST_DIRNAME/../.." && pwd)"
   STUB="$(mktemp -d)"
   CALLS="$STUB/calls.log"
   : > "$CALLS"
   local cmd
-  for cmd in apt apt-get ufw systemctl rkhunter chkrootkit lynis sed sshd; do
+  for cmd in apt apt-get ufw systemctl rkhunter chkrootkit lynis sed sshd curl gpg; do
     printf '#!/usr/bin/env bash\necho "%s $*" >> "%s"\nexit 0\n' "$cmd" "$CALLS" > "$STUB/$cmd"
     chmod +x "$STUB/$cmd"
   done

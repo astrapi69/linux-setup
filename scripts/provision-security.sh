@@ -372,6 +372,9 @@ EOF
     log "Installing audit rules"
     backup_config /etc/audit/rules.d/linux-setup.rules >/dev/null
     install -D -m 0640 "${CFG_DIR}/audit.rules" /etc/audit/rules.d/linux-setup.rules
+    # An older install-auditd.sh wrote the same rules under this name; both
+    # files would be merged by augenrules (augenrules(8)).
+    rm -f /etc/audit/rules.d/99-linux-setup.rules
   fi
 
   # sysctl baseline (issue #65; values follow dev-sec os-hardening, see #74)
@@ -395,14 +398,12 @@ EOF
     fi
   fi
 
-  # Falco runtime detection (issue #68): deploy local rules first, then
-  # install and enable via the dedicated installer. Without this, harden
-  # left runtime behavioral detection absent. Skipped in minimal profile.
+  # Falco runtime detection (issue #68): install-falco.sh installs the
+  # package, then deploys the local rules and restarts Falco. The rules file
+  # is a conffile of the package, so it must not exist before the install.
+  # Without this, harden left runtime behavioral detection absent. Skipped in
+  # minimal profile.
   if [[ "$ENABLE_FALCO" == "true" ]]; then
-    if [[ -f "${CFG_DIR}/falco_rules_local.yaml" ]]; then
-      log "Installing Falco local rules"
-      install -D -m 0644 "${CFG_DIR}/falco_rules_local.yaml" /etc/falco/falco_rules.local.yaml
-    fi
     log "Installing and enabling Falco"
     if ! bash "${SCRIPT_DIR}/install-falco.sh"; then
       warn "Falco installation failed; runtime detection may be absent"
@@ -525,6 +526,16 @@ EOF
   log "Enabling services"
   systemctl enable --now auditd fail2ban apparmor
 
+  # Load the audit rules installed above: enabling a running auditd does not
+  # read /etc/audit/rules.d; augenrules --load merges the files into
+  # /etc/audit/audit.rules and loads them into the kernel (augenrules(8)).
+  if [[ -f /etc/audit/rules.d/linux-setup.rules ]]; then
+    if ! augenrules --load; then
+      warn "augenrules --load failed; audit rules may not be active"
+      json_append "findings" '{"id":"auditd.rules_not_loaded","title":"Audit rules were installed but could not be loaded (augenrules --load failed)","severity":"medium","status":"unfixed","source":"auditd"}'
+    fi
+  fi
+
   # --- baselines
   # Debian/Ubuntu disable rkhunter self-updates by policy
   # (WEB_CMD=/bin/false); data files update via apt there (issue #143).
@@ -544,6 +555,45 @@ fi
 # --- Firewall state (read-only): an audit records it as harden does.
 if [[ "$MODE" == "audit" ]]; then
   record_ufw_state
+fi
+
+# --- Baseline check (read-only; audit and harden modes only)
+# The checks of the daily verification (packages, services, sysctl, SSH,
+# automatic updates, AIDE, AppArmor) run here too, so that an audit shows
+# the state of the hardening and not only Lynis and the process snapshot,
+# and a harden run ends with a look at what it achieved. The findings
+# merge into the same JSON; one whose id this run already recorded is not
+# added a second time. LS_VERIFY_BASELINE overrides the script path (test
+# seam).
+if [[ "$MODE" == "audit" || "$MODE" == "harden" ]]; then
+  VERIFY_BASELINE="${LS_VERIFY_BASELINE:-${SCRIPT_DIR}/verify-security-json.sh}"
+  if [[ -f "$VERIFY_BASELINE" ]]; then
+    log "Running baseline check"
+    BASE_JSON="$(mktemp)"
+    base_rc=0
+    if [[ "$MODE" == "harden" ]]; then
+      # The profile this run just applied; an audit leaves it to the check
+      # to read the one the last harden recorded.
+      LS_PROFILE="$PROFILE" bash "$VERIFY_BASELINE" --json-out "$BASE_JSON" || base_rc=$?
+    else
+      bash "$VERIFY_BASELINE" --json-out "$BASE_JSON" || base_rc=$?
+    fi
+    # Exit 1 means findings. Anything above, or no report, means the check
+    # did not finish: that must not look like a clean baseline.
+    if [[ "$base_rc" -le 1 ]] && jq -e '.findings | type == "array"' "$BASE_JSON" >/dev/null 2>&1; then
+      jq --slurpfile base "$BASE_JSON" '
+        [.findings // [] | .[] | .id] as $known
+        | .findings = ((.findings // [])
+            + [$base[0].findings[] | select(.id as $id | $known | index($id) | not)])
+      ' "$JSON_FILE" > "${JSON_FILE}.tmp" && mv "${JSON_FILE}.tmp" "$JSON_FILE"
+    else
+      warn "Baseline check did not finish (rc=$base_rc); its findings are missing"
+      json_append "findings" '{"id":"baseline.check_failed","title":"The baseline check did not finish, its findings are missing","severity":"medium","status":"unfixed","source":"baseline"}'
+    fi
+    rm -f "$BASE_JSON"
+  else
+    warn "verify-security-json.sh not found; skipping baseline check"
+  fi
 fi
 
 # --- Lynis audit (read-only; audit and harden modes only)

@@ -20,19 +20,26 @@ setup() {
   chmod +x "$STUB/sudo"
   # Other harden tests may have created a real venv already; remove it so
   # the creation path is exercised deterministically.
-  sudo rm -rf /usr/local/lib/linux-setup/venv
+  # Only the CI runner is disposable: the harden tests are skipped elsewhere
+  # (run_harden), so setup and teardown leave the real system alone there.
+  if [ -n "${GITHUB_ACTIONS:-}" ]; then
+    sudo rm -rf /usr/local/lib/linux-setup/venv
+  fi
 }
 
 teardown() {
-  sudo rm -f /usr/share/polkit-1/actions/org.astrapi.linux-setup.policy
-  sudo rm -f /etc/dbus-1/system.d/org.astrapi.LinuxSetup1.conf
-  sudo rm -f /etc/systemd/system/linux-setupd.service
-  sudo rm -rf /usr/local/lib/linux-setup/backend
-  sudo rm -rf /usr/local/lib/linux-setup/venv
+  if [ -n "${GITHUB_ACTIONS:-}" ]; then
+    sudo rm -f /usr/share/polkit-1/actions/org.astrapi.linux-setup.policy
+    sudo rm -f /etc/dbus-1/system.d/org.astrapi.LinuxSetup1.conf
+    sudo rm -f /etc/systemd/system/linux-setupd.service
+    sudo rm -rf /usr/local/lib/linux-setup/backend
+    sudo rm -rf /usr/local/lib/linux-setup/venv
+  fi
   rm -rf "$STUB"
 }
 
 run_harden() {
+  [ -n "${GITHUB_ACTIONS:-}" ] || skip "runs as root, only on the CI runner"
   run sudo env PATH="$STUB:$PATH" bash "$REPO_ROOT/scripts/provision-security.sh" harden
 }
 

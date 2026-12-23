@@ -44,6 +44,7 @@ teardown() {
 }
 
 @test "check-aide.sh as root writes the system-wide report" {
+  [ -n "${GITHUB_ACTIONS:-}" ] || skip "runs as root, only on the CI runner"
   cat > "$STUB/aide" <<'EOF'
 #!/usr/bin/env bash
 echo "AIDE found differences between database and filesystem!!"

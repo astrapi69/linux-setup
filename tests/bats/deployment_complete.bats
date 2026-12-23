@@ -4,6 +4,7 @@
 # disposable CI runner with a stubbed PATH (python3 stubbed, offline).
 
 setup() {
+  [ -n "${GITHUB_ACTIONS:-}" ] || skip "runs as root, only on the CI runner"
   REPO_ROOT="$(cd "$BATS_TEST_DIRNAME/../.." && pwd)"
   STUB="$(mktemp -d)"
   CALLS="$STUB/calls.log"
@@ -20,6 +21,7 @@ setup() {
 }
 
 teardown() {
+  [ -n "${STUB:-}" ] || return 0
   sudo rm -f /usr/share/polkit-1/actions/org.astrapi.linux-setup.policy
   sudo rm -f /etc/dbus-1/system.d/org.astrapi.LinuxSetup1.conf
   sudo rm -f /etc/systemd/system/linux-setupd.service
