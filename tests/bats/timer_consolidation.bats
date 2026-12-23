@@ -50,6 +50,7 @@ setup() {
 }
 
 @test "wiki scheduling page describes a single design" {
-  ! grep -q "three competing" "$REPO_ROOT/docs/wiki/Scheduling-&-Automation.md"
+  run grep -q "three competing" "$REPO_ROOT/docs/wiki/Scheduling-&-Automation.md"
+  [ "$status" -eq 1 ]
   ! grep -q "linux-setup-audit" "$REPO_ROOT/docs/wiki/Scheduling-&-Automation.md"
 }

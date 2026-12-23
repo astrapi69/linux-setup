@@ -6,12 +6,13 @@
 # with a stubbed PATH; no real package manager or firewall is touched.
 
 setup() {
+  [ -n "${GITHUB_ACTIONS:-}" ] || skip "runs as root, only on the CI runner"
   REPO_ROOT="$(cd "$BATS_TEST_DIRNAME/../.." && pwd)"
   STUB="$(mktemp -d)"
   CALLS="$STUB/calls.log"
   : > "$CALLS"
   local cmd
-  for cmd in apt apt-get ufw systemctl rkhunter chkrootkit lynis sed sshd; do
+  for cmd in apt apt-get ufw systemctl rkhunter chkrootkit lynis sed sshd curl gpg; do
     printf '#!/usr/bin/env bash\necho "%s $*" >> "%s"\nexit 0\n' "$cmd" "$CALLS" > "$STUB/$cmd"
     chmod +x "$STUB/$cmd"
   done
@@ -45,8 +46,14 @@ run_provision() {
     bash "$REPO_ROOT/scripts/provision-security.sh" "$@"
 }
 
-latest_json() {
-  ls -t /var/log/linux-setup/provision-security_*.json | head -1
+# The JSON of the run that just finished, taken from that run's own output
+# (it logs "JSON:   <path>") and not from the newest file in the shared log
+# directory, which another test may have written.
+run_json() {
+  local j
+  j="$(printf '%s\n' "$output" | grep -oE '/var/log/linux-setup/provision-security_[0-9_-]+\.json' | tail -n 1)"
+  [ -n "$j" ]
+  printf '%s\n' "$j"
 }
 
 report_md() {
@@ -61,7 +68,7 @@ report_md() {
   run_provision audit
   [ "$status" -eq 0 ]
   local j
-  j="$(latest_json)"
+  j="$(run_json)"
   run jq -r '[.findings[] | select(.source == "processes")] | length' "$j"
   [ "$output" -ge 1 ]
 }
@@ -100,7 +107,7 @@ report_md() {
   run_provision harden
   [ "$status" -eq 0 ]
   local j
-  j="$(latest_json)"
+  j="$(run_json)"
   run jq -r '[.findings[] | select(.source == "processes")] | length' "$j"
   [ "$output" -ge 1 ]
 }
@@ -109,7 +116,7 @@ report_md() {
   run_provision harden
   [ "$status" -eq 0 ]
   local j
-  j="$(latest_json)"
+  j="$(run_json)"
   run jq -r '.findings | type' "$j"
   [ "$output" = "array" ]
   run jq -r '[.findings[] | select(.source == "ufw")] | length' "$j"
@@ -119,7 +126,7 @@ report_md() {
 @test "process findings keep the shared schema fields" {
   run_provision audit
   local j
-  j="$(latest_json)"
+  j="$(run_json)"
   run jq -r '[.findings[] | select(.source == "processes")][0] | has("id") and has("title") and has("severity") and has("status")' "$j"
   [ "$output" = "true" ]
 }

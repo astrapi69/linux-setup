@@ -109,7 +109,7 @@ run_exec_start() {
   [ -n "${GITHUB_ACTIONS:-}" ] || skip "runs as root, only on the CI runner"
   local stub="$WORK/stub" cmd
   mkdir -p "$stub"
-  for cmd in apt apt-get ufw systemctl rkhunter chkrootkit lynis sed sshd; do
+  for cmd in apt apt-get ufw systemctl rkhunter chkrootkit lynis sed sshd curl gpg; do
     printf '#!/usr/bin/env bash\nexit 0\n' > "$stub/$cmd"
     chmod +x "$stub/$cmd"
   done

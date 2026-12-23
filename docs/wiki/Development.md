@@ -38,9 +38,22 @@ make deps                   # tooling deps where applicable
 
 ```bash
 make test          # everything
-make test-bats     # shell tests (some need passwordless sudo, like CI)
+make test-bats     # shell tests; the root tests are skipped outside CI
 make test-python   # python tests
 ```
+
+The bats tests that run the provisioning scripts as root install and delete
+files below `/etc`, `/usr/local/lib`, `/var/log` and `/var/backups`, and one
+overwrites `/etc/ssh/sshd_config`. They are meant for the disposable CI runner
+only. Each of them starts with
+`[ -n "${GITHUB_ACTIONS:-}" ] || skip "runs as root, only on the CI runner"`,
+and the `teardown` of a skipped test deletes nothing outside its own temporary
+directory. A local `make test-bats` therefore runs only the harmless tests
+(checks of source files, fixtures and stubbed scripts that do not run as root)
+and reports the others as skipped. To run a root test, push the branch and let
+the CI workflow run it; do not set `GITHUB_ACTIONS` by hand on a machine you
+use. A new bats test that needs `sudo`, runs a repository script as root or
+writes outside its own temporary directory must start with the same guard line.
 
 ## GUI development
 

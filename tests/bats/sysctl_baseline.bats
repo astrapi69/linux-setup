@@ -9,7 +9,7 @@ setup() {
   CALLS="$STUB/calls.log"
   : > "$CALLS"
   local cmd
-  for cmd in apt apt-get ufw systemctl rkhunter chkrootkit lynis sed sshd sysctl; do
+  for cmd in apt apt-get ufw systemctl rkhunter chkrootkit lynis sed sshd sysctl curl gpg; do
     printf '#!/usr/bin/env bash\necho "%s $*" >> "%s"\nexit 0\n' "$cmd" "$CALLS" > "$STUB/$cmd"
     chmod +x "$STUB/$cmd"
   done
@@ -18,7 +18,10 @@ setup() {
 }
 
 teardown() {
-  sudo rm -f /etc/sysctl.d/99-linux-setup.conf
+  # Only the CI runner is disposable; a skipped test must not delete a real file.
+  if [ -n "${GITHUB_ACTIONS:-}" ]; then
+    sudo rm -f /etc/sysctl.d/99-linux-setup.conf
+  fi
   rm -rf "$STUB"
 }
 
@@ -36,6 +39,7 @@ CONF="$BATS_TEST_DIRNAME/../../security/config/sysctl-hardening.conf"
 }
 
 @test "harden installs the sysctl baseline and applies it" {
+  [ -n "${GITHUB_ACTIONS:-}" ] || skip "runs as root, only on the CI runner"
   run sudo env PATH="$STUB:$PATH" bash "$REPO_ROOT/scripts/provision-security.sh" harden
   [ "$status" -eq 0 ]
   [ -f /etc/sysctl.d/99-linux-setup.conf ]
