@@ -411,8 +411,17 @@ EOF
   systemctl daemon-reload
   systemctl enable --now linux-setupd.service
   # Restart so a previously running (stale) daemon picks up new methods
-  # and code (issue #120).
-  systemctl restart linux-setupd.service
+  # and code (issue #120). Not when the daemon itself started this run:
+  # the script is then a process of the daemon's service, and stopping the
+  # service ends every process of its control group (systemd.kill(5),
+  # KillMode=control-group), this script included, before the timers, the
+  # services, the audit and the report. The daemon restarts itself after
+  # it has answered its caller (linux_setupd.py sets LS_DAEMON_RUN).
+  if [[ "${LS_DAEMON_RUN:-}" == "1" ]] || grep -qs '/linux-setupd\.service' /proc/self/cgroup; then
+    log "Started by the daemon: it restarts itself after this run"
+  else
+    systemctl restart linux-setupd.service
+  fi
   systemctl reload dbus 2>/dev/null || true
 
   # --- systemd units

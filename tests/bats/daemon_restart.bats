@@ -6,9 +6,6 @@
 # KillMode=control-group is the default), before the rest of the run.
 # Runs as root on the disposable CI runner with a stubbed PATH; skipped
 # everywhere else, because it installs below /usr/local/lib and /etc.
-#
-# RL-002 commit 1: the tests pin today's behaviour; the fix turns the
-# assertions marked PIN.
 
 setup() {
   [ -n "${GITHUB_ACTIONS:-}" ] || skip "runs as root, only on the CI runner"
@@ -46,9 +43,9 @@ teardown() {
 @test "a harden started by the daemon does not restart the service it runs in" {
   run sudo env PATH="$STUB:$PATH" LS_DAEMON_RUN=1 bash "$REPO_ROOT/scripts/provision-security.sh" harden
   [ "$status" -eq 0 ]
-  # PIN: the script restarts the daemon's service also from inside it.
-  run grep "^systemctl restart linux-setupd.service" "$CALLS"
-  [ "$status" -eq 0 ]
+  [[ "$output" == *"Started by the daemon: it restarts itself after this run"* ]]
+  run grep "^systemctl restart linux-setupd" "$CALLS"
+  [ "$status" -ne 0 ]
 }
 
 @test "a harden started by the daemon still does what follows the daemon deployment" {
