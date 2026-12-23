@@ -98,8 +98,8 @@ tracked_backend_files() {
   [ "$status" -eq 0 ]
   local base=/usr/local/lib/linux-setup/backend installed expected
   installed="$(cd "$base" && find . -type f | sed 's|^\./||' | sort)"
-  # PIN: the interface XML below backend/dbus-interfaces/ is not installed.
-  expected="$(tracked_backend_files | grep '\.py$')"
+  expected="$(tracked_backend_files)"
+  [[ "$expected" == *"dbus-interfaces/org.astrapi.LinuxSetup1.xml"* ]]
   [ -n "$expected" ]
   [ "$installed" = "$expected" ]
   # Directories 0755, files 0644, everything owned by root.
