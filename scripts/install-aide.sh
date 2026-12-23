@@ -2,13 +2,100 @@
 set -euo pipefail
 
 # install-aide.sh — install AIDE file integrity monitoring (issue #75).
-# Installs the package, the tuned config, and initializes the baseline
-# database if none exists. Called by provision-security.sh harden.
+# Installs the package, the tuned config, the weekly check timer, and
+# initializes the baseline database if none exists.
+#
+# Usage:
+#   install-aide.sh               install everything, baseline if missing
+#   install-aide.sh --no-baseline install everything, take no baseline
+#   install-aide.sh --renew       accept the current state of the filesystem
+#                                 as the new baseline (installs nothing)
+#
+# provision-security.sh harden calls it twice: --no-baseline in the middle
+# of the run, --renew at its end, after the last step that writes below the
+# watched trees (/etc, /usr, ...). Run --renew by hand after package updates
+# you have looked at: sudo bash scripts/install-aide.sh --renew
+# LS_AIDE_DB, LS_AIDE_CONF, LS_AIDE_SYSTEM_REPORT and
+# LS_AIDE_PRE_RENEW_REPORT override the paths (test seams).
 
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
 # shellcheck source=./common.sh
 source "${SCRIPT_DIR}/common.sh"
+
+MODE=install
+case "${1:-}" in
+  "") ;;
+  --no-baseline) MODE=no-baseline ;;
+  --renew) MODE=renew ;;
+  *)
+    echo "usage: install-aide.sh [--no-baseline | --renew]" >&2
+    exit 2
+    ;;
+esac
+
+AIDE_CONF="${LS_AIDE_CONF:-/etc/aide/aide.conf}"
+AIDE_DB="${LS_AIDE_DB:-/var/lib/aide/aide.db}"
+REPORT_DIR_DEFAULT="/var/lib/linux-setup/reports"
+ACTIVE_REPORT="${LS_AIDE_SYSTEM_REPORT:-${REPORT_DIR_DEFAULT}/aide_report.json}"
+PRE_RENEW_REPORT="${LS_AIDE_PRE_RENEW_REPORT:-${REPORT_DIR_DEFAULT}/aide_pre_renew_report.json}"
+
+init_baseline() {
+  log "Initializing AIDE baseline database (this can take a while)"
+  if sudo aide --config "$AIDE_CONF" --init; then
+    if [[ -f "${AIDE_DB}.new" ]]; then
+      sudo mv "${AIDE_DB}.new" "$AIDE_DB"
+    fi
+    log "✅ AIDE baseline initialized: $AIDE_DB"
+  else
+    warn "AIDE initialization failed; run 'sudo aide --init' manually"
+  fi
+}
+
+# Accept the filesystem as it is now. "aide --update" reports against the
+# old database and writes the new one in the same scan (aide(1): "Checks the
+# database and updates the database non-interactively"; the new database goes
+# to database_out, here aide.db.new, and the input and output must differ).
+# check-aide.sh --update turns that report into the findings of the weekly
+# check and keeps them in PRE_RENEW_REPORT, so the renewal never swallows a
+# change unseen. Then the new database replaces the active one, as
+# init_baseline does (Debian's README.Debian, "Copying (activating) the new
+# database", does the same cp by hand).
+renew_baseline() {
+  if ! command -v aide >/dev/null 2>&1; then
+    err "aide not found; install it with scripts/install-aide.sh"
+    return 1
+  fi
+  if [[ ! -f "$AIDE_DB" ]]; then
+    init_baseline
+    return 0
+  fi
+  log "Renewing the AIDE baseline (this can take a while)"
+  sudo rm -f -- "${AIDE_DB}.new"
+  # check-aide.sh creates the report directory, exits 1 when it found
+  # differences; that is its report, not a failure. Whether aide worked is
+  # told by the new database below.
+  sudo bash "${SCRIPT_DIR}/check-aide.sh" --update --json-out "$PRE_RENEW_REPORT" || true
+  if [[ ! -f "${AIDE_DB}.new" ]]; then
+    err "AIDE renewal failed: no new database was written; the old baseline stays"
+    return 1
+  fi
+  sudo mv "${AIDE_DB}.new" "$AIDE_DB"
+  log "What the check found against the old baseline: $PRE_RENEW_REPORT"
+  # The accepted changes are in the baseline now: the report that verify
+  # reads must not claim them any longer. The weekly check replaces it.
+  local empty
+  empty="$(mktemp)"
+  printf '%s\n' '{"source": "aide", "findings": []}' > "$empty"
+  sudo install -D -m 0644 -o root -g root "$empty" "$ACTIVE_REPORT"
+  rm -f -- "$empty"
+  log "AIDE baseline renewed: $AIDE_DB"
+}
+
+if [[ "$MODE" == "renew" ]]; then
+  renew_baseline
+  exit 0
+fi
 
 log "Installing AIDE..."
 case "$(pm_detect)" in
@@ -26,7 +113,6 @@ case "$(pm_detect)" in
 esac
 
 # Tuned configuration
-AIDE_CONF="${LS_AIDE_CONF:-/etc/aide/aide.conf}"
 if [[ -f "${REPO_ROOT}/security/config/aide.conf" ]]; then
   log "Installing tuned aide.conf"
   sudo install -D -m 0644 "${REPO_ROOT}/security/config/aide.conf" "$AIDE_CONF"
@@ -36,18 +122,10 @@ if [[ -f "${REPO_ROOT}/security/config/aide.conf" ]]; then
   fi
 fi
 
-# Initialize the baseline database if missing
-AIDE_DB="/var/lib/aide/aide.db"
-if command -v aide >/dev/null 2>&1 && [[ ! -f "$AIDE_DB" ]]; then
-  log "Initializing AIDE baseline database (this can take a while)"
-  if sudo aide --config "$AIDE_CONF" --init; then
-    if [[ -f "${AIDE_DB}.new" ]]; then
-      sudo mv "${AIDE_DB}.new" "$AIDE_DB"
-    fi
-    log "✅ AIDE baseline initialized: $AIDE_DB"
-  else
-    warn "AIDE initialization failed; run 'sudo aide --init' manually"
-  fi
+# Initialize the baseline database if missing (harden passes --no-baseline
+# and takes it at its end, see the header).
+if [[ "$MODE" == "install" ]] && command -v aide >/dev/null 2>&1 && [[ ! -f "$AIDE_DB" ]]; then
+  init_baseline
 fi
 
 # Weekly check timer (issue #75): install check-aide.sh root-owned (#63
