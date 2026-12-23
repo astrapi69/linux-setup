@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<TestResult xmlns="http://checklists.nist.gov/xccdf/1.2" id="xccdf_org.open-scap_testresult_xccdf_org.ssgproject.content_profile_cis_level1_server" start-time="2026-12-23T10:00:00+00:00" end-time="2026-12-23T10:00:02+00:00" version="0.1.79">
+  <benchmark href="#scap_org.open-scap_comp_ssg-ubuntu2404-xccdf.xml" id="xccdf_org.ssgproject.content_benchmark_UBUNTU_24-04"/>
+  <title>OSCAP Scan Result</title>
+  <profile idref="xccdf_org.ssgproject.content_profile_cis_level1_server"/>
+  <target>host</target>
+  <rule-result idref="xccdf_org.ssgproject.content_rule_sshd_disable_root_login" role="full" severity="high" time="2026-12-23T10:00:05+00:00" weight="1.000000">
+    <result>notapplicable</result>
+  </rule-result>
+  <rule-result idref="xccdf_org.ssgproject.content_rule_package_aide_installed" role="full" severity="medium" time="2026-12-23T10:00:06+00:00" weight="1.000000">
+    <result>notapplicable</result>
+  </rule-result>
+  <rule-result idref="xccdf_org.ssgproject.content_rule_kernel_module_example" role="full" severity="low" time="2026-12-23T10:00:09+00:00" weight="1.000000">
+    <result>notselected</result>
+  </rule-result>
+  <score system="urn:xccdf:scoring:default" maximum="100.000000">0.000000</score>
+</TestResult>
