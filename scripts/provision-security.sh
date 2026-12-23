@@ -221,7 +221,9 @@ if [[ "$MODE" == "plan" ]]; then
   done
   plan_add timer security-check.timer install-enable "daily 07:00, root-owned scripts"
 
-  ufw_overrides="$(ufw_sysctl_overrides | paste -sd, -)"
+  # Read without root: a file this user cannot read plans as no change
+  # instead of ending the plan (set -e), harden reads it as root.
+  ufw_overrides="$(ufw_sysctl_overrides 2>/dev/null | paste -sd, -)" || ufw_overrides=""
   if [[ -n "$ufw_overrides" ]]; then
     plan_add config "$UFW_SYSCTL_CONF" update "set the values of the sysctl baseline that UFW's file overrides (before enabling): ${ufw_overrides//,/, }"
   fi
