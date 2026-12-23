@@ -22,6 +22,7 @@ chmod 0644 /etc/default/linux-setup
 
 install -D -m 0644 "$REPO_ROOT/security/systemd/security-check.service" /etc/systemd/system/security-check.service
 install -D -m 0644 "$REPO_ROOT/security/systemd/security-check.timer"   /etc/systemd/system/security-check.timer
+install -D -m 0644 -o root -g root "$REPO_ROOT/etc/logrotate.d/linux-setup" /etc/logrotate.d/linux-setup
 
 # Canonical timer design (issue #69): install the verify scripts to the
 # root-owned location the unit executes (#63).
