@@ -48,28 +48,24 @@ provision() {
   [ -n "$RUN_JSON" ]
 }
 
-@test "an audit run leaves the run JSON without a completion key" {
+@test "an audit run ends with finished as the last key of its run JSON" {
   provision audit
   [ "$(sudo jq -r '.mode' "$RUN_JSON")" = "audit" ]
-  # PIN: today no run marks its JSON as complete.
-  run sudo jq -e 'has("finished")' "$RUN_JSON"
-  [ "$status" -ne 0 ]
+  [ "$(sudo jq -r 'keys_unsorted[-1]' "$RUN_JSON")" = "finished" ]
+  run date -d "$(sudo jq -r '.finished' "$RUN_JSON")" +%s
+  [ "$status" -eq 0 ]
 }
 
-@test "a harden run leaves the run JSON without a completion key" {
+@test "a harden run ends with finished as the last key of its run JSON" {
   provision harden
   [ "$(sudo jq -r '.mode' "$RUN_JSON")" = "harden" ]
-  # PIN: today no run marks its JSON as complete.
-  run sudo jq -e 'has("finished")' "$RUN_JSON"
-  [ "$status" -ne 0 ]
+  [ "$(sudo jq -r 'keys_unsorted[-1]' "$RUN_JSON")" = "finished" ]
 }
 
-@test "a fix run leaves the run JSON without a completion key" {
+@test "a fix run ends with finished as the last key of its run JSON" {
   provision fix --fix firewall.disabled
   [ "$(sudo jq -r '.mode' "$RUN_JSON")" = "fix" ]
-  # PIN: today no run marks its JSON as complete.
-  run sudo jq -e 'has("finished")' "$RUN_JSON"
-  [ "$status" -ne 0 ]
+  [ "$(sudo jq -r 'keys_unsorted[-1]' "$RUN_JSON")" = "finished" ]
 }
 
 @test "a run that stops early leaves a run JSON without finished" {

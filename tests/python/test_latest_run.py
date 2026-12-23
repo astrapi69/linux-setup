@@ -92,10 +92,13 @@ def test_a_finished_terminal_run_newer_than_the_stored_state(dirs, mode):
     write_stored(dirs)
     path = write_run(dirs, NEWER[0], mode=mode, finished=NEWER[1], findings=[FINDING])
     state = backend.get_latest()["state"]
-    # PIN: today the stored state wins and the terminal run is not shown.
-    assert state["findings"] == [OTHER_FINDING]
-    assert "origin" not in state
-    assert path.exists()
+    assert state["findings"] == [FINDING]
+    assert state["mode"] == mode
+    assert state["profile"] == "desktop"
+    assert state["ts"] == NEWER[1]
+    assert state["artifacts"]["json"] == str(path)
+    assert state["origin"] == "run-json"
+    assert "_finished" not in state
 
 
 def test_a_finished_terminal_run_without_findings_is_an_empty_list(dirs):
@@ -103,16 +106,28 @@ def test_a_finished_terminal_run_without_findings_is_an_empty_list(dirs):
     write_stored(dirs)
     write_run(dirs, NEWER[0], mode="audit", finished=NEWER[1])
     state = backend.get_latest()["state"]
-    # PIN: today the stored state wins.
-    assert state["findings"] == [OTHER_FINDING]
+    assert state["findings"] == []
+    assert state["origin"] == "run-json"
 
 
 def test_a_finished_terminal_run_when_nothing_is_stored(dirs):
     write_run(dirs, NEWER[0], finished=NEWER[1], findings=[FINDING])
     result = backend.get_latest()
-    # PIN: today there is no state and no run is shown.
-    assert result["state"] is None
-    assert result["info"] == "No runs yet."
+    assert result["state"]["findings"] == [FINDING]
+    assert result["state"]["origin"] == "run-json"
+    assert "info" not in result
+    assert "error" not in result
+
+
+def test_a_derived_state_reads_as_a_completed_run(dirs):
+    write_run(dirs, NEWER[0], mode="harden", finished=NEWER[1], findings=[FINDING])
+    state = backend.get_latest()["state"]
+    text, good = findings_logic.last_run_status(state)
+    assert good is True
+    assert text == f"Last run: {NEWER[1]} | harden | 1 findings"
+    write_run(dirs, "2026-01-01_130000", mode="audit", finished="2026-01-01T13:00:05+01:00")
+    state = backend.get_latest()["state"]
+    assert findings_logic.empty_view_message(state) == findings_logic.ALL_CLEAR
 
 
 def test_an_older_finished_run_does_not_win(dirs):
@@ -129,8 +144,9 @@ def test_an_unfinished_newer_run_is_skipped_for_the_older_finished_one(dirs):
     write_run(dirs, "2026-01-01_100000", finished="2026-01-01T10:00:05+01:00",
               findings=[FINDING])
     state = backend.get_latest()["state"]
-    # PIN: today the stored state wins.
-    assert state["findings"] == [OTHER_FINDING]
+    assert state["findings"] == [FINDING]
+    assert state["origin"] == "run-json"
+    assert state["ts"] == "2026-01-01T10:00:05+01:00"
 
 
 def test_an_unfinished_run_alone_changes_nothing(dirs):
@@ -148,9 +164,9 @@ def test_a_newer_fix_run_is_never_the_latest_run(dirs):
     write_run(dirs, "2026-01-01_100000", finished="2026-01-01T10:00:05+01:00",
               findings=[FINDING])
     state = backend.get_latest()["state"]
-    # PIN: today the stored state wins.
-    assert state["findings"] == [OTHER_FINDING]
-    assert state.get("mode") != "fix"
+    assert state["findings"] == [FINDING]
+    assert state["mode"] == "harden"
+    assert state["origin"] == "run-json"
 
 
 def test_a_fix_run_alone_changes_nothing(dirs):
@@ -172,8 +188,8 @@ def test_a_broken_run_file_is_skipped_and_never_raises(dirs):
               findings=[FINDING])
     result = backend.get_latest()
     assert "error" not in result
-    # PIN: today the stored state wins.
-    assert result["state"]["findings"] == [OTHER_FINDING]
+    assert result["state"]["findings"] == [FINDING]
+    assert result["state"]["origin"] == "run-json"
 
 
 def test_only_broken_run_files_leave_the_stored_state(dirs):
@@ -194,9 +210,9 @@ def test_the_name_decides_not_the_mtime(dirs):
     os.utime(newer_name, (1_000, 1_000))
     os.utime(older_name, (2_000_000_000, 2_000_000_000))
     state = backend.get_latest()["state"]
-    # PIN: today the stored state wins.
-    assert state["findings"] == [OTHER_FINDING]
-    assert "origin" not in state
+    assert state["findings"] == [FINDING]
+    assert state["origin"] == "run-json"
+    assert state["artifacts"]["json"] == str(newer_name)
 
 
 def test_only_the_newest_files_are_looked_at(dirs):
@@ -224,6 +240,6 @@ def test_the_stored_state_is_unreadable_and_a_finished_run_exists(dirs):
     (dirs / "state" / "latest.json").write_text("{", encoding="utf-8")
     write_run(dirs, NEWER[0], finished=NEWER[1], findings=[FINDING])
     result = backend.get_latest()
-    # PIN: today the read error is all there is.
-    assert result["state"] is None
-    assert "Failed to read state" in result["error"]
+    assert result["state"]["findings"] == [FINDING]
+    assert result["state"]["origin"] == "run-json"
+    assert "error" not in result
