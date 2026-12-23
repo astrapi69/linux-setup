@@ -48,9 +48,12 @@ run_harden() {
   [ -f "$unit" ]
   run grep "^ExecStart=" "$unit"
   [[ "$output" == *"/usr/local/lib/linux-setup/venv/bin/python"* ]]
-  # PIN: the unit runs the daemon's file (issue #146 starts the module).
-  [[ "$output" == *"/usr/local/lib/linux-setup/backend/linux_setupd.py"* ]]
+  # The daemon is the module backend.linux_setupd of the installed tree:
+  # python's -m puts the working directory first on sys.path.
+  [[ "$output" == *" -m backend.linux_setupd" ]]
   [[ "$output" != *"$REPO_ROOT"* ]]
+  run grep "^WorkingDirectory=" "$unit"
+  [ "$output" = "WorkingDirectory=/usr/local/lib/linux-setup" ]
 }
 
 @test "harden installs the polkit policy" {

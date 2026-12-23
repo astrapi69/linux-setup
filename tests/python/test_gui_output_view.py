@@ -3,15 +3,12 @@
 Applies to ALL checks (audit, process, AIDE, compliance, harden).
 """
 
-import sys
 from pathlib import Path
 
-REPO_ROOT = Path(__file__).resolve().parents[2]
-sys.path.insert(0, str(REPO_ROOT / "backend"))
-sys.path.insert(0, str(REPO_ROOT))
+from backend import linux_setup_backend as backend
+from gui import findings_logic
 
-import linux_setup_backend as backend  # noqa: E402
-from gui import findings_logic  # noqa: E402
+REPO_ROOT = Path(__file__).resolve().parents[2]
 
 
 def test_is_fixable_only_known_fix_ids():

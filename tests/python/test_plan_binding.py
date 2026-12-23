@@ -7,17 +7,12 @@ no preview or the plan changed since consent (TOCTOU protection).
 
 import asyncio
 import json
-import sys
-from pathlib import Path
 
 import pytest
+from dbus_next.errors import DBusError
 
-REPO_ROOT = Path(__file__).resolve().parents[2]
-sys.path.insert(0, str(REPO_ROOT / "backend"))
-
-import auth  # noqa: E402
-import linux_setupd  # noqa: E402
-from dbus_next.errors import DBusError  # noqa: E402
+from backend import auth
+from backend import linux_setupd
 
 PLAN_A = {"mode": "plan", "profile": "desktop", "actions": [{"type": "package", "target": "falco", "action": "install"}]}
 PLAN_B = {"mode": "plan", "profile": "desktop", "actions": [{"type": "package", "target": "aide", "action": "install"}]}
