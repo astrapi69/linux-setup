@@ -77,7 +77,8 @@ install_tree() {
   echo "$output" | tail -n 15
   [ "$status" -eq 0 ]
   local file
-  for file in backend/linux_setupd.py backend/auth.py scripts/provision-security.sh \
+  for file in backend/linux_setupd.py backend/auth.py backend/dbus-interfaces/org.astrapi.LinuxSetup1.xml \
+    scripts/provision-security.sh \
     scripts/common.sh scripts/verify-security-json.sh security/config/sysctl-hardening.conf gui/consent.py; do
     cmp "$REPO_ROOT/$file" "$LS_BASE/$file"
   done

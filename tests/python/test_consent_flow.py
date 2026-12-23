@@ -7,17 +7,14 @@ without PySide6 (not installed in CI).
 """
 
 import json
-import sys
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
-REPO_ROOT = Path(__file__).resolve().parents[2]
-sys.path.insert(0, str(REPO_ROOT / "backend"))
-sys.path.insert(0, str(REPO_ROOT))
+from backend import linux_setup_backend
+from backend import linux_setupd
+from gui import consent
 
-import linux_setup_backend  # noqa: E402
-import linux_setupd  # noqa: E402
-from gui import consent  # noqa: E402
+REPO_ROOT = Path(__file__).resolve().parents[2]
 
 PLAN = {
     "mode": "plan",
@@ -82,7 +79,7 @@ def test_daemon_preview_delegates_to_run_plan(monkeypatch):
 
 def test_preview_needs_no_polkit(monkeypatch):
     """Preview is read-only: it must work even when authorization denies."""
-    import auth
+    from backend import auth
     from dbus_next.errors import DBusError
 
     async def deny(bus, action_id=auth.ACTION_ID):

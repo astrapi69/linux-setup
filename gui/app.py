@@ -35,9 +35,10 @@ def main():
                 f"Reason: {e}\n\n"
                 "The daemon is installed and started by:\n"
                 "  sudo bash scripts/provision-security.sh harden\n\n"
-                "Or start it manually (as root, dbus-next required):\n"
-                "  sudo /usr/local/lib/linux-setup/venv/bin/python \\\n"
-                "    /usr/local/lib/linux-setup/backend/linux_setupd.py",
+                "Or start it manually from the installed tree (as root,\n"
+                "dbus-next required):\n"
+                "  cd /usr/local/lib/linux-setup && "
+                "sudo venv/bin/python -m backend.linux_setupd",
             )
             return
         window = MainWindow(client)
