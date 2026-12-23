@@ -32,6 +32,7 @@ teardown() {
 }
 
 @test "harden installs aide" {
+  [ -n "${GITHUB_ACTIONS:-}" ] || skip "runs as root, only on the CI runner"
   run sudo env PATH="$STUB:$PATH" bash "$REPO_ROOT/scripts/provision-security.sh" harden
   [ "$status" -eq 0 ]
   grep "^apt-get install" "$CALLS" | grep -q "aide"

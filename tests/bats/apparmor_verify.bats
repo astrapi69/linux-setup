@@ -68,6 +68,7 @@ EOF
 }
 
 @test "harden installs and enables apparmor" {
+  [ -n "${GITHUB_ACTIONS:-}" ] || skip "runs as root, only on the CI runner"
   run sudo env PATH="$STUB:$PATH" bash "$REPO_ROOT/scripts/provision-security.sh" harden
   [ "$status" -eq 0 ]
   grep "^apt install" "$CALLS" | grep -q "apparmor"

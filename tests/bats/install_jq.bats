@@ -10,6 +10,8 @@ setup() {
 }
 
 @test "install-jq.sh exits 0 when jq is already installed" {
+  # Without the stubs the script installs jq through sudo apt when it is missing.
+  [ -n "${GITHUB_ACTIONS:-}" ] || skip "may install a package as root, only on the CI runner"
   cd "$REPO_ROOT/scripts"
   run bash ./install-jq.sh
   [ "$status" -eq 0 ]
