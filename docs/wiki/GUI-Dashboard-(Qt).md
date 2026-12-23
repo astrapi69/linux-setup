@@ -134,6 +134,10 @@ CLI equivalent: `linux-setup config list|get|set` (user-level).
 
 1. **Preview** — read-only `Preview` returns the plan (packages, config
    writes with create/update/unchanged, services, firewall per profile).
+   An action can carry a note in words, shown on its own line: the SSH
+   baseline's drop-in says that it switches off password login and root
+   login over SSH, and that key login as a user other than root must work
+   before applying.
 2. **Report + consent** — the plan is shown; nothing is applied before an
    explicit click on *Apply changes*.
 3. **Authentication** — polkit (`org.astrapi.linux-setup.manage`,

@@ -222,7 +222,16 @@ if [[ "$MODE" == "plan" ]]; then
   trap plan_cleanup EXIT
   ACTIONS="$PLAN_TMP/actions.tsv"
   : > "$ACTIONS"
-  plan_add() { printf '%s\t%s\t%s\t%s\n' "$1" "$2" "$3" "$4" >> "$ACTIONS"; }
+  # One action of the plan: type, target, action, detail and, optionally, a
+  # note that says in words what the action means for the user; it becomes
+  # the key "note" of the action.
+  plan_add() {
+    if [[ -n "${5:-}" ]]; then
+      printf '%s\t%s\t%s\t%s\t%s\n' "$1" "$2" "$3" "$4" "$5" >> "$ACTIONS"
+    else
+      printf '%s\t%s\t%s\t%s\n' "$1" "$2" "$3" "$4" >> "$ACTIONS"
+    fi
+  }
 
   PLAN_PKGS=(lynis rkhunter chkrootkit ufw fail2ban lsof iproute2 logrotate mailutils auditd audispd-plugins unattended-upgrades apt-listchanges apparmor apparmor-utils)
   if [[ "$ENABLE_FALCO" == "true" ]]; then PLAN_PKGS+=(falco); fi
@@ -238,21 +247,29 @@ if [[ "$MODE" == "plan" ]]; then
   plan_add scan lynis not-run "harden does not scan; audit runs Lynis"
   plan_add scan chkrootkit not-run "harden does not scan; audit runs chkrootkit, a quick audit leaves it out"
 
+  # The config action for a destination file (create, unchanged or update)
+  # from its source, with a note when one is given as the third argument.
   plan_config() {
-    local src="$1" dst="$2"
+    local src="$1" dst="$2" note="${3:-}"
     [[ -f "$src" ]] || return 0
     if [[ ! -f "$dst" ]]; then
-      plan_add config "$dst" create "$src"
+      plan_add config "$dst" create "$src" "$note"
     elif cmp -s "$src" "$dst"; then
-      plan_add config "$dst" unchanged "$src"
+      plan_add config "$dst" unchanged "$src" "$note"
     else
-      plan_add config "$dst" update "$src"
+      plan_add config "$dst" update "$src" "$note"
     fi
   }
   plan_config "${CFG_DIR}/fail2ban/jail.local" /etc/fail2ban/jail.d/linux-setup.local
   plan_config "${CFG_DIR}/audit.rules" /etc/audit/rules.d/linux-setup.rules
   plan_config "${CFG_DIR}/sysctl-hardening.conf" /etc/sysctl.d/99-linux-setup.conf
-  plan_config "${CFG_DIR}/ssh/00-linux-setup.conf" /etc/ssh/sshd_config.d/00-linux-setup.conf
+  # The SSH baseline sets PasswordAuthentication no and PermitRootLogin no;
+  # with no, root cannot log in over SSH at all, with a key neither
+  # (sshd_config(5)). On a machine reached over SSH only with a password or
+  # only as root that ends the access, so the preview says it in words. A
+  # fixed text: the daemon binds the consent to this plan.
+  plan_config "${CFG_DIR}/ssh/00-linux-setup.conf" /etc/ssh/sshd_config.d/00-linux-setup.conf \
+    "Switches off password login and root login over SSH (PasswordAuthentication no, PermitRootLogin no). Key login as a user other than root must work before applying: on a machine reached over SSH only with a password or only as root, applying ends that access."
   if [[ "$ENABLE_FALCO" == "true" ]]; then
     plan_config "${CFG_DIR}/falco_rules_local.yaml" /etc/falco/falco_rules.local.yaml
     plan_add service falco enable "install-falco.sh selects the unit"
@@ -298,12 +315,14 @@ actions = []
 with open(actions_path, encoding="utf-8") as f:
     for line in f:
         parts = line.rstrip("\n").split("\t")
-        if len(parts) != 4:
+        if len(parts) not in (4, 5):
             continue
-        t, target, action, detail = parts
+        t, target, action, detail = parts[:4]
         entry = {"type": t, "target": target, "action": action}
         if detail:
             entry["detail"] = detail
+        if len(parts) == 5 and parts[4]:
+            entry["note"] = parts[4]
         actions.append(entry)
 doc = {"mode": "plan", "profile": profile, "actions": actions}
 with open(out_path, "w", encoding="utf-8") as f:
