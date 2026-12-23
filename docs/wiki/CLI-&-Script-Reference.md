@@ -4,7 +4,7 @@
 
 | Subcommand | Function |
 |------------|----------|
-| `audit [--profile P] [--quick]` | Read-only checks + Lynis + process snapshot + report |
+| `audit [--profile P] [--quick]` | Read-only checks + Lynis + chkrootkit (left out with `--quick`) + process snapshot + report |
 | `plan [--profile P] [--json]` | Read-only preview of what harden would do (no root) |
 | `harden [--profile P] [--yes]` | Provision the baseline; interactive consent unless `--yes`/non-TTY |
 | `fix <id> [--yes]` | Targeted fix (e.g. `ssh.password_auth_enabled`, `firewall.disabled`) |
@@ -32,13 +32,17 @@
 
 ```bash
 bash scripts/provision-security.sh plan --profile server     # preview, no root
-sudo bash scripts/provision-security.sh audit --quick        # read-only
+sudo bash scripts/provision-security.sh audit --quick        # read-only, without chkrootkit
 sudo bash scripts/provision-security.sh harden --profile server
 sudo bash scripts/provision-security.sh fix --fix firewall.disabled
 ```
 
-`audit` is truly read-only (checks + Lynis + process snapshot + report);
-`harden` provisions; `fix` applies only the targeted fix.
+`audit` is truly read-only (checks + Lynis + chkrootkit + process snapshot +
+report); `--quick` gives it one meaning: the audit leaves the chkrootkit run
+out. `harden` provisions and runs no scanner; a repeated harden skips the
+setup steps whose effect is still fresh, see
+[What harden skips, and what always runs fresh](Hardening-Guide.md#what-harden-skips-and-what-always-runs-fresh).
+`fix` applies only the targeted fix.
 
 ## JSON outputs
 
@@ -52,7 +56,7 @@ sudo bash scripts/provision-security.sh fix --fix firewall.disabled
 | Backend state | `/var/lib/linux-setup/state/latest.json` |
 
 All findings share the schema `id`, `title`, `severity`, `status`, `source`
-(sources: lynis, processes, ufw, sysctl, ssh, updates, apparmor, usbguard, aide, openscap).
+(sources: lynis, processes, ufw, sysctl, ssh, updates, apparmor, usbguard, aide, openscap, scan).
 
 ## Fixable findings (issue #128)
 
