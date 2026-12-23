@@ -105,34 +105,171 @@ run_install() {
     bash "$REPO_ROOT/scripts/install-openscap.sh"
 }
 
-# --- pins of today's behaviour (each PIN assertion is turned by the fix) ---
+# --- scan: result handling -------------------------------------------------
 
-@test "pin: a run where no rule applies is reported as compliant" {
+@test "scan: a run where no rule applies is an error, not compliance" {
   run bash "$REPO_ROOT/scripts/compliance-scan.sh" \
     --parse-only "$FIXDIR/results-notapplicable.xml" --json-out "$OUT"
-  # PIN: exit 0 and an empty findings list for a scan that evaluated nothing
-  [ "$status" -eq 0 ]
-  jq -e '.findings | length == 0' "$OUT"
-}
-
-@test "pin: the default profile cis is passed to oscap, which rejects it" {
-  # explicit datastream so that only the profile is under test
-  : > "$CONTENT/ssg-ubuntu2404-ds.xml"
-  run env PATH="$STUB:$PATH" FIXDIR="$FIXDIR" CALLS="$CALLS" \
-    bash "$REPO_ROOT/scripts/compliance-scan.sh" \
-    --datastream "$CONTENT/ssg-ubuntu2404-ds.xml" --json-out "$OUT"
-  # PIN: no results file, error exit; the real content has no profile "cis"
   [ "$status" -eq 3 ]
-  jq -e '.error | test("No results file")' "$OUT"
+  jq -e '(.findings | length == 0) and (.error | test("no rule"; "i"))' "$OUT"
 }
 
-@test "pin: the installer asks for libopenscap8 and downloads a release asset" {
-  # the CI runner is Ubuntu; the installer reads the real /etc/os-release today
-  printf '#!/usr/bin/env bash\nexit 0\n' > "$STUB/install"
-  chmod +x "$STUB/install"
-  run env PATH="$STUB:$PATH" CALLS="$CALLS" bash "$REPO_ROOT/scripts/install-openscap.sh"
-  # PIN: libopenscap8 has no candidate on Ubuntu 26.04
-  grep -q "apt-get install -y libopenscap8" "$CALLS"
-  # PIN: the release has no single ds.xml asset, so this URL cannot work
-  grep -q "^curl .*ComplianceAsCode/content/releases/latest/download/ssg-ubuntu" "$CALLS"
+@test "scan: pass plus notapplicable results is compliant (exit 0, no error key)" {
+  run bash "$REPO_ROOT/scripts/compliance-scan.sh" \
+    --parse-only "$FIXDIR/results-pass.xml" --json-out "$OUT"
+  [ "$status" -eq 0 ]
+  jq -e '(.findings | length == 0) and (has("error") | not)' "$OUT"
+}
+
+@test "scan: error results are findings, keys and shapes stay" {
+  run bash "$REPO_ROOT/scripts/compliance-scan.sh" \
+    --parse-only "$FIXDIR/results-mixed.xml" --json-out "$OUT"
+  [ "$status" -eq 1 ]
+  jq -e '.source == "openscap" and (.findings | length == 2)' "$OUT"
+  jq -e '.findings | all(has("id") and has("title") and has("severity") and has("status") and has("source") and has("detail"))' "$OUT"
+  jq -e '[.findings[].id] | contains(["openscap.sshd_disable_root_login", "openscap.audit_rules_example"])' "$OUT"
+}
+
+# --- scan: datastream and profile -----------------------------------------
+
+@test "scan: runs the datastream of the running release, not the first file" {
+  local rel
+  for rel in "ubuntu 22.04 ssg-ubuntu2204-ds.xml" "ubuntu 24.04 ssg-ubuntu2404-ds.xml" "debian 12 ssg-debian12-ds.xml"; do
+    set -- $rel
+    : > "$CALLS"
+    rm -f "$CONTENT"/*
+    : > "$CONTENT/ssg-debian11-ds.xml"
+    : > "$CONTENT/ssg-debian12-ds.xml"
+    : > "$CONTENT/ssg-ubuntu2204-ds.xml"
+    : > "$CONTENT/ssg-ubuntu2404-ds.xml"
+    write_os_release "$1" "$2"
+    # debian has no CIS profile: pick one that exists there
+    if [ "$1" = "debian" ]; then scan --profile standard; else scan; fi
+    [ "$status" -eq 1 ] || { echo "case $rel: status $status: $output"; return 1; }
+    grep -q -- "/$3\$" "$CALLS" || { echo "case $rel: wrong datastream"; cat "$CALLS"; return 1; }
+  done
+}
+
+@test "scan: a release without content fails plainly and runs no scan" {
+  write_os_release ubuntu 26.04
+  : > "$CONTENT/ssg-ubuntu2204-ds.xml"
+  : > "$CONTENT/ssg-ubuntu2404-ds.xml"
+  scan
+  [ "$status" -eq 3 ]
+  jq -e '(.findings | length == 0) and (.error | test("datastream")) and (.error | test("26.04"))' "$OUT"
+  [ ! -s "$CALLS" ]
+}
+
+@test "scan: the default profile cis resolves to an existing CIS profile id" {
+  write_os_release ubuntu 24.04
+  : > "$CONTENT/ssg-ubuntu2404-ds.xml"
+  scan
+  [ "$status" -eq 1 ]
+  grep -q -- "--profile xccdf_org.ssgproject.content_profile_cis_level1_server " "$CALLS"
+}
+
+@test "scan: a short profile name and a full profile id are both accepted" {
+  write_os_release ubuntu 24.04
+  : > "$CONTENT/ssg-ubuntu2404-ds.xml"
+  scan --profile cis_level2_server
+  [ "$status" -eq 1 ]
+  grep -q -- "--profile xccdf_org.ssgproject.content_profile_cis_level2_server " "$CALLS"
+  : > "$CALLS"
+  scan --profile xccdf_org.ssgproject.content_profile_stig
+  [ "$status" -eq 1 ]
+  grep -q -- "--profile xccdf_org.ssgproject.content_profile_stig " "$CALLS"
+}
+
+@test "scan: an unknown profile fails with the available ones and runs no scan" {
+  write_os_release ubuntu 24.04
+  : > "$CONTENT/ssg-ubuntu2404-ds.xml"
+  scan --profile nosuch
+  [ "$status" -eq 3 ]
+  jq -e '(.findings | length == 0) and (.error | test("nosuch")) and (.error | test("cis_level1_server"))' "$OUT"
+  [ ! -s "$CALLS" ]
+}
+
+@test "scan: cis on a release whose content has no CIS profile fails plainly" {
+  write_os_release debian 12
+  : > "$CONTENT/ssg-debian12-ds.xml"
+  scan
+  [ "$status" -eq 3 ]
+  jq -e '(.error | test("cis")) and (.error | test("standard"))' "$OUT"
+  [ ! -s "$CALLS" ]
+}
+
+@test "scan: an error message with quotes still yields valid JSON" {
+  write_os_release ubuntu 24.04
+  : > "$CONTENT/ssg-ubuntu2404-ds.xml"
+  scan --profile 'a"b\c'
+  [ "$status" -eq 3 ]
+  jq -e '.error | test("a")' "$OUT"
+}
+
+@test "scan: an explicit datastream and profile are used as given" {
+  RESULTS_FIXTURE=results-pass.xml
+  scan --datastream "$CONTENT/ssg-ubuntu2404-ds.xml" --profile cis_level1_server
+  [ "$status" -eq 0 ]
+  grep -q -- "--profile xccdf_org.ssgproject.content_profile_cis_level1_server " "$CALLS"
+  grep -q -- "$CONTENT/ssg-ubuntu2404-ds.xml" "$CALLS"
+}
+
+# --- installer ---------------------------------------------------------------
+
+@test "install: Ubuntu 24.04 installs scanner and ssg-debderived, downloads nothing" {
+  write_os_release ubuntu 24.04
+  : > "$CONTENT/ssg-ubuntu2404-ds.xml"
+  DEB_LISTING="$FIXDIR/deb-list-ubuntu.txt"
+  run_install
+  [ "$status" -eq 0 ]
+  grep -q "apt-get install -y openscap-scanner ssg-debderived" "$CALLS"
+  run grep -q libopenscap8 "$CALLS"
+  [ "$status" -ne 0 ]
+  run grep -q "^curl" "$CALLS"
+  [ "$status" -ne 0 ]
+}
+
+@test "install: Debian 12 takes ssg-debian" {
+  write_os_release debian 12
+  : > "$CONTENT/ssg-debian12-ds.xml"
+  DEB_LISTING="$FIXDIR/deb-list-debian.txt"
+  run_install
+  [ "$status" -eq 0 ]
+  grep -q "apt-get install -y openscap-scanner ssg-debian" "$CALLS"
+}
+
+@test "install: a release without content in the package exits 1 and installs nothing" {
+  local rel
+  for rel in "ubuntu 26.04 deb-list-ubuntu.txt" "debian 13 deb-list-debian.txt"; do
+    set -- $rel
+    : > "$CALLS"
+    write_os_release "$1" "$2"
+    DEB_LISTING="$FIXDIR/$3"
+    run_install
+    [ "$status" -eq 1 ] || { echo "case $rel: status $status"; return 1; }
+    [[ "$output" == *"$2"* ]] || { echo "case $rel: release not named: $output"; return 1; }
+    run grep -q "apt-get install" "$CALLS"
+    [ "$status" -ne 0 ] || { echo "case $rel: installed something"; return 1; }
+    run grep -q "^curl" "$CALLS"
+    [ "$status" -ne 0 ] || { echo "case $rel: downloaded something"; return 1; }
+  done
+}
+
+@test "install: no scanner package for the release exits 1 and installs nothing" {
+  write_os_release ubuntu 24.04
+  DEB_LISTING="$FIXDIR/deb-list-ubuntu.txt"
+  NO_CANDIDATE="openscap-scanner openscap-utils libopenscap8"
+  run_install
+  [ "$status" -eq 1 ]
+  run grep -q "apt-get install" "$CALLS"
+  [ "$status" -ne 0 ]
+}
+
+@test "install: a distribution without packaged content exits 1 and installs nothing" {
+  write_os_release linuxmint 22
+  DEB_LISTING="$FIXDIR/deb-list-ubuntu.txt"
+  run_install
+  [ "$status" -eq 1 ]
+  run grep -q "apt-get install" "$CALLS"
+  [ "$status" -ne 0 ]
 }
