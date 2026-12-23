@@ -131,9 +131,19 @@ require explicit confirmation, then polkit (`SetSettings`), and are
 |-------|------|---------|----------------|
 | Automatic security updates | bool | on | writes `/etc/apt/apt.conf.d/20auto-upgrades` (1/0) |
 | Timer schedule | daily-07:00 / weekly-sun-03:00 | daily-07:00 | systemd drop-in override for security-check.timer |
-| Mail recipient | string | empty | `CHKROOTKIT_MAIL_TO` in `/etc/linux-setup/security.env` |
+| Mail recipient | empty or one e-mail address | empty | `CHKROOTKIT_MAIL_TO` in `/etc/linux-setup/security.env` |
 | Process allowlist | list of paths/comms | [] | merged into verify-processes.sh allowlist |
 | Expected listeners | list of comms | [] | merged into the expected listener set |
+
+The mail recipient is empty (no mail) or one e-mail address: ASCII letters,
+digits, `.`, `_`, `+` and `-` before exactly one `@` (the first a letter or
+digit, no empty part between dots), then a domain of ASCII letters, digits
+and `-` in labels joined by single dots; at most 64 characters before the
+`@` and 254 in all. Any other value is refused. A stored value that does
+not pass, from an earlier version or edited by hand, is read as empty;
+`harden` does not write it into `security.env` but empties
+`CHKROOTKIT_MAIL_TO` there, so no mail goes out, and reports the finding
+`settings.mail_recipient_invalid` until the recipient is set again.
 
 CLI equivalent: `linux-setup config list|get|set` (user-level).
 
@@ -141,12 +151,18 @@ CLI equivalent: `linux-setup config list|get|set` (user-level).
 
 1. **Preview** — read-only `Preview` returns the plan (packages, config
    writes with create/update/unchanged, services, firewall per profile).
+   An action can carry a note in words, shown on its own line: the SSH
+   baseline's drop-in says that it switches off password login and root
+   login over SSH, and that key login as a user other than root must work
+   before applying.
 2. **Report + consent** — the plan is shown; nothing is applied before an
    explicit click on *Apply changes*.
 3. **Authentication** — polkit (`org.astrapi.linux-setup.manage`,
    `auth_admin_keep`) authorizes the caller.
 4. **Plan binding** — the daemon remembers the previewed plan hash per
-   caller; `Harden` refuses if the plan changed since consent.
+   caller; `Harden` refuses if the plan changed since consent. Only a plan
+   binds: a preview that returned an error keeps no binding (and ends an
+   earlier one), and `Harden` refuses when it cannot compute the plan.
 5. **Outcome report** — after the run: what was applied, status, findings.
 
 ## 🔌 D-Bus interface (overview)

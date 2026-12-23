@@ -375,7 +375,9 @@ class MainWindow(QtWidgets.QWidget):
         if not ok or not item:
             return
         name = item.rsplit("/", 1)[-1]
-        # Derive the target from the backup name (<name>_<timestamp>).
+        # Derive the target from the backup name (<name>_<timestamp>). Each
+        # target is one of BACKED_UP_FILES in scripts/common.sh, the only
+        # files rollback.sh restores.
         base = name.rsplit("_", 2)[0]
         targets = {
             "sshd_config": "/etc/ssh/sshd_config",
@@ -423,8 +425,9 @@ class MainWindow(QtWidgets.QWidget):
         asyncio.create_task(self._restore_backup(name, target))
 
     async def _restore_backup(self, item, target):
+        # rollback.sh takes the backup by its name as --list prints it.
         try:
-            result = await self.client.restore_backup(f"/var/backups/linux-setup/{item}", target)
+            result = await self.client.restore_backup(item, target)
         except Exception as e:
             self.display_error(f"Restore failed: {e}")
             return
