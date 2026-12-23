@@ -124,10 +124,11 @@ plant() {
 @test "install-auditd.sh removes the file its older version wrote" {
   plant /etc/audit/rules.d/99-linux-setup.rules
   run_installer install-auditd.sh
+  local log="$output"
   sudo test -f /etc/audit/rules.d/linux-setup.rules
   run sudo test -f /etc/audit/rules.d/99-linux-setup.rules
   [ "$status" -ne 0 ]
-  [[ "$output" == *"99-linux-setup.rules"* ]]
+  [[ "$log" == *"Removed /etc/audit/rules.d/99-linux-setup.rules"* ]]
 }
 
 @test "harden removes the audit rules file an older install-auditd.sh wrote" {
@@ -166,10 +167,11 @@ plant() {
 @test "install-falco.sh removes the underscore file an older version wrote and says so" {
   plant /etc/falco/falco_rules_local.yaml
   run_installer install-falco.sh
+  local log="$output"
   run sudo test -f /etc/falco/falco_rules_local.yaml
   [ "$status" -ne 0 ]
   cmp "$REPO_ROOT/security/config/falco_rules_local.yaml" /etc/falco/falco_rules.local.yaml
-  [[ "$output" == *"falco_rules_local.yaml"* ]]
+  [[ "$log" == *"Removed /etc/falco/falco_rules_local.yaml"* ]]
 }
 
 @test "install-falco.sh restarts Falco after it deployed the rules" {
