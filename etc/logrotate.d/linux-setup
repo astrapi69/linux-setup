@@ -9,13 +9,14 @@
     create 0644 root root
 }
 
-# Run log and run JSON, one pair per provision-security.sh run. Each name
-# carries its own timestamp and is never written again, so rotating would
-# only rename it: "rotate 0" removes a file about a month after logrotate
-# first saw it. The period is long on purpose: the backend reads the
-# newest JSON, so it should outlive a gap between two harden runs.
+# Run log, run JSON and run report, one set per provision-security.sh run.
+# Each name carries its own timestamp and is never written again, so
+# rotating would only rename it: "rotate 0" removes a file about a month
+# after logrotate first saw it. The period is long on purpose: the backend
+# reads the newest JSON, so it should outlive a gap between two harden runs.
 /var/log/linux-setup/provision-security_*.log
-/var/log/linux-setup/provision-security_*.json {
+/var/log/linux-setup/provision-security_*.json
+/var/log/linux-setup/provision-security_*.md {
     monthly
     rotate 0
     missingok
