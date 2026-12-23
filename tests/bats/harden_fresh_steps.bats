@@ -12,7 +12,6 @@
 #   or when there is none.
 # - Lynis and chkrootkit: a harden run never scans; an audit runs both, a
 #   quick audit leaves chkrootkit out.
-# PIN marks what harden does today and the change of issue #151 turns.
 # Runs as root on the disposable CI runner with a stubbed PATH; skipped
 # everywhere else, because harden installs below /etc and /usr/local/lib.
 
@@ -141,7 +140,8 @@ finding() {
   touch -d '10 days ago' "$LISTS/deb.example.org_dists_stable_InRelease"
   harden
   [ "$status" -eq 0 ]
-  [ "$(apt_sequence)" = "update install" ] # PIN: apt update runs whatever the age of the lists
+  [ "$(apt_sequence)" = "install" ]
+  [[ "$output" == *"apt update skipped: the package lists are 60 minutes old"* ]]
 }
 
 @test "harden with an update stamp seven hours old next to a list of now" {
@@ -164,7 +164,7 @@ finding() {
   touch -d '1 hour ago' "$LISTS/deb.example.org_dists_stable_InRelease"
   harden
   [ "$status" -eq 0 ]
-  [ "$(apt_sequence)" = "update install" ] # PIN: apt update runs whatever the age of the lists
+  [ "$(apt_sequence)" = "install" ]
 }
 
 @test "harden without an update stamp and without lists" {
@@ -182,17 +182,24 @@ finding() {
 
 @test "harden with an update stamp two hours old, against a limit of one and of three hours" {
   touch -d '2 hours ago' "$STAMP"
-  local limit expected
+  local limit expected said
   for limit in 3600 10800; do
     : > "$CALLS"
     LIMIT="$limit" harden
     [ "$status" -eq 0 ]
     case "$limit" in
-      3600) expected="update install" ;;
-      10800) expected="update install" ;; # PIN: the limit is not read, apt update runs
+      3600)
+        expected="update install"
+        said="apt update runs: the package lists are 120 minutes old, the limit is 1 hour"
+        ;;
+      10800)
+        expected="install"
+        said="apt update skipped: the package lists are 120 minutes old, the limit is 3 hours"
+        ;;
     esac
     echo "limit $limit: $(apt_sequence)"
     [ "$(apt_sequence)" = "$expected" ]
+    [[ "$output" == *"$said"* ]]
   done
 }
 
@@ -200,16 +207,19 @@ finding() {
   touch -d '1 hour ago' "$STAMP"
   echo 1 > "$STUB/apt.install.failures"
   harden
-  [ "$status" -ne 0 ] # PIN: a failed install ends the run
-  [ "$(apt_sequence)" = "update install" ] # PIN: no second update and no second install
+  [ "$status" -eq 0 ]
+  # The lists may lack a package: one update, then the install again.
+  [ "$(apt_sequence)" = "install update install" ]
+  [[ "$output" == *"apt install failed with package lists that were not updated"* ]]
 }
 
 @test "harden with a fresh update stamp whose install fails twice" {
   touch -d '1 hour ago' "$STAMP"
   echo 2 > "$STUB/apt.install.failures"
   harden
+  # The second failure ends the run as a failed install always did.
   [ "$status" -ne 0 ]
-  [ "$(apt_sequence)" = "update install" ] # PIN: the update comes first, the install once
+  [ "$(apt_sequence)" = "install update install" ]
 }
 
 @test "harden with an old update stamp whose install fails once" {
@@ -227,9 +237,18 @@ finding() {
   harden
   [ "$status" -eq 0 ]
   [ -n "$RUN_JSON" ]
-  [ "$(calls '^lynis ')" -eq 1 ] # PIN: harden runs Lynis
-  [ "$(calls '^chkrootkit')" -eq 1 ] # PIN: harden runs chkrootkit
-  [ "$(finding scan.not_run_in_harden | jq 'length')" -eq 0 ] # PIN: no word about the scanners
+  [ "$(calls '^lynis ')" -eq 0 ]
+  [ "$(calls '^chkrootkit')" -eq 0 ]
+  [ "$(calls '^timeout ')" -eq 0 ]
+  # The run says so, in its output and among its findings, and names audit:
+  # without it, a harden run would just show fewer findings than before.
+  [[ "$output" == *"Lynis and chkrootkit do not run in harden"* ]]
+  local note
+  note="$(finding scan.not_run_in_harden)"
+  [ "$(jq 'length' <<<"$note")" -eq 1 ]
+  [ "$(jq -r '.[0].severity' <<<"$note")" = "info" ]
+  [ "$(jq -r '.[0].status' <<<"$note")" = "ok" ]
+  [[ "$(jq -r '.[0].title' <<<"$note")" == *audit* ]]
   # The fast look at the run's own result stays.
   [ "$(calls '^verify-baseline ')" -eq 1 ]
   [ "$(calls '^verify-processes ')" -eq 1 ]
@@ -241,8 +260,9 @@ finding() {
   [ "$status" -eq 0 ]
   [ -n "$RUN_JSON" ]
   [ "$(calls '^lynis audit system')" -eq 1 ]
-  [ "$(calls '^timeout 120 chkrootkit')" -eq 0 ] # PIN: an audit runs no chkrootkit
-  [ "$(calls '^chkrootkit')" -eq 0 ] # PIN: an audit runs no chkrootkit
+  # chkrootkit runs bounded: its chkdirs can block (issue #147).
+  [ "$(calls '^timeout 120 chkrootkit$')" -eq 1 ]
+  [ "$(calls '^chkrootkit')" -eq 1 ]
   [ "$(finding scan.not_run_in_harden | jq 'length')" -eq 0 ]
   [ "$(calls '^verify-baseline ')" -eq 1 ]
   [ "$(calls '^verify-processes ')" -eq 1 ]
@@ -281,7 +301,8 @@ finding() {
   touch -d '1 hour ago' "$RK_DAT"
   harden
   [ "$status" -eq 0 ]
-  [ "$(calls '^rkhunter --propupd')" -eq 1 ] # PIN: propupd runs on every harden
+  [ "$(calls '^rkhunter --propupd')" -eq 0 ]
+  [[ "$output" == *"rkhunter --propupd skipped: no package changed since the last one"* ]]
 }
 
 @test "harden with dpkg's status file newer than the property database" {

@@ -106,7 +106,9 @@ plan_actions_of() {
   run jq -r '[.actions[] | select((.target | test("lynis|chkrootkit"))
               and .type != "package" and .action != "not-run")] | length' "$PLAN"
   [ "$output" = "0" ]
-  [ "$(plan_actions_of scan)" = "" ] # PIN: the plan does not say that harden leaves the scans to audit
-  [ "$(plan_actions_of package-lists)" = "" ] # PIN: the plan does not name apt update
-  [ "$(plan_actions_of database | grep -c rkhunter || true)" = "0" ] # PIN: the plan does not name rkhunter --propupd
+  [ "$(plan_actions_of scan)" = "$(printf 'not-run lynis\nnot-run chkrootkit')" ]
+  [ "$(plan_actions_of package-lists)" = "conditional apt update" ]
+  run jq -r '.actions[] | select(.type == "package-lists") | .detail' "$PLAN"
+  [[ "$output" == *"older than 6 hours"* ]]
+  [ "$(plan_actions_of database | grep rkhunter)" = "conditional rkhunter-properties" ]
 }

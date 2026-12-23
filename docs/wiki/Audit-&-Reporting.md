@@ -7,7 +7,7 @@ gets the full detection stack with one command:
 
 | Installed by harden | Produces findings |
 |---------------------|-------------------|
-| lynis | `lynis.*` (audit warnings/suggestions) |
+| lynis | `lynis.*` (audit warnings/suggestions; in `audit` only) |
 | Falco + local rules | runtime alerts (rules validated by verify) |
 | AIDE + baseline + weekly timer | `aide.*` (integrity changes, missing DB) |
 | sysctl baseline (dev-sec) | `sysctl.*` (deviations from the baseline) |
@@ -18,7 +18,10 @@ gets the full detection stack with one command:
 | USBGuard (opt-in installer) | `usbguard.*` (installed but not running) |
 | OpenSCAP (opt-in installer) | `openscap.*` (failed compliance rules) |
 
-Checks run in **audit/harden modes**, in the **daily timer**
+Checks run in **audit/harden modes** (the scanners, Lynis and chkrootkit,
+in **audit** only: a harden run records `scan.not_run_in_harden` instead,
+see [What harden skips, and what always runs fresh](Hardening-Guide.md#what-harden-skips-and-what-always-runs-fresh)),
+in the **daily timer**
 (`security-check.service` → verify-security.sh → the full JSON check
 set), and on demand via GUI buttons / CLI subcommands. All findings
 share the schema below and flow into `latest.md`, the GUI cards and the
@@ -47,7 +50,7 @@ xdg-open ~/linux-setup-report/latest.md
 
 All findings share the schema `id`, `title`, `severity`, `status`, `source`.
 Sources: `lynis`, `processes`, `ufw`, `sysctl`, `ssh`, `updates`, `apparmor`,
-`usbguard`, `aide`, `openscap`.
+`usbguard`, `aide`, `openscap`, `scan`.
 
 ```bash
 jq '.findings[] | {id, title, severity, source}' /var/log/linux-setup/provision-security_*.json

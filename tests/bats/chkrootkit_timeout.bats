@@ -5,9 +5,11 @@ setup() {
   REPO_ROOT="$(cd "$BATS_TEST_DIRNAME/../.." && pwd)"
 }
 
-@test "harden runs chkrootkit under timeout" {
-  run grep -A1 "Quick chkrootkit run" "$REPO_ROOT/scripts/provision-security.sh"
-  [[ "$output" == *"timeout"* ]]
+@test "an audit runs chkrootkit under timeout" {
+  # harden runs no chkrootkit since issue #151; harden_fresh_steps.bats runs
+  # the audit and finds the call under timeout 120.
+  run grep -A1 "Running chkrootkit" "$REPO_ROOT/scripts/provision-security.sh"
+  [[ "$output" == *"timeout 120 chkrootkit"* ]]
 }
 
 @test "daily cron runs chkrootkit under timeout" {
