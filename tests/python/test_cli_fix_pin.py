@@ -6,16 +6,12 @@ provision-security.sh. GREEN after the fix commit.
 """
 
 import sys
-from pathlib import Path
 
-REPO_ROOT = Path(__file__).resolve().parents[2]
-sys.path.insert(0, str(REPO_ROOT / "backend"))
-
-import linux_setup_cli  # noqa: E402
+from backend import linux_setup_cli
 
 
 def _isolate_dirs(tmp_path, monkeypatch):
-    import linux_setup_backend as backend
+    from backend import linux_setup_backend as backend
     monkeypatch.setattr(backend, "LOG_BASE", str(tmp_path / "log"))
     monkeypatch.setattr(backend, "REPORT_DIR", str(tmp_path / "reports"))
     monkeypatch.setattr(backend, "STATE_DIR", str(tmp_path / "state"))
@@ -27,7 +23,7 @@ def test_cli_fix_passes_fix_id(tmp_path, monkeypatch):
     argv_file = tmp_path / "argv.txt"
     monkeypatch.setenv("LS_TEST_ARGV_FILE", str(argv_file))
 
-    import linux_setup_backend as backend
+    from backend import linux_setup_backend as backend
 
     fake_backend = tmp_path / "backend" / "linux_setup_backend.py"
     fake_backend.parent.mkdir(parents=True, exist_ok=True)

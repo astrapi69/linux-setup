@@ -38,6 +38,13 @@ if [[ "$MODE" != "plan" ]]; then
   [[ ${EUID:-$(id -u)} -eq 0 ]] || die "Run as root: sudo bash $0"
 fi
 
+# A profile is a name, never a path (is_profile_name in common.sh), checked
+# before the run writes anything. Whether security/profiles has its file is
+# checked where the profile is read (Unknown profile).
+if ! is_profile_name "$PROFILE"; then
+  die "Not a profile name (available: desktop, server, minimal)"
+fi
+
 LOG_DIR="/var/log/linux-setup"
 TS="$(date +%F_%H%M%S)"
 LOG_FILE="$LOG_DIR/provision-security_${TS}.log"
@@ -695,8 +702,17 @@ EOF
     # checkout.
     log "Running from the installed tree $LS_BASE: its files stay as installed"
   else
-    install -d -m 0755 -o root -g root "$LS_BASE/backend"
-    install -m 0644 -o root -g root "${REPO_ROOT}/backend/"*.py "$LS_BASE/backend/"
+    # The backend is a package tree (issue #146): every directory, python
+    # file and interface XML below backend/, root-owned, without the
+    # byte-code caches a python run leaves in the checkout.
+    (cd "${REPO_ROOT}/backend" && find . -name __pycache__ -prune -o -type d -print0) |
+      while IFS= read -r -d '' ls_dir; do
+        install -d -m 0755 -o root -g root "$LS_BASE/backend/${ls_dir#./}"
+      done
+    (cd "${REPO_ROOT}/backend" && find . -name __pycache__ -prune -o -type f \( -name '*.py' -o -name '*.xml' \) -print0) |
+      while IFS= read -r -d '' ls_file; do
+        install -m 0644 -o root -g root "${REPO_ROOT}/backend/$ls_file" "$LS_BASE/backend/${ls_file#./}"
+      done
     # Full scripts + security trees: the installed backend resolves them
     # relative to its own location (issue #120).
     install -d -m 0755 -o root -g root "$LS_BASE/scripts" "$LS_BASE/security"

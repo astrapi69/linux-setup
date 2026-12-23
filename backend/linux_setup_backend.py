@@ -7,6 +7,25 @@ STATE_DIR  = "/var/lib/linux-setup/state"     # backend-owned
 FIX_NOT_REPORTED = "the script did not report the fix as applied"
 # Optional: per-user copies can be added later
 
+# A profile is a name, never a path: 1 to 64 ASCII letters, digits, "_" and
+# "-", the first a letter or digit. provision-security.sh reads
+# security/profiles/<name>.conf of its own tree and refuses a name without
+# that file. The same rule for the scripts: is_profile_name in
+# scripts/common.sh.
+PROFILE_NAME_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}")
+PROFILE_NAME_ERROR = "not a profile name; a profile is the name of a file in security/profiles"
+
+
+def check_profile_name(profile):
+    """Return profile when it is a profile name; raise ValueError otherwise.
+
+    The message does not repeat the value.
+    """
+    if not isinstance(profile, str) or PROFILE_NAME_RE.fullmatch(profile) is None:
+        raise ValueError(PROFILE_NAME_ERROR)
+    return profile
+
+
 def _ts():
     return datetime.datetime.now(datetime.timezone.utc).isoformat()
 
@@ -35,8 +54,11 @@ def run_plan(profile: str = "desktop"):
     """Read-only preview of what harden would do (issue #86).
 
     Runs provision-security.sh plan (no root needed) and returns the
-    parsed action plan. Never raises; errors come back as {"error": ...}.
+    parsed action plan. A profile that is not a profile name raises
+    ValueError before anything runs (check_profile_name); otherwise this
+    never raises, errors come back as {"error": ...}.
     """
+    check_profile_name(profile)
     script = pathlib.Path(__file__).resolve().parents[1] / "scripts" / "provision-security.sh"
     if not script.exists():
         return {"error": "provision-security.sh not found", "actions": []}
@@ -255,7 +277,13 @@ def run_provision(mode: str, profile: str = "", quick: bool=False, extra_env=Non
     """
     Calls scripts/provision-security.sh with proper flags.
     Returns (ok, meta_dict)
+
+    In fix mode `profile` is the fix id. In every other mode it is a
+    profile name, or "" for the script's default; anything else raises
+    ValueError before anything runs (check_profile_name).
     """
+    if mode != "fix" and profile:
+        check_profile_name(profile)
     _ensure_dirs()
     ts = datetime.datetime.now().strftime("%Y-%m-%d_%H%M%S")
     log_file  = os.path.join(LOG_BASE, f"provision-security_{ts}.log")

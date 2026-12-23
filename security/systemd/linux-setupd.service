@@ -5,7 +5,10 @@ Requires=dbus.service
 
 [Service]
 Type=simple
-ExecStart=/usr/local/lib/linux-setup/venv/bin/python /usr/local/lib/linux-setup/backend/linux_setupd.py
+# The daemon is the module backend.linux_setupd of the installed tree:
+# python's -m puts the working directory first on sys.path.
+WorkingDirectory=/usr/local/lib/linux-setup
+ExecStart=/usr/local/lib/linux-setup/venv/bin/python -m backend.linux_setupd
 Restart=on-failure
 RestartSec=5
 User=root

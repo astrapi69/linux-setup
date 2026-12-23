@@ -1,13 +1,11 @@
 """Tests for issue #130: report ownership and caller-home reports."""
 
-import sys
 from pathlib import Path
 
-REPO_ROOT = Path(__file__).resolve().parents[2]
-sys.path.insert(0, str(REPO_ROOT / "backend"))
+from backend import linux_setup_backend as backend
+from backend import linux_setupd
 
-import linux_setup_backend as backend  # noqa: E402
-import linux_setupd  # noqa: E402
+REPO_ROOT = Path(__file__).resolve().parents[2]
 
 
 def test_run_provision_passes_extra_env(monkeypatch, tmp_path):

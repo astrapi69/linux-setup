@@ -11,7 +11,8 @@ poetry install --with gui
 poetry run linux-setup-gui      # or: make gui
 ```
 
-(Alternative venv: `pip install PySide6 dbus-next qasync`, then `python gui/app.py`.)
+(Alternative venv: `pip install PySide6 dbus-next qasync`, then `python -m gui.app` from the
+repository root; `gui` and `backend` are packages and are imported from there.)
 
 ## 🪟 Window layout
 
@@ -156,9 +157,11 @@ Guarded (polkit): `Audit`, `Harden` (plan-bound), `Fix`, `RestoreBackup`,
 installed and started by `harden` (issue #108). Manual start (root):
 
 ```bash
-sudo /usr/local/lib/linux-setup/venv/bin/python \
-  /usr/local/lib/linux-setup/backend/linux_setupd.py
+cd /usr/local/lib/linux-setup && sudo venv/bin/python -m backend.linux_setupd
 ```
+
+The daemon is the module `backend.linux_setupd` of the installed tree, started there as the
+unit `linux-setupd.service` does (`WorkingDirectory=/usr/local/lib/linux-setup`).
 
 Check: `systemctl status linux-setupd.service`.
 

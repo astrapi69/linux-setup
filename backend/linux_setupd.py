@@ -8,19 +8,20 @@ import subprocess
 from dbus_next import Message
 from dbus_next.errors import DBusError
 from dbus_next.service import ServiceInterface, method
-from linux_setup_backend import (
+from .linux_setup_backend import (
     run_provision, get_latest, run_plan, run_process_check,
     run_aide_check, run_compliance_scan, list_backups, restore_backup,
-    apply_system_setting, read_backup,
+    apply_system_setting, read_backup, check_profile_name,
 )
-import auth
-import settings
+from . import auth
+from . import settings
 
 SERVICE = "org.astrapi.LinuxSetup1"
 OBJ_PATH = "/org/astrapi/LinuxSetup1"
 IFACE = "org.astrapi.LinuxSetup1"
 VERSION = "0.1.0"
 PLAN_CHANGED = "org.astrapi.LinuxSetup1.Error.PlanChanged"
+INVALID_ARGS = "org.freedesktop.DBus.Error.InvalidArgs"
 
 UNIT = "linux-setupd.service"
 # Time for the reply of the method to leave before the restart is asked for.
@@ -28,6 +29,17 @@ RESTART_DELAY_SEC = 2.0
 
 def _plan_hash(plan):
     return hashlib.sha256(json.dumps(plan, sort_keys=True).encode("utf-8")).hexdigest()
+
+def _profile_arg(profile):
+    """The profile argument of a method, checked before anything uses it.
+
+    A value that is not a profile name ends the call with InvalidArgs; the
+    error text does not repeat the value.
+    """
+    try:
+        return check_profile_name(profile)
+    except ValueError as e:
+        raise DBusError(INVALID_ARGS, str(e)) from None
 
 def _restart_self():
     """Ask systemd to restart this service, without waiting for it.
@@ -63,6 +75,7 @@ class LinuxSetupService(ServiceInterface):
     @method()
     async def Preview(self, profile: 's') -> 's':
         # Read-only plan for the consent flow (issue #86): no polkit needed.
+        profile = _profile_arg(profile)
         plan = run_plan(profile)
         sender = auth.current_sender.get()
         if sender is not None:
@@ -105,6 +118,7 @@ class LinuxSetupService(ServiceInterface):
 
     @method()
     async def Audit(self, profile: 's', quick: 'b') -> 's':
+        profile = _profile_arg(profile)
         await auth.require_authorization(self.bus)
         ok, meta = run_provision("audit", profile=profile, quick=bool(quick),
                                  extra_env=await self._caller_env())
@@ -112,6 +126,7 @@ class LinuxSetupService(ServiceInterface):
 
     @method()
     async def Harden(self, profile: 's') -> 's':
+        profile = _profile_arg(profile)
         await auth.require_authorization(self.bus)
         # Consent binding (issue #86): apply only the exact previewed plan.
         sender = auth.current_sender.get()
