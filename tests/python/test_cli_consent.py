@@ -6,14 +6,10 @@ non-interactive runs (pipes, CI) and --yes proceed without prompting.
 
 import json
 import sys
-from pathlib import Path
 
 import pytest
 
-REPO_ROOT = Path(__file__).resolve().parents[2]
-sys.path.insert(0, str(REPO_ROOT / "backend"))
-
-import linux_setup_cli as cli  # noqa: E402
+from backend import linux_setup_cli as cli
 
 PLAN = {
     "mode": "plan",

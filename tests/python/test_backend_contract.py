@@ -7,13 +7,8 @@ like the real one, so no real provisioning runs here.
 
 import json
 import os
-import sys
-from pathlib import Path
 
-REPO_ROOT = Path(__file__).resolve().parents[2]
-sys.path.insert(0, str(REPO_ROOT / "backend"))
-
-import linux_setup_backend as backend  # noqa: E402
+from backend import linux_setup_backend as backend
 
 FINDINGS_DOC = {
     "findings": [

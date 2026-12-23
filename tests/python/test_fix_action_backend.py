@@ -11,15 +11,10 @@ script runs in tests/bats/fix_through_backend.bats.
 import json
 import os
 import pwd
-import sys
-from pathlib import Path
 
 import pytest
 
-REPO_ROOT = Path(__file__).resolve().parents[2]
-sys.path.insert(0, str(REPO_ROOT / "backend"))
-
-import linux_setup_backend as backend  # noqa: E402
+from backend import linux_setup_backend as backend
 
 RUN_JSON_NAME = "provision-security_2026-01-01_000000.json"
 

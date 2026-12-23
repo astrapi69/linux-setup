@@ -284,11 +284,7 @@ class MainWindow(QtWidgets.QWidget):
     def _default_profile(self):
         # Use the configured default profile (issue #78, settings #88).
         try:
-            import sys
-            from pathlib import Path
-
-            sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "backend"))
-            import settings
+            from backend import settings
 
             return settings.user_store().get("profile.default")
         except Exception:
