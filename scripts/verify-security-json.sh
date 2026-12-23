@@ -40,7 +40,7 @@ recorded_profile="${LS_PROFILE:-}"
 if [[ -z "$recorded_profile" && -r "$LS_DEFAULTS_FILE" ]]; then
   recorded_profile="$(sed -n 's/^LS_PROFILE="\{0,1\}\([A-Za-z0-9_-]*\)"\{0,1\}$/\1/p' "$LS_DEFAULTS_FILE" | tail -n 1)"
 fi
-if [[ "$recorded_profile" =~ ^[A-Za-z0-9_-]+$ ]]; then
+if is_profile_name "$recorded_profile"; then
   recorded_profile_file="${SCRIPT_DIR}/../security/profiles/${recorded_profile}.conf"
   if [[ -f "$recorded_profile_file" ]] && grep -q '^ENABLE_FALCO=false[[:space:]]*$' "$recorded_profile_file"; then
     EXPECT_FALCO=false
@@ -522,8 +522,12 @@ doc = {
     for parts in [line.split("\t")]
     if len(parts) == 3
   ] + [
+    # Password login carries the id of the fix that switches it off
+    # (provision-security.sh fix --fix ssh.password_auth_enabled), so the
+    # GUI offers that fix for it; the other keys keep ssh.<key>.
     {
-      "id": f"ssh.{parts[0]}",
+      "id": ("ssh.password_auth_enabled" if parts[0] == "passwordauthentication"
+             else f"ssh.{parts[0]}"),
       "title": f"sshd {parts[0]}={parts[1]} (expected {parts[2]})",
       "severity": "high" if parts[0] in ("permitrootlogin", "passwordauthentication") else "medium",
       "status": "unfixed",
