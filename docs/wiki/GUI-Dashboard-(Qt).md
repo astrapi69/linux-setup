@@ -139,7 +139,9 @@ CLI equivalent: `linux-setup config list|get|set` (user-level).
 3. **Authentication** — polkit (`org.astrapi.linux-setup.manage`,
    `auth_admin_keep`) authorizes the caller.
 4. **Plan binding** — the daemon remembers the previewed plan hash per
-   caller; `Harden` refuses if the plan changed since consent.
+   caller; `Harden` refuses if the plan changed since consent. Only a plan
+   binds: a preview that returned an error keeps no binding (and ends an
+   earlier one), and `Harden` refuses when it cannot compute the plan.
 5. **Outcome report** — after the run: what was applied, status, findings.
 
 ## 🔌 D-Bus interface (overview)

@@ -2,7 +2,8 @@
 
 The daemon remembers the hash of the plan returned by Preview (per
 caller). Harden re-computes the plan and refuses to apply when there was
-no preview or the plan changed since consent (TOCTOU protection).
+no preview or the plan changed since consent (TOCTOU protection), and when
+no plan could be computed.
 """
 
 import asyncio
@@ -154,11 +155,12 @@ def test_harden_after_a_preview_without_a_plan_is_refused(svc, monkeypatch, doc)
         finally:
             auth.current_sender.reset(token)
 
-    preview, outcome = asyncio.run(run())
+    preview, (error, text) = asyncio.run(run())
     # The caller gets the document as run_plan returned it, so it can show why.
     assert json.loads(preview) == doc
-    assert outcome == ("applied", None)  # PIN: the fix refuses with PlanChanged
-    assert calls == [("harden",)]  # PIN: the fix starts no run
+    assert error == linux_setupd.PLAN_CHANGED
+    assert "no plan could be computed" in text.lower()
+    assert calls == []
 
 
 def test_harden_is_refused_when_no_plan_can_be_computed_at_harden_time(svc, monkeypatch):
@@ -176,7 +178,7 @@ def test_harden_is_refused_when_no_plan_can_be_computed_at_harden_time(svc, monk
 
     error, text = asyncio.run(run())
     assert error == linux_setupd.PLAN_CHANGED
-    assert "no matching preview" in text.lower()  # PIN: the fix says no plan could be computed
+    assert "no plan could be computed" in text.lower()
     assert calls == []
 
 
@@ -198,8 +200,7 @@ def test_a_preview_without_a_plan_ends_the_earlier_binding(svc, monkeypatch):
 
     bound_to_the_plan, after_the_failed_preview, outcome = asyncio.run(run())
     assert bound_to_the_plan == linux_setupd._plan_hash(PLAN_A)
-    # PIN: the fix keeps no binding after the failed preview (None).
-    assert after_the_failed_preview == linux_setupd._plan_hash(ERROR_SCRIPT_FAILED)  # PIN
+    assert after_the_failed_preview is None
     # The plan agreed to before the failed preview is not applied.
     assert outcome[0] == linux_setupd.PLAN_CHANGED
     assert calls == []
