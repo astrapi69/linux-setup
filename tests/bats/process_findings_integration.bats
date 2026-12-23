@@ -19,22 +19,23 @@ setup() {
   printf '#!/usr/bin/env bash\nexec "$@"\n' > "$STUB/sudo"
   chmod +x "$STUB/sudo"
 
-  # Stub verify-processes.sh: emits one fixed finding, exits 1 (findings present)
+  # Stub verify-processes.sh: emits one fixed finding, exits 1 (findings present).
+  # The path of the call log is written into the stand-in here: the script
+  # runs through sudo, which does not pass an exported variable on.
   PROC_STUB="$STUB/verify-processes-stub.sh"
-  cat > "$PROC_STUB" <<'EOF'
+  cat > "$PROC_STUB" <<EOF
 #!/usr/bin/env bash
-echo "verify-processes $*" >> "$CALLS_LOG"
+echo "verify-processes \$*" >> "$CALLS"
 out=""
-while [[ $# -gt 0 ]]; do
-  case "$1" in --json-out) out="$2"; shift 2 ;; *) shift ;; esac
+while [[ \$# -gt 0 ]]; do
+  case "\$1" in --json-out) out="\$2"; shift 2 ;; *) shift ;; esac
 done
-cat > "$out" <<'JSON'
+cat > "\$out" <<'JSON'
 {"source":"processes","checked":1,"findings":[{"id":"proc.tmp_exec","title":"Executable in world-writable directory","severity":"high","status":"unfixed","source":"processes","pid":"666","comm":"evil","exe":"/tmp/evil","detail":"fixture"}]}
 JSON
 exit 1
 EOF
   chmod +x "$PROC_STUB"
-  export CALLS_LOG="$CALLS"
 }
 
 teardown() {
@@ -97,10 +98,20 @@ report_md() {
   [ "$status" -eq 0 ]
 }
 
+@test "audit mode runs the process check" {
+  run_provision audit
+  [ "$status" -eq 0 ]
+  run grep -c "^verify-processes " "$CALLS"
+  [ "$status" -eq 0 ]
+  [ "$output" -eq 1 ]
+}
+
 @test "fix mode does not run the process check" {
   run_provision fix --fix firewall.disabled
   [ "$status" -eq 0 ]
-  ! grep -q "verify-processes" "$CALLS"
+  # The case above shows that a call of the stand-in reaches this log.
+  run grep -q "verify-processes" "$CALLS"
+  [ "$status" -eq 1 ]
 }
 
 @test "harden mode completes with process findings merged" {
