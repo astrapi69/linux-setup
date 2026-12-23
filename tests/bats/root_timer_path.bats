@@ -63,7 +63,11 @@ LS_LIB=/usr/local/lib/linux-setup/scripts
 @test "installed verify script is self-contained (common.sh next to it)" {
   run_harden
   [ "$status" -eq 0 ]
-  run sudo bash "$LS_LIB/verify-security.sh"
-  # may report findings (exit 1) but must not fail on missing library (exit 3 or source error)
-  [ "$status" -le 1 ]
+  run sudo env LS_SECURITY_REPORT="$STUB/report.json" bash "$LS_LIB/verify-security.sh"
+  # findings do not fail the audit (issue #133); a missing library does, and
+  # a run that worked leaves a report with the packages section
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"Findings summary"* ]]
+  run jq -e '.packages | has("installed")' "$STUB/report.json"
+  [ "$status" -eq 0 ]
 }

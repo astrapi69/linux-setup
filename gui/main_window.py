@@ -122,19 +122,27 @@ class MainWindow(QtWidgets.QWidget):
     async def load_latest(self):
         try:
             data = await self.client.get_latest()
-            state = data.get("state") or {}
-            findings = state.get("findings", [])
-            self.display_findings(findings)
-            self.status_label.setText(f"✅ Last run: {state.get('ts', 'unknown')} | {len(findings)} findings")
+            if data.get("error"):
+                self.display_error(f"Failed to load report: {data['error']}")
+                return
+            state = data.get("state")
+            findings = state.get("findings") if isinstance(state, dict) else None
+            if not isinstance(findings, list):
+                findings = []
+            self.display_findings(findings, findings_logic.empty_view_message(state))
+            text, good = findings_logic.last_run_status(state)
+            self.status_label.setText(("✅ " if good else "") + text)
         except Exception as e:
             self.display_error(f"Failed to load report: {e}")
 
-    def display_findings(self, findings):
+    def display_findings(self, findings, empty_message="No findings reported by this check."):
         self.clear_findings()
         self._current_findings = findings
         self._detail_labels = []
         if not findings:
-            self.findings_layout.addWidget(QtWidgets.QLabel("No security findings. System looks good! 🛡️"))
+            empty = QtWidgets.QLabel(empty_message)
+            empty.setWordWrap(True)
+            self.findings_layout.addWidget(empty)
             return
 
         for f in findings:
@@ -210,11 +218,8 @@ class MainWindow(QtWidgets.QWidget):
                 "have no automatic fix — see the Hardening Guide.",
             )
             return
-        listing = "\n".join(f"- {f['id']}: {f.get('title', '')}" for f in fixable)
         confirm = QtWidgets.QMessageBox.question(
-            self, "Apply All Fixes",
-            f"Apply {len(fixable)} fix(es) with root privileges?\n\n{listing}\n\n"
-            "Backups are created before changes; each fix is validated.",
+            self, "Apply All Fixes", consent.format_apply_all_plan(fixable),
         )
         if confirm != QtWidgets.QMessageBox.StandardButton.Yes:
             self.status_label.setText("Cancelled — nothing was changed.")
@@ -224,23 +229,26 @@ class MainWindow(QtWidgets.QWidget):
     async def _apply_fixes_loop(self, fix_ids):
         self._begin_action(f"Applying {len(fix_ids)} fix(es)")
         last_meta = {}
-        succeeded = 0
+        outcomes = []
         for fid in fix_ids:
             try:
                 meta = await self.client.fix(fid)
             except Exception as e:
-                self.append_output(f"fix {fid} FAILED: {e}")
+                outcomes.append((fid, False, f"Fix {fid} was not applied: {e}"))
+                self.append_output(outcomes[-1][2])
                 continue
             last_meta = meta
-            ok = meta.get("ok")
-            succeeded += 1 if ok else 0
-            self.append_output(f"fix {fid}: {'ok' if ok else 'failed'}")
+            applied, message = findings_logic.fix_outcome(fid, meta)
+            outcomes.append((fid, applied, message))
+            self.append_output(message)
             if meta.get("output"):
                 self.append_output(meta["output"])
-        if succeeded == 0:
-            self.display_error("All fixes failed — see the output log above.")
+        summary, any_applied = findings_logic.fix_batch_summary(outcomes)
+        if not any_applied:
+            self.display_error(summary)
             return
-        self.status_label.setText(f"✅ Applied {succeeded}/{len(fix_ids)} fix(es)")
+        all_applied = all(o[1] for o in outcomes)
+        self.status_label.setText(("✅ " if all_applied else "") + summary)
         if last_meta:
             QtCore.QTimer.singleShot(0, lambda: self._show_applied_report(last_meta))
         asyncio.create_task(self.load_latest())
@@ -264,7 +272,12 @@ class MainWindow(QtWidgets.QWidget):
         except Exception as e:
             self.display_error(f"Fix failed: {e}")
             return
-        self.status_label.setText(f"✅ Applied fix: {fix_id}")
+        applied, message = findings_logic.fix_outcome(fix_id, result)
+        self.append_output(message)
+        if not applied:
+            self.display_error(message)
+            return
+        self.status_label.setText(f"✅ {message}")
         QtCore.QTimer.singleShot(0, lambda: self._show_applied_report(result))
         asyncio.create_task(self.load_latest())  # refresh
 
@@ -439,16 +452,28 @@ class MainWindow(QtWidgets.QWidget):
         QtCore.QTimer.singleShot(0, lambda: self._confirm_harden(plan, profile))
 
     def _confirm_harden(self, plan, profile):
-        box = QtWidgets.QMessageBox(self)
-        box.setWindowTitle("Confirm system changes")
-        box.setText("Review the planned changes. Nothing has been applied yet.")
-        box.setDetailedText(consent.format_plan(plan))
-        box.setStandardButtons(
-            QtWidgets.QMessageBox.StandardButton.Ok
-            | QtWidgets.QMessageBox.StandardButton.Cancel
+        # The plan is shown in a scrollable view, visible without an extra
+        # click, so the user sees every change before agreeing (issue #86).
+        header, body = consent.harden_review_texts(plan)
+        dlg = QtWidgets.QDialog(self)
+        dlg.setWindowTitle("Confirm system changes")
+        dlg.resize(680, 480)
+        dlg_layout = QtWidgets.QVBoxLayout(dlg)
+        dlg_layout.addWidget(QtWidgets.QLabel(header))
+        plan_view = QtWidgets.QPlainTextEdit()
+        plan_view.setReadOnly(True)
+        plan_view.setPlainText(body)
+        dlg_layout.addWidget(plan_view)
+        buttons = QtWidgets.QDialogButtonBox(
+            QtWidgets.QDialogButtonBox.StandardButton.Ok
+            | QtWidgets.QDialogButtonBox.StandardButton.Cancel
         )
-        box.button(QtWidgets.QMessageBox.StandardButton.Ok).setText("Apply changes")
-        if box.exec() != QtWidgets.QMessageBox.StandardButton.Ok:
+        buttons.button(QtWidgets.QDialogButtonBox.StandardButton.Ok).setText("Apply changes")
+        buttons.accepted.connect(dlg.accept)
+        buttons.rejected.connect(dlg.reject)
+        dlg_layout.addWidget(buttons)
+        # QDialog.exec() returns 1 (Accepted) or 0 (Rejected).
+        if not dlg.exec():
             self.status_label.setText("Cancelled — nothing was changed.")
             return
         asyncio.create_task(self._apply_harden(profile))
@@ -462,8 +487,9 @@ class MainWindow(QtWidgets.QWidget):
             return
         findings = meta.get("findings", [])
         self.append_output(meta.get("output", ""))
-        self.display_findings(findings)
-        self.status_label.setText(f"✅ Harden finished: {len(findings)} findings")
+        self.display_findings(findings, findings_logic.empty_view_message(meta))
+        text, good = findings_logic.last_run_status(meta)
+        self.status_label.setText(("✅ " if good else "") + text)
         QtCore.QTimer.singleShot(0, lambda: self._show_applied_report(meta))
 
     def _show_applied_report(self, meta):
@@ -482,8 +508,9 @@ class MainWindow(QtWidgets.QWidget):
             return
         findings = meta.get("findings", [])
         self.append_output(meta.get("output", ""))
-        self.display_findings(findings)
-        self.status_label.setText(f"✅ Audit finished: {len(findings)} findings")
+        self.display_findings(findings, findings_logic.empty_view_message(meta))
+        text, good = findings_logic.last_run_status(meta)
+        self.status_label.setText(("✅ " if good else "") + text)
 
     def open_settings(self):
         from .settings_dialog import SettingsDialog
