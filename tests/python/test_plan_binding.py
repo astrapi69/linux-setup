@@ -100,3 +100,106 @@ def test_preview_hashes_are_per_caller(svc, monkeypatch):
             auth.current_sender.reset(t2)
 
     asyncio.run(run())
+
+
+# --- a consent binding exists only for a plan ---------------------------------
+# A plan is the document `provision-security.sh plan` writes:
+# {"mode": "plan", "profile": <name>, "actions": [...]}. When no plan can be
+# computed, run_plan returns an error document instead
+# (backend/linux_setup_backend.py, run_plan); its json.load of the plan file
+# returns whatever JSON the file holds.
+
+ERROR_SCRIPT_FAILED = {"error": "plan failed (rc=1)", "stderr": "Unknown profile: nope",
+                       "actions": []}
+
+NOT_A_PLAN = {
+    "script-not-found": {"error": "provision-security.sh not found", "actions": []},
+    "script-failed": ERROR_SCRIPT_FAILED,
+    "plan-file-unreadable": {"error": "Expecting value: line 1 column 1 (char 0)",
+                             "actions": []},
+    "plan-file-holds-a-list": [],
+    "plan-file-holds-null": None,
+    "plan-file-object-without-mode": {"profile": "desktop", "actions": []},
+    "plan-file-without-profile": {"mode": "plan", "actions": []},
+    "plan-file-actions-not-a-list": {"mode": "plan", "profile": "desktop", "actions": {}},
+}
+
+
+def _record_provision(monkeypatch):
+    calls = []
+    monkeypatch.setattr(linux_setupd, "run_provision",
+                        lambda *a, **k: calls.append(a) or (True, META))
+    return calls
+
+
+async def _harden_outcome(svc):
+    """("applied", None) when Harden ran, else (D-Bus error name, error text)."""
+    try:
+        await svc.Harden.__wrapped__(svc, "desktop")
+    except DBusError as e:
+        return e.type, e.text
+    return "applied", None
+
+
+@pytest.mark.parametrize("doc", list(NOT_A_PLAN.values()), ids=list(NOT_A_PLAN))
+def test_harden_after_a_preview_without_a_plan_is_refused(svc, monkeypatch, doc):
+    monkeypatch.setattr(linux_setupd, "run_plan", lambda profile: doc)
+    calls = _record_provision(monkeypatch)
+
+    async def run():
+        token = _with_sender(":1.30")
+        try:
+            preview = await svc.Preview.__wrapped__(svc, "desktop")
+            return preview, await _harden_outcome(svc)
+        finally:
+            auth.current_sender.reset(token)
+
+    preview, outcome = asyncio.run(run())
+    # The caller gets the document as run_plan returned it, so it can show why.
+    assert json.loads(preview) == doc
+    assert outcome == ("applied", None)  # PIN: the fix refuses with PlanChanged
+    assert calls == [("harden",)]  # PIN: the fix starts no run
+
+
+def test_harden_is_refused_when_no_plan_can_be_computed_at_harden_time(svc, monkeypatch):
+    plans = iter([PLAN_A, ERROR_SCRIPT_FAILED])
+    monkeypatch.setattr(linux_setupd, "run_plan", lambda profile: next(plans))
+    calls = _record_provision(monkeypatch)
+
+    async def run():
+        token = _with_sender(":1.31")
+        try:
+            await svc.Preview.__wrapped__(svc, "desktop")
+            return await _harden_outcome(svc)
+        finally:
+            auth.current_sender.reset(token)
+
+    error, text = asyncio.run(run())
+    assert error == linux_setupd.PLAN_CHANGED
+    assert "no matching preview" in text.lower()  # PIN: the fix says no plan could be computed
+    assert calls == []
+
+
+def test_a_preview_without_a_plan_ends_the_earlier_binding(svc, monkeypatch):
+    plans = iter([PLAN_A, ERROR_SCRIPT_FAILED, PLAN_A])
+    monkeypatch.setattr(linux_setupd, "run_plan", lambda profile: next(plans))
+    calls = _record_provision(monkeypatch)
+
+    async def run():
+        token = _with_sender(":1.32")
+        try:
+            await svc.Preview.__wrapped__(svc, "desktop")
+            bound_to_the_plan = svc._preview_hashes.get(":1.32")
+            await svc.Preview.__wrapped__(svc, "desktop")
+            after_the_failed_preview = svc._preview_hashes.get(":1.32")
+            return bound_to_the_plan, after_the_failed_preview, await _harden_outcome(svc)
+        finally:
+            auth.current_sender.reset(token)
+
+    bound_to_the_plan, after_the_failed_preview, outcome = asyncio.run(run())
+    assert bound_to_the_plan == linux_setupd._plan_hash(PLAN_A)
+    # PIN: the fix keeps no binding after the failed preview (None).
+    assert after_the_failed_preview == linux_setupd._plan_hash(ERROR_SCRIPT_FAILED)  # PIN
+    # The plan agreed to before the failed preview is not applied.
+    assert outcome[0] == linux_setupd.PLAN_CHANGED
+    assert calls == []
