@@ -7,6 +7,7 @@
 # Runs under sudo on the disposable CI runner with a stubbed PATH.
 
 setup() {
+  [ -n "${GITHUB_ACTIONS:-}" ] || skip "runs as root, only on the CI runner"
   REPO_ROOT="$(cd "$BATS_TEST_DIRNAME/../.." && pwd)"
   STUB="$(mktemp -d)"
   CALLS="$STUB/calls.log"
@@ -51,6 +52,9 @@ EOF
 }
 
 teardown() {
+  # ORIG is set only after setup saved the real sshd_config; without it
+  # nothing was changed and nothing may be restored.
+  [ -n "${ORIG:-}" ] || return 0
   sudo cp -a "$ORIG" /etc/ssh/sshd_config
   sudo rm -f /etc/ssh/sshd_config.bak.2026-01-01_*
   sudo rm -f /var/backups/linux-setup/sshd_config_2026-01-01_*
@@ -61,8 +65,14 @@ run_provision() {
   run sudo env PATH="$STUB:$PATH" bash "$REPO_ROOT/scripts/provision-security.sh" "$@"
 }
 
-latest_json() {
-  ls -t /var/log/linux-setup/provision-security_*.json | head -1
+# The JSON of the run that just finished, taken from that run's own output
+# (it logs "JSON:   <path>") and not from the newest file in the shared log
+# directory, which another test may have written.
+run_json() {
+  local j
+  j="$(printf '%s\n' "$output" | grep -oE '/var/log/linux-setup/provision-security_[0-9_-]+\.json' | tail -n 1)"
+  [ -n "$j" ]
+  printf '%s\n' "$j"
 }
 
 @test "SSH fix restores the original config when validation fails across a second boundary" {
@@ -76,7 +86,7 @@ latest_json() {
   run_provision fix --fix ssh.password_auth_enabled
   [ "$status" -eq 0 ]
   local j
-  j="$(latest_json)"
+  j="$(run_json)"
   run jq -r '.fix_applied' "$j"
   [ "$output" = "false" ]
   run jq -r '.fix_error' "$j"

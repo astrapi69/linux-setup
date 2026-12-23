@@ -20,7 +20,8 @@ setup() {
 }
 
 teardown() {
-  if [[ -f /etc/usbguard/rules.conf ]]; then
+  # Only the CI runner is disposable; a skipped test must not delete a real file.
+  if [ -n "${GITHUB_ACTIONS:-}" ] && [[ -f /etc/usbguard/rules.conf ]]; then
     sudo rm -f /etc/usbguard/rules.conf
   fi
   rm -rf "$STUB"
@@ -31,13 +32,17 @@ teardown() {
 }
 
 @test "harden does NOT install usbguard by default (opt-in)" {
+  [ -n "${GITHUB_ACTIONS:-}" ] || skip "runs as root, only on the CI runner"
   run sudo env PATH="$STUB:$PATH" bash "$REPO_ROOT/scripts/provision-security.sh" harden
   [ "$status" -eq 0 ]
-  ! grep "^apt install" "$CALLS" | grep -q "usbguard"
+  [ -s "$CALLS" ]
+  run bash -c 'grep "^apt install" "$1" | grep -q "usbguard"' _ "$CALLS"
+  [ "$status" -eq 1 ]
   ! grep "^apt-get install" "$CALLS" | grep -q "usbguard"
 }
 
 @test "install-usbguard installs package, generates policy, enables service" {
+  [ -n "${GITHUB_ACTIONS:-}" ] || skip "runs as root, only on the CI runner"
   printf '#!/usr/bin/env bash\necho "usbguard $*" >> "%s"\nif [ "$1" = "generate-policy" ]; then echo "allow id 1234:5678"; fi\nexit 0\n' "$CALLS" > "$STUB/usbguard"
   chmod +x "$STUB/usbguard"
   run sudo env PATH="$STUB:$PATH" bash "$REPO_ROOT/scripts/install-usbguard.sh"

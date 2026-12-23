@@ -6,7 +6,8 @@ setup() {
 }
 
 @test "provision report Next Steps no longer reference removed timers or manual updates" {
-  ! grep -q "linux-setup-audit.timer" "$REPO_ROOT/scripts/provision-security.sh"
+  run grep -q "linux-setup-audit.timer" "$REPO_ROOT/scripts/provision-security.sh"
+  [ "$status" -eq 1 ]
   ! grep -q "dpkg-reconfigure -plow unattended-upgrades" "$REPO_ROOT/scripts/provision-security.sh"
 }
 

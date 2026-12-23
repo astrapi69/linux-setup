@@ -52,7 +52,10 @@ teardown() {
 unit() { printf '%s %s %s %s\n' "$1" "$2" "$3" "$4" >> "$TABLE"; }
 
 run_verify_json() {
-  run env PATH="$STUB:$PATH" bash "$REPO_ROOT/scripts/verify-security-json.sh" --json-out "$OUT"
+  # No recorded profile: what an earlier test left in
+  # /etc/default/linux-setup must not decide whether Falco is expected.
+  run env -u LS_PROFILE PATH="$STUB:$PATH" LS_DEFAULTS_FILE="$STUB/no-defaults" \
+    bash "$REPO_ROOT/scripts/verify-security-json.sh" --json-out "$OUT"
   [ "$status" -le 1 ]
 }
 

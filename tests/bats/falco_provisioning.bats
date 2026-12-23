@@ -4,6 +4,7 @@
 # disposable CI runner with a stubbed PATH (no network, no real packages).
 
 setup() {
+  [ -n "${GITHUB_ACTIONS:-}" ] || skip "runs as root, only on the CI runner"
   REPO_ROOT="$(cd "$BATS_TEST_DIRNAME/../.." && pwd)"
   STUB="$(mktemp -d)"
   CALLS="$STUB/calls.log"
@@ -21,6 +22,7 @@ setup() {
 }
 
 teardown() {
+  [ -n "${STUB:-}" ] || return 0
   if [[ -f /etc/falco/falco_rules.local.yaml ]]; then
     sudo rm -f /etc/falco/falco_rules.local.yaml
   fi
