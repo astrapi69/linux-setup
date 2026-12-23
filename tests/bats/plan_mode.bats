@@ -93,3 +93,20 @@ run_plan() {
   run_plan --profile nope
   [ "$status" -ne 0 ]
 }
+
+# The actions of the plan in $PLAN of the type $1, as "action target" lines.
+plan_actions_of() {
+  jq -r --arg type "$1" '.actions[] | select(.type == $type) | "\(.action) \(.target)"' "$PLAN"
+}
+
+@test "plan names the steps harden runs only when needed and the scans it leaves to audit (issue #151)" {
+  run_plan
+  [ "$status" -eq 0 ]
+  # Lynis and chkrootkit are packages harden installs, never a step it runs.
+  run jq -r '[.actions[] | select((.target | test("lynis|chkrootkit"))
+              and .type != "package" and .action != "not-run")] | length' "$PLAN"
+  [ "$output" = "0" ]
+  [ "$(plan_actions_of scan)" = "" ] # PIN: the plan does not say that harden leaves the scans to audit
+  [ "$(plan_actions_of package-lists)" = "" ] # PIN: the plan does not name apt update
+  [ "$(plan_actions_of database | grep -c rkhunter || true)" = "0" ] # PIN: the plan does not name rkhunter --propupd
+}
