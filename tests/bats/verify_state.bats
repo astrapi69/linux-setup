@@ -142,5 +142,9 @@ EOF
   # a stale report from an earlier run must not make the run look good
   echo '{"findings": []}' > "$OUT"
   run env PATH="$STUB:$PATH" LS_SECURITY_REPORT="$OUT" bash "$STUB/lib/verify-security.sh"
-  [ "$status" -ne 0 ]
+  # verify-security.sh: exit 2 when the JSON script exits 0 or 1 without a
+  # fresh report; the JSON script stops at the missing common.sh.
+  [ "$status" -eq 2 ]
+  [[ "$output" == *"common.sh"* ]]
+  [[ "$output" == *"did not write a fresh report"* ]]
 }
