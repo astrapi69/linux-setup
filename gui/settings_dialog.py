@@ -8,15 +8,11 @@ old -> new and require explicit confirmation before SetSettings
 
 import asyncio
 import json
-import sys
-from pathlib import Path
 
 from PySide6 import QtWidgets, QtCore
 
-# backend/ is not a package; make its settings module importable.
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "backend"))
-import settings as settings_store  # noqa: E402
-from . import settings_logic  # noqa: E402
+from backend import settings as settings_store
+from . import settings_logic
 
 
 class SettingsDialog(QtWidgets.QDialog):

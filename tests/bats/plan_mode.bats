@@ -128,6 +128,25 @@ config_action() {
   [[ "$output" == *"Unknown profile: nope"* ]]
 }
 
+# The actions of the plan in $PLAN of the type $1, as "action target" lines.
+plan_actions_of() {
+  jq -r --arg type "$1" '.actions[] | select(.type == $type) | "\(.action) \(.target)"' "$PLAN"
+}
+
+@test "plan names the steps harden runs only when needed and the scans it leaves to audit (issue #151)" {
+  run_plan
+  [ "$status" -eq 0 ]
+  # Lynis and chkrootkit are packages harden installs, never a step it runs.
+  run jq -r '[.actions[] | select((.target | test("lynis|chkrootkit"))
+              and .type != "package" and .action != "not-run")] | length' "$PLAN"
+  [ "$output" = "0" ]
+  [ "$(plan_actions_of scan)" = "$(printf 'not-run lynis\nnot-run chkrootkit')" ]
+  [ "$(plan_actions_of package-lists)" = "conditional apt update" ]
+  run jq -r '.actions[] | select(.type == "package-lists") | .detail' "$PLAN"
+  [[ "$output" == *"older than 6 hours"* ]]
+  [ "$(plan_actions_of database | grep rkhunter)" = "conditional rkhunter-properties" ]
+}
+
 @test "plan does not stop at a UFW sysctl file it cannot read" {
   # The plan runs without root; the consent of every harden depends on it.
   local conf="$FIXTURE/ufw-sysctl.conf"

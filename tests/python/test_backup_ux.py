@@ -2,15 +2,13 @@
 
 import asyncio
 import json
-import sys
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
-REPO_ROOT = Path(__file__).resolve().parents[2]
-sys.path.insert(0, str(REPO_ROOT / "backend"))
+from backend import linux_setup_backend as backend
+from backend import linux_setupd
 
-import linux_setup_backend as backend  # noqa: E402
-import linux_setupd  # noqa: E402
+REPO_ROOT = Path(__file__).resolve().parents[2]
 
 
 def test_read_backup_returns_path_and_content(tmp_path, monkeypatch):

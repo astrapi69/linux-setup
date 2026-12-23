@@ -11,7 +11,8 @@ poetry install --with gui
 poetry run linux-setup-gui      # or: make gui
 ```
 
-(Alternative venv: `pip install PySide6 dbus-next qasync`, then `python gui/app.py`.)
+(Alternative venv: `pip install PySide6 dbus-next qasync`, then `python -m gui.app` from the
+repository root; `gui` and `backend` are packages and are imported from there.)
 
 ## 🪟 Window layout
 
@@ -27,9 +28,10 @@ poetry run linux-setup-gui      # or: make gui
 ### Run Quick Audit
 Read-only audit via the daemon (`Audit`): packages, services, Falco
 rules, sysctl/SSH baselines, automatic updates, AppArmor, AIDE database,
-plus the process snapshot check. Uses your **default profile** from
-Settings. The shell output streams into the output log; findings render
-as cards. Nothing is changed.
+plus Lynis and the process snapshot check. As a quick audit it leaves the
+chkrootkit run out; `linux-setup audit` without `--quick` runs it. Uses
+your **default profile** from Settings. The shell output streams into the
+output log; findings render as cards. Nothing is changed.
 
 ### Check Processes
 Snapshot analysis of running processes (`ProcessCheck`): executables in
@@ -64,7 +66,9 @@ Opens the backup browser:
 Full hardening with the consent flow: **Preview** (read-only plan) →
 report dialog → explicit **Apply changes** → polkit authentication →
 apply → outcome report. The daemon binds the consent to the exact
-previewed plan (refuses if the plan changed meanwhile).
+previewed plan (refuses if the plan changed meanwhile). Hardening runs no
+scanner: Lynis and chkrootkit belong to the audit, see
+[What harden skips, and what always runs fresh](Hardening-Guide.md#what-harden-skips-and-what-always-runs-fresh).
 
 ### Apply All Fixes
 Applies every **fixable** finding currently shown, sequentially:
@@ -153,9 +157,11 @@ Guarded (polkit): `Audit`, `Harden` (plan-bound), `Fix`, `RestoreBackup`,
 installed and started by `harden` (issue #108). Manual start (root):
 
 ```bash
-sudo /usr/local/lib/linux-setup/venv/bin/python \
-  /usr/local/lib/linux-setup/backend/linux_setupd.py
+cd /usr/local/lib/linux-setup && sudo venv/bin/python -m backend.linux_setupd
 ```
+
+The daemon is the module `backend.linux_setupd` of the installed tree, started there as the
+unit `linux-setupd.service` does (`WorkingDirectory=/usr/local/lib/linux-setup`).
 
 Check: `systemctl status linux-setupd.service`.
 

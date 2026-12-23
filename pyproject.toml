@@ -25,6 +25,12 @@ pytest = ">=8.0,<9"
 linux-setup-gui = "gui.app:main"
 linux-setup = "backend.linux_setup_cli:main"
 
+[tool.pytest.ini_options]
+# The tests import the packages backend and gui (and py_script) from the
+# repository root, as the entry points do (issue #146). pytest puts the
+# paths, relative to this file, first on sys.path.
+pythonpath = ["."]
+
 [build-system]
 requires = ["poetry-core>=1.7.0"]
 build-backend = "poetry.core.masonry.api"

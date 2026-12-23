@@ -4,13 +4,11 @@ Qt-free logic lives in gui/settings_logic.py (testable in CI); the dialog
 wiring is pinned via source assertions (PySide6 is not installed in CI).
 """
 
-import sys
 from pathlib import Path
 
-REPO_ROOT = Path(__file__).resolve().parents[2]
-sys.path.insert(0, str(REPO_ROOT))
+from gui import settings_logic
 
-from gui import settings_logic  # noqa: E402
+REPO_ROOT = Path(__file__).resolve().parents[2]
 
 
 def test_changed_keys_returns_only_differences():
