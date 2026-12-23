@@ -27,6 +27,26 @@ if ! command -v python3 >/dev/null 2>&1; then
   exit 3
 fi
 
+# ---------- Profile ----------
+# harden records the profile it applied as LS_PROFILE in
+# /etc/default/linux-setup, and the daily unit passes that file on as its
+# environment. A profile that leaves Falco out (ENABLE_FALCO=false in its
+# file) must not report Falco as missing or stopped. Without a recorded
+# profile, or with one that has no file here, the full set is expected.
+# LS_DEFAULTS_FILE overrides the location (test seam).
+EXPECT_FALCO=true
+LS_DEFAULTS_FILE="${LS_DEFAULTS_FILE:-/etc/default/linux-setup}"
+recorded_profile="${LS_PROFILE:-}"
+if [[ -z "$recorded_profile" && -r "$LS_DEFAULTS_FILE" ]]; then
+  recorded_profile="$(sed -n 's/^LS_PROFILE="\{0,1\}\([A-Za-z0-9_-]*\)"\{0,1\}$/\1/p' "$LS_DEFAULTS_FILE" | tail -n 1)"
+fi
+if [[ "$recorded_profile" =~ ^[A-Za-z0-9_-]+$ ]]; then
+  recorded_profile_file="${SCRIPT_DIR}/../security/profiles/${recorded_profile}.conf"
+  if [[ -f "$recorded_profile_file" ]] && grep -q '^ENABLE_FALCO=false[[:space:]]*$' "$recorded_profile_file"; then
+    EXPECT_FALCO=false
+  fi
+fi
+
 # ---------- Accumulators ----------
 ok_pkgs=()
 missing_pkgs=()
@@ -49,6 +69,10 @@ if [[ "$(pm_detect)" == "unknown" ]]; then
   err "Unsupported distro (need pacman or apt)"
 else
   for p in "${PKGS[@]}"; do
+    if [[ "$p" == "falco" && "$EXPECT_FALCO" != "true" ]]; then
+      dim "falco not expected (profile $recorded_profile)"
+      continue
+    fi
     if pkg_installed "$p"; then
       v="$(pkg_version "$p")"
       ok_pkgs+=("${p}${v:+@$v}")
@@ -71,6 +95,7 @@ echo "== Checking key binaries =="
 missing_bins=()
 ok_bins=()
 for b in "${BINARIES[@]}"; do
+  [[ "$b" == "falco" && "$EXPECT_FALCO" != "true" ]] && continue
   if command -v "$b" >/dev/null 2>&1; then ok_bins+=("$b"); ok "$b found"; else missing_bins+=("$b"); warn "$b not found in PATH"; fi
 done
 echo
@@ -130,7 +155,12 @@ done
 # first installed) when none is; masked and missing drivers are no problem.
 falco_running=0
 falco_inactive=()
-for svc in "${FALCO_SERVICES[@]}"; do
+falco_units=("${FALCO_SERVICES[@]}")
+if [[ "$EXPECT_FALCO" != "true" ]]; then
+  falco_units=()
+  dim "Falco units not expected (profile $recorded_profile)"
+fi
+for svc in "${falco_units[@]+"${falco_units[@]}"}"; do
   state="$(unit_state "$svc")"
   if [[ "$state" == "inactive" ]]; then
     falco_inactive+=("$svc")
@@ -158,7 +188,9 @@ echo
 # ---------- Falco rules validation ----------
 echo "== Validating Falco local rules =="
 RULE="/etc/falco/falco_rules.local.yaml"
-if command -v falco >/dev/null 2>&1; then
+if [[ "$EXPECT_FALCO" != "true" ]]; then
+  dim "Falco not expected (profile $recorded_profile); validation skipped"
+elif command -v falco >/dev/null 2>&1; then
   if [[ -f "$RULE" ]]; then
     if falco --validate "$RULE" >/dev/null 2>&1; then
       falco_rules_validation="ok"
@@ -505,6 +537,26 @@ doc = {
     for line in read_list("usbguard_findings.txt")
     for parts in [line.split("\t")]
     if len(parts) == 3
+  ] + [
+    # A unit that is installed and not running; masked and missing units
+    # are not in this list.
+    {
+      "id": f"service.not_running.{unit}",
+      "title": f"{unit} is installed but not running",
+      "severity": "medium" if unit.endswith(".timer") else "high",
+      "status": "unfixed",
+      "source": "services",
+    }
+    for unit in read_list("services_stopped.txt")
+  ] + [
+    {
+      "id": f"package.missing.{pkg}",
+      "title": f"{pkg} is not installed",
+      "severity": "medium",
+      "status": "unfixed",
+      "source": "packages",
+    }
+    for pkg in read_list("missing_pkgs.txt")
   ],
   "commands": {
     "install_packages": (read_str("install_cmd.txt") or None),
