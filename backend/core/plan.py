@@ -25,8 +25,12 @@ ACTION_FIELDS = {
     "target": str,
     "action": str,
 }
+# note says in words what the action means for the user (plan_add's fifth
+# argument, such as the SSH baseline's); format_plan shows it on its own
+# line.
 OPTIONAL_ACTION_FIELDS = {
     "detail": str,
+    "note": str,
 }
 
 # Field -> type of the error document; error is never empty.

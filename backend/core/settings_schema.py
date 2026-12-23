@@ -7,8 +7,9 @@ D-Bus daemon with polkit and consent (#62, #86), never directly by the GUI.
 Root-change consent is deliberately NOT a setting: preview, explicit
 consent and polkit always apply to root changes (#86).
 
-Schema: key -> {"type": ..., optional "choices", "min", "max"}.
-backend/validation/settings.py checks a value against it.
+Schema: key -> {"type": ..., optional "choices", "min", "max", "format"}.
+backend/validation/settings.py checks a value against it; the format
+"mail_address" is its is_mail_address.
 """
 
 USER_SCHEMA = {
@@ -22,7 +23,7 @@ USER_SCHEMA = {
 SYSTEM_SCHEMA = {
     "updates.auto": {"type": "bool"},
     "timer.schedule": {"type": "str", "choices": ["daily-07:00", "weekly-sun-03:00"]},
-    "mail.recipient": {"type": "str"},
+    "mail.recipient": {"type": "str", "format": "mail_address"},
     "process.allowlist": {"type": "list"},
     "listeners.expected": {"type": "list"},
 }

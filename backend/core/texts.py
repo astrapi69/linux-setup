@@ -37,6 +37,9 @@ def format_plan(plan):
         for a in groups[t]:
             detail = f" — {a['detail']}" if a.get("detail") else ""
             lines.append(f"  [{a.get('action', '?')}] {a.get('target', '?')}{detail}")
+            # What the action means for the user, in words, on its own line.
+            if a.get("note"):
+                lines.append(f"    Note: {a['note']}")
         lines.append("")
     if not groups:
         lines.append("  (nothing to do — system already matches the profile)")

@@ -11,7 +11,13 @@ FIXES = {
         "description": (
             "Disables SSH password authentication (PasswordAuthentication no) "
             "in /etc/ssh/sshd_config. A backup is created first; the config is "
-            "validated with sshd -t before reload and restored on failure."
+            "validated with sshd -t and restored on failure. sshd is reloaded "
+            "and the fix reported as applied only when the effective "
+            "configuration (sshd -T) then has password authentication off. "
+            "When another file of the sshd configuration, such as a drop-in in "
+            "/etc/ssh/sshd_config.d, keeps it on, sshd_config is restored, sshd "
+            "is not reloaded and the fix is reported as not applied, naming "
+            "that drop-in."
         ),
         "backup": True,
     },

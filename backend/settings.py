@@ -3,7 +3,9 @@
 
 The settings, their schemas and defaults are the model in
 backend/core/settings_schema.py; a value is checked by
-backend/validation/settings.py. The store keeps the values in a file.
+backend/validation/settings.py, which also holds the mail address rule
+(is_mail_address, MAIL_ADDRESS_ERROR) the backend uses where it writes the
+recipient. The store keeps the values in a file.
 """
 
 import json
@@ -13,7 +15,7 @@ from pathlib import Path
 from .core.settings_schema import (
     SYSTEM_DEFAULTS, SYSTEM_SCHEMA, USER_DEFAULTS, USER_SCHEMA,
 )
-from .validation.settings import setting_problems
+from .validation.settings import MAIL_ADDRESS_ERROR, is_mail_address, setting_problems
 
 
 def _validate(key, value, schema):

@@ -51,6 +51,28 @@ def test_a_plan_without_actions_and_details_fits_the_model(tmp_path):
                                     actions, "minimal")) == []
 
 
+def test_an_action_with_a_note_fits_the_model(tmp_path):
+    # plan_add's fifth argument, a note in words, becomes the key "note".
+    actions = tmp_path / "actions.tsv"
+    actions.write_text("config\t/etc/ssh/sshd_config.d/00-linux-setup.conf\tcreate\t/src/ssh\t"
+                       "what the change means\n"
+                       "config\t/etc/sysctl.d/99-linux-setup.conf\tcreate\t/src/sysctl\n",
+                       encoding="utf-8")
+    plan = run_writer("provision-security.sh", tmp_path / "plan.json", actions, "desktop")
+    assert plan["actions"][0]["note"] == "what the change means"
+    assert "note" not in plan["actions"][1]
+    assert plan_problems(plan) == []
+
+
+@pytest.mark.parametrize("profile", ["desktop", "server", "minimal"])
+def test_the_plan_the_backend_returns_fits_the_model(profile):
+    # The whole way: the script in plan mode (no root, changes nothing),
+    # then run_plan's reading of the file it wrote.
+    plan = backend.run_plan(profile)
+    assert "error" not in plan, plan
+    assert plan_problems(plan) == []
+
+
 # --- the backend's error documents --------------------------------------------
 
 def test_the_error_document_of_a_plan_that_failed(monkeypatch):
@@ -96,13 +118,15 @@ PLAN = {"mode": "plan", "profile": "desktop", "actions": [ACTION]}
      [Problem("plan.actions[0].target", "is empty")]),
     ({**PLAN, "actions": [ACTION, "install aide"]},
      [Problem("plan.actions[1]", "is not an object")]),
+    ({**PLAN, "actions": [{**ACTION, "note": 1}]},
+     [Problem("plan.actions[0].note", "is not a string")]),
     ({"error": "", "actions": []}, [Problem("plan.error", "is empty")]),
     ({"error": "plan failed (rc=1)"}, [Problem("plan.actions", "is missing")]),
     ({"error": "plan failed (rc=1)", "stderr": 1, "actions": []},
      [Problem("plan.stderr", "is not a string")]),
     ([ACTION], [Problem("plan", "is not an object")]),
 ], ids=["no-actions", "actions-not-a-list", "other-mode", "profile-null", "empty-target",
-        "action-not-an-object", "empty-error", "error-without-actions", "stderr-number",
+        "action-not-an-object", "note-number", "empty-error", "error-without-actions", "stderr-number",
         "not-an-object"])
 def test_a_plan_the_model_does_not_accept(plan, expected):
     assert plan_problems(plan) == expected

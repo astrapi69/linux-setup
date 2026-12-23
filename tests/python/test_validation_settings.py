@@ -10,6 +10,7 @@ import pytest
 
 from backend import settings
 from backend.core import settings_schema
+from backend.validation import settings as mail_rule
 from backend.validation.settings import setting_problems
 
 USER = settings_schema.USER_SCHEMA
@@ -35,6 +36,12 @@ SYSTEM = settings_schema.SYSTEM_SCHEMA
     (USER, "updates.auto", True, "Unknown setting: updates.auto"),
     (SYSTEM, "updates.auto", False, None),
     (SYSTEM, "mail.recipient", "", None),
+    (SYSTEM, "mail.recipient", "admin@example.org", None),
+    (SYSTEM, "mail.recipient", "admin@example.org; reboot",
+     "mail.recipient must be empty or one e-mail address"),
+    (SYSTEM, "mail.recipient", "a@b.c, d@e.f",
+     "mail.recipient must be empty or one e-mail address"),
+    (SYSTEM, "mail.recipient", 1, "mail.recipient must be a string"),
     (SYSTEM, "timer.schedule", "weekly-sun-03:00", None),
     (SYSTEM, "timer.schedule", "hourly",
      "timer.schedule must be one of ['daily-07:00', 'weekly-sun-03:00']"),
@@ -67,3 +74,10 @@ def test_the_store_uses_the_schemas_and_defaults_of_backend_core():
     assert settings.SYSTEM_SCHEMA is settings_schema.SYSTEM_SCHEMA
     assert settings.USER_DEFAULTS is settings_schema.USER_DEFAULTS
     assert settings.SYSTEM_DEFAULTS is settings_schema.SYSTEM_DEFAULTS
+
+
+def test_the_mail_address_rule_the_backend_uses_is_the_checks():
+    # linux_setup_backend writes the recipient through settings.is_mail_address
+    # and settings.MAIL_ADDRESS_ERROR; both are the check's own.
+    assert settings.is_mail_address is mail_rule.is_mail_address
+    assert settings.MAIL_ADDRESS_ERROR is mail_rule.MAIL_ADDRESS_ERROR
