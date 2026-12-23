@@ -5,12 +5,10 @@ everything else is informational and gets Details instead. The fixable
 set is documented in docs/wiki/CLI-&-Script-Reference.md.
 """
 
+from backend.core.fixes import FIXES
+
 # Fix ids implemented by provision-security.sh's fix handler.
-FIXABLE_IDS = {
-    "ssh.password_auth_enabled",
-    "firewall.disabled",
-    "lynis.KRNL-5830",
-}
+FIXABLE_IDS = set(FIXES)
 
 
 def is_fixable(finding_id):

@@ -64,12 +64,9 @@ ALLOWED = {
 
 QT = ("PySide6", "qasync")
 
-# PIN: the CLI takes its plan, outcome and fix texts from the GUI's consent
-# module (issue #146 moves them to backend/core).
 # PIN: the main window and the settings dialog read the settings store
 # directly (issue #146 moves that behind gui/backend_client.py).
 VIOLATIONS_TODAY = {
-    "backend/linux_setup_cli.py imports gui.consent (interfaces -> gui-logic)",
     "gui/main_window.py imports backend.settings (gui-widgets -> storage)",
     "gui/settings_dialog.py imports backend.settings (gui-widgets -> storage)",
 }

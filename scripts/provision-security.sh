@@ -591,8 +591,8 @@ EOF
     install -d -m 0755 -o root -g root "$LS_BASE/scripts" "$LS_BASE/security"
     cp -a "${REPO_ROOT}/scripts/." "$LS_BASE/scripts/"
     cp -a "${REPO_ROOT}/security/." "$LS_BASE/security/"
-    # gui/ completes the self-contained tree: the CLI imports gui.consent
-    # (issue #125). Qt-free modules only are imported by backend/CLI.
+    # gui/ completes the self-contained tree (issue #125). The CLI no
+    # longer imports it: its texts are backend/core's (issue #146).
     install -d -m 0755 -o root -g root "$LS_BASE/gui"
     cp -a "${REPO_ROOT}/gui/." "$LS_BASE/gui/"
     # What this script installs from below its repository root besides

@@ -21,9 +21,8 @@ if __name__ == "__main__" and not __package__:
 import argparse, json, os, subprocess, sys
 from pathlib import Path
 
-from gui.consent import format_plan, format_applied, format_fix_plan
-
 from . import settings
+from .core.texts import format_plan, format_applied, format_fix_plan
 from .linux_setup_backend import run_provision, get_latest, run_plan
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
