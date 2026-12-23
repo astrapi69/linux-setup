@@ -12,9 +12,6 @@
 # active.
 # Runs as root on the disposable CI runner; skipped everywhere else,
 # because harden installs below /etc and /usr/local/lib.
-#
-# RL-002 commit 1: the tests pin today's behaviour; the fix turns the
-# assertions marked PIN.
 
 setup() {
   [ -n "${GITHUB_ACTIONS:-}" ] || skip "runs as root, only on the CI runner"
@@ -102,38 +99,70 @@ finding() {
 @test "harden opens the port the SSH server listens on before it enables the firewall" {
   printf 'port 2222\nlistenaddress [::]:2222\nlistenaddress 0.0.0.0:2222\n' > "$STUB/sshd.T"
   provision harden
-  [ -n "$(line_of '^ufw --force enable')" ]
-  # PIN: only the OpenSSH profile (22/tcp) is allowed, whatever the port.
-  run grep "^ufw allow 2222/tcp" "$CALLS"
+  local allow enable
+  allow="$(line_of '^ufw allow 2222/tcp')"
+  enable="$(line_of '^ufw --force enable')"
+  [ -n "$allow" ]
+  [ -n "$enable" ]
+  [ "$allow" -lt "$enable" ]
+  # Nothing listens on port 22: it stays closed.
+  run grep "^ufw allow OpenSSH" "$CALLS"
   [ "$status" -ne 0 ]
-  grep -q "^ufw allow OpenSSH" "$CALLS"
+  run grep "^ufw allow 22/tcp" "$CALLS"
+  [ "$status" -ne 0 ]
 }
 
 @test "harden takes the port from a listen address that names its own" {
   printf 'port 22\nlistenaddress 192.0.2.10:2200\n' > "$STUB/sshd.T"
   provision harden
-  [ -n "$(line_of '^ufw --force enable')" ]
-  # PIN: the listen address is not looked at.
-  run grep "^ufw allow 2200/tcp" "$CALLS"
+  local allow enable
+  allow="$(line_of '^ufw allow 2200/tcp')"
+  enable="$(line_of '^ufw --force enable')"
+  [ -n "$allow" ]
+  [ -n "$enable" ]
+  [ "$allow" -lt "$enable" ]
+  run grep "^ufw allow OpenSSH" "$CALLS"
   [ "$status" -ne 0 ]
+}
+
+@test "harden allows the OpenSSH profile when sshd -T names no port" {
+  provision harden
+  local allow enable
+  allow="$(line_of '^ufw allow OpenSSH')"
+  enable="$(line_of '^ufw --force enable')"
+  [ -n "$allow" ]
+  [ -n "$enable" ]
+  [ "$allow" -lt "$enable" ]
+  [ "$(finding ufw.openssh_allowed | jq -r '.[0].status')" = "ok" ]
 }
 
 @test "harden leaves the firewall as it is when the SSH rule cannot be added" {
   touch "$STUB/ufw.allow.fails"
   provision harden
-  # PIN: the failed rule is ignored, the firewall is enabled and set to
-  # deny incoming connections anyway.
-  grep -q "^ufw --force enable" "$CALLS"
-  grep -q "^ufw default deny incoming" "$CALLS"
-  [ "$(finding firewall.ssh_rule_missing | jq 'length')" -eq 0 ]
+  run grep "^ufw --force enable" "$CALLS"
+  [ "$status" -ne 0 ]
+  run grep "^ufw default" "$CALLS"
+  [ "$status" -ne 0 ]
+  local missing
+  missing="$(finding firewall.ssh_rule_missing)"
+  [ "$(jq 'length' <<<"$missing")" -eq 1 ]
+  [ "$(jq -r '.[0].severity' <<<"$missing")" = "high" ]
+  [ "$(jq -r '.[0].status' <<<"$missing")" = "unfixed" ]
+  [ "$(finding ufw.openssh_allowed | jq 'length')" -eq 0 ]
+  [ "$(finding ufw.enabled | jq 'length')" -eq 0 ]
+  [ "$(finding firewall.disabled | jq 'length')" -eq 1 ]
 }
 
 @test "harden records the firewall as enabled only when UFW is active" {
   touch "$STUB/ufw.enable.has-no-effect"
   provision harden
-  # PIN: recorded as enabled and ok without a look at the state.
-  [ "$(finding ufw.enabled | jq -r '.[0].status')" = "ok" ]
-  [ "$(finding firewall.disabled | jq 'length')" -eq 0 ]
+  [ "$(finding ufw.enabled | jq 'length')" -eq 0 ]
+  local disabled
+  disabled="$(finding firewall.disabled)"
+  [ "$(jq 'length' <<<"$disabled")" -eq 1 ]
+  [ "$(jq -r '.[0].severity' <<<"$disabled")" = "high" ]
+  [ "$(jq -r '.[0].status' <<<"$disabled")" = "unfixed" ]
+  [ "$(jq -r '.[0].source' <<<"$disabled")" = "ufw" ]
 }
 
 @test "harden records an active firewall as enabled" {
@@ -144,41 +173,49 @@ finding() {
 
 @test "an audit records a firewall that is not active" {
   provision audit
-  # PIN: an audit says nothing about the firewall.
-  [ "$(finding firewall.disabled | jq 'length')" -eq 0 ]
-  run grep "^ufw --force enable" "$CALLS"
+  local disabled
+  disabled="$(finding firewall.disabled)"
+  [ "$(jq 'length' <<<"$disabled")" -eq 1 ]
+  [ "$(jq -r '.[0].status' <<<"$disabled")" = "unfixed" ]
+  [ "$(finding ufw.enabled | jq 'length')" -eq 0 ]
+  # An audit only asks for the state: no other call of ufw.
+  [ -n "$(line_of '^ufw status')" ]
+  run grep -v "^ufw status" <(grep "^ufw" "$CALLS")
   [ "$status" -ne 0 ]
 }
 
 @test "an audit records an active firewall as enabled" {
   touch "$STUB/ufw.active"
   provision audit
-  # PIN: an audit says nothing about the firewall.
-  [ "$(finding ufw.enabled | jq 'length')" -eq 0 ]
+  [ "$(finding ufw.enabled | jq -r '.[0].status')" = "ok" ]
   [ "$(finding firewall.disabled | jq 'length')" -eq 0 ]
 }
 
 @test "the firewall fix adds the SSH rule before it enables the firewall" {
   provision fix --fix firewall.disabled
-  [ -n "$(line_of '^ufw --force enable')" ]
-  # PIN: the fix enables UFW without any rule for SSH.
-  run grep "^ufw allow" "$CALLS"
-  [ "$status" -ne 0 ]
+  local allow enable
+  allow="$(line_of '^ufw allow OpenSSH')"
+  enable="$(line_of '^ufw --force enable')"
+  [ -n "$allow" ]
+  [ -n "$enable" ]
+  [ "$allow" -lt "$enable" ]
   [ "$(sudo jq -r '.fix_applied' "$RUN_JSON")" = "true" ]
+  [ "$(sudo jq -r '.fix_note' "$RUN_JSON")" = "UFW enabled" ]
 }
 
 @test "the firewall fix does not enable the firewall when the SSH rule cannot be added" {
   touch "$STUB/ufw.allow.fails"
   provision fix --fix firewall.disabled
-  # PIN: there is no rule that could fail, the firewall is enabled and the
-  # fix counts as applied.
-  grep -q "^ufw --force enable" "$CALLS"
-  [ "$(sudo jq -r '.fix_applied' "$RUN_JSON")" = "true" ]
+  run grep "^ufw --force enable" "$CALLS"
+  [ "$status" -ne 0 ]
+  [ "$(sudo jq -r '.fix_applied' "$RUN_JSON")" = "false" ]
+  [[ "$(sudo jq -r '.fix_error' "$RUN_JSON")" == *"rule for SSH"* ]]
 }
 
 @test "the firewall fix counts as applied only when UFW is active afterwards" {
   touch "$STUB/ufw.enable.has-no-effect"
   provision fix --fix firewall.disabled
-  # PIN: applied, although UFW is still inactive.
-  [ "$(sudo jq -r '.fix_applied' "$RUN_JSON")" = "true" ]
+  grep -q "^ufw --force enable" "$CALLS"
+  [ "$(sudo jq -r '.fix_applied' "$RUN_JSON")" = "false" ]
+  [[ "$(sudo jq -r '.fix_error' "$RUN_JSON")" == *"not active"* ]]
 }
