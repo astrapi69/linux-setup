@@ -2,7 +2,7 @@
 # scripts/common.sh
 # Shared functions for distro detection, logging, and package management.
 # Sourced by verify-security.sh and verify-security-json.sh.
-# NOTE: Does NOT set -euo pipefail on purpose — it's a library, not a
+# NOTE: Does NOT set -euo pipefail on purpose: it's a library, not a
 # standalone script. Callers set their own shell options.
 
 # Logging / output helpers
@@ -97,7 +97,7 @@ SERVICES=(
 
 BINARIES=(falco lynis rkhunter chkrootkit ufw fail2ban-client auditctl ss lsof mail)
 
-# backup_config <path> — copy a config file to the backup dir before it is
+# backup_config <path>: copy a config file to the backup dir before it is
 # changed (issue #70). Prints the created backup path; missing files are
 # skipped silently. LS_BACKUP_DIR overrides the location (test seam).
 backup_config() {
@@ -110,7 +110,7 @@ backup_config() {
   printf '%s\n' "$dst"
 }
 
-# backup_config_if_changed <path> <new-content-file> — backup_config only
+# backup_config_if_changed <path> <new-content-file>: backup_config only
 # when the file differs from what is about to replace it, so a repeated run
 # does not add one more copy of the same content. A missing file has no
 # backup either. Works as root and, through sudo, as a normal user (the
@@ -130,7 +130,7 @@ backup_config_if_changed() {
   fi
 }
 
-# backup_drop_unchanged <backup> <path> — remove a backup made before a step
+# backup_drop_unchanged <backup> <path>: remove a backup made before a step
 # when the step left <path> as it was. For steps whose result cannot be
 # compared beforehand (ufw writes its own files). An empty <backup> (the file
 # did not exist) is nothing to do.
