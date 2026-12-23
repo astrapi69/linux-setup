@@ -1,0 +1,7 @@
+drwxr-xr-x root/root         0 2025-05-01 10:00 ./
+drwxr-xr-x root/root         0 2025-05-01 10:00 ./usr/
+drwxr-xr-x root/root         0 2025-05-01 10:00 ./usr/share/
+drwxr-xr-x root/root         0 2025-05-01 10:00 ./usr/share/xml/scap/ssg/content/
+-rw-r--r-- root/root  41820000 2025-05-01 10:00 ./usr/share/xml/scap/ssg/content/ssg-ubuntu2204-ds.xml
+-rw-r--r-- root/root  45230000 2025-05-01 10:00 ./usr/share/xml/scap/ssg/content/ssg-ubuntu2404-ds.xml
+-rw-r--r-- root/root  12000000 2025-05-01 10:00 ./usr/share/xml/scap/ssg/content/ssg-ubuntu2404-oval.xml
