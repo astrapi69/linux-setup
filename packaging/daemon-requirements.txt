@@ -1,0 +1,11 @@
+# What harden installs into the daemon's venv (/usr/local/lib/linux-setup/venv):
+# dbus-next in one version, with the sha256 of its wheel and of its sdist on
+# PyPI. provision-security.sh installs it with
+#   pip install --require-hashes --no-deps -r daemon-requirements.txt
+# and makes no install call when the venv already holds this version.
+# dbus-next has no dependencies of its own. To move to another version,
+# replace the version and both hashes with the "digests" "sha256" values of
+# https://pypi.org/pypi/dbus-next/<version>/json.
+dbus-next==0.2.3 \
+    --hash=sha256:58948f9aff9db08316734c0be2a120f6dc502124d9642f55e90ac82ffb16a18b \
+    --hash=sha256:f4eae26909332ada528c0a3549dda8d4f088f9b365153952a408e28023a626a5
