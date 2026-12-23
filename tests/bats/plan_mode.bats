@@ -35,8 +35,34 @@ run_plan() {
   [ "$status" -eq 0 ]
   run jq -r '[.actions[] | select(.type == "config")] | length' "$PLAN"
   [ "$output" -ge 4 ]
-  run jq -r '.actions[] | select(.type == "config") | .action' "$PLAN"
-  [[ "$output" == *"create"* ]]
+  # Each is one of the three, whatever state other test files left in /etc.
+  run jq -r '[.actions[] | select(.type == "config") | .action
+              | select(. != "create" and . != "update" and . != "unchanged")] | length' "$PLAN"
+  [ "$output" = "0" ]
+}
+
+# The action of the config whose destination is $1, from the plan in $PLAN.
+config_action() {
+  jq -r --arg dst "$1" '.actions[] | select(.type == "config" and .target == $dst) | .action' "$PLAN"
+}
+
+@test "plan tells create, unchanged and update apart by the destination file" {
+  [ -n "${GITHUB_ACTIONS:-}" ] || skip "writes below /etc, only on the CI runner"
+  local src="$REPO_ROOT/security/config/sysctl-hardening.conf"
+  local dst=/etc/sysctl.d/99-linux-setup.conf
+  sudo rm -f "$dst"
+  run_plan
+  [ "$status" -eq 0 ]
+  [ "$(config_action "$dst")" = "create" ]
+  sudo install -D -m 0644 "$src" "$dst"
+  run_plan
+  [ "$status" -eq 0 ]
+  [ "$(config_action "$dst")" = "unchanged" ]
+  echo "# changed by the test" | sudo tee -a "$dst" >/dev/null
+  run_plan
+  [ "$status" -eq 0 ]
+  [ "$(config_action "$dst")" = "update" ]
+  sudo rm -f "$dst"
 }
 
 @test "plan lists package install actions only for missing packages" {
@@ -92,4 +118,33 @@ run_plan() {
 @test "plan rejects unknown profiles" {
   run_plan --profile nope
   [ "$status" -ne 0 ]
+}
+
+@test "plan does not stop at a UFW sysctl file it cannot read" {
+  # The plan runs without root; the consent of every harden depends on it.
+  local conf="$FIXTURE/ufw-sysctl.conf"
+  printf 'net/ipv4/conf/all/log_martians=0\n' > "$conf"
+  chmod 000 "$conf"
+  if [ -r "$conf" ]; then
+    chmod 600 "$conf"
+    skip "this user reads a file without permission (root)"
+  fi
+  run env LS_PLAN_OUT="$PLAN" LS_UFW_SYSCTL_CONF="$conf" \
+    bash "$REPO_ROOT/scripts/provision-security.sh" plan
+  chmod 600 "$conf"
+  [ "$status" -eq 0 ]
+  jq -e '.mode == "plan" and (.actions | type == "array")' "$PLAN"
+  # What it could not read it does not plan to change.
+  run jq -r --arg dst "$conf" '[.actions[] | select(.target == $dst)] | length' "$PLAN"
+  [ "$output" = "0" ]
+}
+
+@test "plan names the keys of a readable UFW sysctl file that the baseline would change" {
+  local conf="$FIXTURE/ufw-sysctl.conf"
+  printf 'net/ipv4/conf/all/log_martians=0\n' > "$conf"
+  run env LS_PLAN_OUT="$PLAN" LS_UFW_SYSCTL_CONF="$conf" \
+    bash "$REPO_ROOT/scripts/provision-security.sh" plan
+  [ "$status" -eq 0 ]
+  run jq -r --arg dst "$conf" '.actions[] | select(.target == $dst) | .action + " " + .detail' "$PLAN"
+  [[ "$output" == "update "*"net.ipv4.conf.all.log_martians"* ]]
 }

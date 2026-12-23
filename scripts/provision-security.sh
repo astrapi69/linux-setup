@@ -124,6 +124,51 @@ fi
 source "$PROFILE_FILE"
 log "Profile: $PROFILE (falco=$ENABLE_FALCO aide=$ENABLE_AIDE outgoing=$UFW_DEFAULT_OUTGOING)"
 
+# UFW reads its own sysctl file (IPT_SYSCTL in /etc/default/ufw, by default
+# /etc/ufw/sysctl.conf) when it starts the firewall, and that file overrides
+# /etc/sysctl.d (ufw-framework(8), KERNEL PARAMETERS). It ships
+# log_martians=0 where the baseline wants 1. LS_UFW_SYSCTL_CONF is the test
+# seam for the path.
+UFW_SYSCTL_CONF="${LS_UFW_SYSCTL_CONF:-/etc/ufw/sysctl.conf}"
+SYSCTL_BASELINE="${CFG_DIR}/sysctl-hardening.conf"
+
+# Read the baseline and UFW's file (keys with slashes there, with dots and
+# spaces around "=" in the baseline; compared normalized). mode "list" prints
+# the dotted name of each key that an active line of UFW's file sets to a
+# value other than the baseline's; mode "rewrite" prints UFW's file with the
+# value of exactly those lines replaced, every other line as it is.
+ufw_sysctl_filter() {
+  awk -v mode="$1" '
+    function trim(s) { gsub(/^[ \t\r]+|[ \t\r]+$/, "", s); return s }
+    NR == FNR {
+      if ($0 ~ /^[ \t]*[#;]/ || index($0, "=") == 0) next
+      k = trim(substr($0, 1, index($0, "=") - 1))
+      base[k] = trim(substr($0, index($0, "=") + 1))
+      next
+    }
+    {
+      if ($0 !~ /^[ \t]*[#;]/ && index($0, "=") > 0) {
+        k = trim(substr($0, 1, index($0, "=") - 1))
+        gsub("/", ".", k)
+        v = trim(substr($0, index($0, "=") + 1))
+        if ((k in base) && base[k] != v) {
+          if (mode == "list") { print k; next }
+          match($0, /=[ \t]*/)
+          print substr($0, 1, RSTART + RLENGTH - 1) base[k]
+          next
+        }
+      }
+      if (mode == "rewrite") print
+    }' "$SYSCTL_BASELINE" "$UFW_SYSCTL_CONF"
+}
+
+# The dotted names of the keys UFW's file would override, nothing when the
+# file or the baseline is missing or they agree.
+ufw_sysctl_overrides() {
+  [[ -f "$SYSCTL_BASELINE" && -f "$UFW_SYSCTL_CONF" ]] || return 0
+  ufw_sysctl_filter list
+}
+
 # --- plan mode (issue #86): read-only preview of what harden would do.
 # Emits a JSON action plan for the GUI/CLI consent flow; changes nothing.
 if [[ "$MODE" == "plan" ]]; then
@@ -176,6 +221,12 @@ if [[ "$MODE" == "plan" ]]; then
   done
   plan_add timer security-check.timer install-enable "daily 07:00, root-owned scripts"
 
+  # Read without root: a file this user cannot read plans as no change
+  # instead of ending the plan (set -e), harden reads it as root.
+  ufw_overrides="$(ufw_sysctl_overrides 2>/dev/null | paste -sd, -)" || ufw_overrides=""
+  if [[ -n "$ufw_overrides" ]]; then
+    plan_add config "$UFW_SYSCTL_CONF" update "set the values of the sysctl baseline that UFW's file overrides (before enabling): ${ufw_overrides//,/, }"
+  fi
   plan_add firewall ufw apply "allow the SSH server's ports (before enabling)"
   plan_add firewall ufw apply "enable"
   plan_add firewall ufw apply "default deny incoming"
@@ -297,6 +348,30 @@ record_ufw_state() {
   else
     json_append "findings" '{"id":"firewall.disabled","title":"UFW firewall is not active","severity":"high","status":"unfixed","source":"ufw"}'
   fi
+}
+
+# Set the values of the sysctl baseline in UFW's own sysctl file, so that
+# starting UFW does not turn them back (see ufw_sysctl_filter). The file is
+# backed up first, and only when a key differs; a file that is missing or
+# already agrees is left alone. Leaves UFW_SYSCTL_ALIGNED=true when it wrote
+# the file, and records a finding when it could not.
+UFW_SYSCTL_ALIGNED=false
+align_ufw_sysctl() {
+  local keys tmp
+  keys="$(ufw_sysctl_overrides | paste -sd, -)" || keys=""
+  [[ -n "$keys" ]] || return 0
+  tmp="$(mktemp)"
+  # The file is replaced in place with cat, so its owner and mode stay.
+  if backup_config "$UFW_SYSCTL_CONF" >/dev/null \
+    && ufw_sysctl_filter rewrite > "$tmp" \
+    && cat -- "$tmp" > "$UFW_SYSCTL_CONF"; then
+    UFW_SYSCTL_ALIGNED=true
+    log "Aligned $UFW_SYSCTL_CONF with the sysctl baseline: ${keys//,/, }"
+  else
+    warn "Could not align $UFW_SYSCTL_CONF with the sysctl baseline; UFW may override it"
+    json_append "findings" '{"id":"firewall.ufw_sysctl_not_aligned","title":"UFW sysctl file overrides the sysctl baseline and could not be aligned","severity":"medium","status":"unfixed","source":"ufw"}'
+  fi
+  rm -f -- "$tmp"
 }
 
 # record_aide_renewal <mark> - say in the run's findings what a renewal of
@@ -463,6 +538,11 @@ EOF
   # UFW status goes into the findings array of the shared schema.
   # (Previously findings.ufw.* made .findings an object, which broke
   # json_append and the backend's list contract, issue #58.)
+  #
+  # UFW's own sysctl file overrides the baseline when UFW starts, so it is
+  # aligned first (even when UFW is left as it is below: a later reload
+  # reads it).
+  align_ufw_sysctl
   if ufw_allow_ssh; then
     ufw --force enable || true
     ufw default deny incoming
@@ -486,26 +566,49 @@ EOF
   for i in "${!UFW_FILES[@]}"; do
     backup_drop_unchanged "${UFW_BACKUPS[$i]}" "${UFW_FILES[$i]}"
   done
+  # ufw --force enable runs "ufw-init start", which returns at once with
+  # "Firewall already started" when UFW was active before this run
+  # (ufw-init-functions, ufw_start), so it does not read the aligned file
+  # then. Apply the baseline again so the live values are the baseline's.
+  if [[ "$UFW_SYSCTL_ALIGNED" == "true" ]]; then
+    sysctl --system || true
+  fi
   record_ufw_state
 
   # --- D-Bus daemon deployment (issue #108): without polkit policy, bus
   # conf and a running daemon the GUI security model is non-functional.
   log "Deploying linux-setup D-Bus daemon"
   LS_BASE="/usr/local/lib/linux-setup"
-  install -d -m 0755 -o root -g root "$LS_BASE/backend"
-  install -m 0644 -o root -g root "${REPO_ROOT}/backend/"*.py "$LS_BASE/backend/"
-  # Full scripts + security trees: the installed backend resolves them
-  # relative to its own location (issue #120).
-  install -d -m 0755 -o root -g root "$LS_BASE/scripts" "$LS_BASE/security"
-  cp -a "${REPO_ROOT}/scripts/." "$LS_BASE/scripts/"
-  cp -a "${REPO_ROOT}/security/." "$LS_BASE/security/"
-  # gui/ completes the self-contained tree: the CLI imports gui.consent
-  # (issue #125). Qt-free modules only are imported by backend/CLI.
-  install -d -m 0755 -o root -g root "$LS_BASE/gui"
-  cp -a "${REPO_ROOT}/gui/." "$LS_BASE/gui/"
-  chown -R root:root "$LS_BASE/scripts" "$LS_BASE/security" "$LS_BASE/gui"
-  find "$LS_BASE/scripts" -type d -exec chmod 0755 {} +
-  find "$LS_BASE/scripts" -type f -name '*.sh' -exec chmod 0755 {} +
+  if [[ "$REPO_ROOT" -ef "$LS_BASE" ]]; then
+    # Started from the installed tree: the daemon and the installed CLI run
+    # this copy of the script, so the repository root is the tree itself.
+    # There is nothing to copy, and install and cp refuse a source that is
+    # its own destination. The tree is updated by a harden started in the
+    # checkout.
+    log "Running from the installed tree $LS_BASE: its files stay as installed"
+  else
+    install -d -m 0755 -o root -g root "$LS_BASE/backend"
+    install -m 0644 -o root -g root "${REPO_ROOT}/backend/"*.py "$LS_BASE/backend/"
+    # Full scripts + security trees: the installed backend resolves them
+    # relative to its own location (issue #120).
+    install -d -m 0755 -o root -g root "$LS_BASE/scripts" "$LS_BASE/security"
+    cp -a "${REPO_ROOT}/scripts/." "$LS_BASE/scripts/"
+    cp -a "${REPO_ROOT}/security/." "$LS_BASE/security/"
+    # gui/ completes the self-contained tree: the CLI imports gui.consent
+    # (issue #125). Qt-free modules only are imported by backend/CLI.
+    install -d -m 0755 -o root -g root "$LS_BASE/gui"
+    cp -a "${REPO_ROOT}/gui/." "$LS_BASE/gui/"
+    # What this script installs from below its repository root besides
+    # those trees: the polkit policy and the bus configuration (packaging/)
+    # and the logrotate entry. A harden started from the installed tree
+    # reads them there.
+    install -d -m 0755 -o root -g root "$LS_BASE/packaging" "$LS_BASE/etc/logrotate.d"
+    cp -a "${REPO_ROOT}/packaging/." "$LS_BASE/packaging/"
+    install -m 0644 -o root -g root "${REPO_ROOT}/etc/logrotate.d/linux-setup" "$LS_BASE/etc/logrotate.d/linux-setup"
+    chown -R root:root "$LS_BASE/scripts" "$LS_BASE/security" "$LS_BASE/gui" "$LS_BASE/packaging" "$LS_BASE/etc"
+    find "$LS_BASE/scripts" -type d -exec chmod 0755 {} +
+    find "$LS_BASE/scripts" -type f -name '*.sh' -exec chmod 0755 {} +
+  fi
   if [[ ! -x "$LS_BASE/venv/bin/python" ]]; then
     python3 -m venv "$LS_BASE/venv" || warn "daemon venv creation failed"
   fi
@@ -541,11 +644,16 @@ EOF
   # Install the timer-executed scripts to a root-owned location (issue #63):
   # the daily root timer must not run scripts from a user-writable checkout.
   LS_LIB="/usr/local/lib/linux-setup/scripts"
-  log "Installing timer scripts to $LS_LIB (root-owned)"
-  install -d -m 0755 -o root -g root "$LS_LIB"
-  install -m 0755 -o root -g root "${SCRIPT_DIR}/verify-security.sh" "$LS_LIB/verify-security.sh"
-  install -m 0755 -o root -g root "${SCRIPT_DIR}/verify-security-json.sh" "$LS_LIB/verify-security-json.sh"
-  install -m 0644 -o root -g root "${SCRIPT_DIR}/common.sh" "$LS_LIB/common.sh"
+  if [[ "$SCRIPT_DIR" -ef "$LS_LIB" ]]; then
+    # Started from the installed tree: these are the scripts of this run.
+    log "Timer scripts are in place in $LS_LIB (root-owned)"
+  else
+    log "Installing timer scripts to $LS_LIB (root-owned)"
+    install -d -m 0755 -o root -g root "$LS_LIB"
+    install -m 0755 -o root -g root "${SCRIPT_DIR}/verify-security.sh" "$LS_LIB/verify-security.sh"
+    install -m 0755 -o root -g root "${SCRIPT_DIR}/verify-security-json.sh" "$LS_LIB/verify-security-json.sh"
+    install -m 0644 -o root -g root "${SCRIPT_DIR}/common.sh" "$LS_LIB/common.sh"
+  fi
 
   SERVICE_DST="/etc/systemd/system/security-check.service"
   TIMER_DST="/etc/systemd/system/security-check.timer"
