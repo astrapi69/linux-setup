@@ -108,6 +108,29 @@ tracked_backend_files() {
   [ -z "$output" ]
 }
 
+@test "harden over an installed backend leaves the tree the checkout has" {
+  [ -n "${GITHUB_ACTIONS:-}" ] || skip "runs as root, only on the CI runner"
+  local base=/usr/local/lib/linux-setup/backend
+  run_harden
+  [ "$status" -eq 0 ]
+  # What an earlier harden left that the checkout no longer has: a module,
+  # a sub-package and the byte-code cache a run of the daemon writes.
+  sudo mkdir -p "$base/retired_pkg" "$base/__pycache__"
+  sudo touch "$base/retired_module.py" "$base/retired_pkg/__init__.py" \
+    "$base/__pycache__/retired_module.cpython-312.pyc"
+  run_harden
+  [ "$status" -eq 0 ]
+  # Every tracked file is installed as the checkout has it.
+  local file
+  while IFS= read -r file; do
+    cmp "$REPO_ROOT/backend/$file" "$base/$file"
+  done < <(tracked_backend_files)
+  # PIN: harden adds to the installed tree and removes nothing from it.
+  [ -f "$base/retired_module.py" ] # PIN
+  [ -f "$base/retired_pkg/__init__.py" ] # PIN
+  [ -f "$base/__pycache__/retired_module.cpython-312.pyc" ] # PIN
+}
+
 @test "harden creates the daemon venv and enables the service" {
   run_harden
   [ "$status" -eq 0 ]

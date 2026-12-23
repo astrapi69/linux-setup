@@ -89,6 +89,25 @@ install_tree() {
   cmp "$REPO_ROOT/etc/logrotate.d/linux-setup" /etc/logrotate.d/linux-setup
 }
 
+@test "harden from a checkout over the installed tree leaves the gui tree the checkout has" {
+  install_tree
+  # A checkout with the byte-code cache a run of the GUI leaves there, and an
+  # installed tree with a file of the GUI the checkout no longer has.
+  local checkout="$STUB/checkout"
+  mkdir -p "$checkout"
+  cp -a "$REPO_ROOT/." "$checkout/"
+  mkdir -p "$checkout/gui/__pycache__"
+  : > "$checkout/gui/__pycache__/consent.cpython-312.pyc"
+  sudo touch "$LS_BASE/gui/retired_view.py"
+  harden "$checkout"
+  echo "$output" | tail -n 15
+  [ "$status" -eq 0 ]
+  cmp "$REPO_ROOT/gui/consent.py" "$LS_BASE/gui/consent.py"
+  # PIN: the cache is copied along, and the retired file stays.
+  [ -f "$LS_BASE/gui/__pycache__/consent.cpython-312.pyc" ] # PIN
+  [ -f "$LS_BASE/gui/retired_view.py" ] # PIN
+}
+
 @test "the installed tree holds every source that harden installs from" {
   install_tree
   # What provision-security.sh reads below its repository root, apart from
