@@ -164,7 +164,7 @@ if [[ "$MODE" == "plan" ]]; then
   fi
   if [[ "$ENABLE_AIDE" == "true" ]]; then
     plan_config "${CFG_DIR}/aide.conf" /etc/aide/aide.conf
-    plan_add database aide-baseline initialize "baseline database if missing"
+    plan_add database aide-baseline initialize "baseline database, taken at the end, renewed on later runs"
   fi
 
   for s in auditd fail2ban apparmor; do
@@ -346,8 +346,10 @@ EOF
 
   # AIDE file integrity monitoring (issue #75). Skipped in minimal profile.
   if [[ "$ENABLE_AIDE" == "true" ]]; then
+    # The baseline is taken at the end of harden, after the last write below
+    # the watched trees (/etc, /usr); here only the package, config and timer.
     log "Installing AIDE file integrity monitoring"
-    if ! bash "${SCRIPT_DIR}/install-aide.sh"; then
+    if ! bash "${SCRIPT_DIR}/install-aide.sh" --no-baseline; then
       warn "AIDE installation failed; file integrity monitoring may be absent"
     fi
   fi
@@ -466,6 +468,18 @@ EOF
 
   log "Quick chkrootkit run (non-fatal, bounded — chkdirs can block, issue #147)"
   timeout 120 chkrootkit || true
+
+  # AIDE baseline, last: every step above that writes below /etc and /usr is
+  # done. It records what the check says against the old baseline, then
+  # renews it. The Lynis audit and the process check below write only below
+  # /var/log and the report directory, which aide.conf excludes or does not
+  # watch.
+  if [[ "$ENABLE_AIDE" == "true" ]]; then
+    log "Taking the AIDE baseline"
+    if ! bash "${SCRIPT_DIR}/install-aide.sh" --renew; then
+      warn "AIDE baseline failed; the integrity check may report this run's own changes"
+    fi
+  fi
 fi
 
 # --- Lynis audit (read-only; audit and harden modes only)

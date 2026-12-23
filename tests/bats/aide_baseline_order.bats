@@ -83,40 +83,90 @@ run_env() {
 first_call() { grep -n -m1 -e "$1" "$CALLS" | cut -d: -f1; }
 last_call() { grep -n -e "$1" "$CALLS" | tail -n 1 | cut -d: -f1; }
 
-@test "PIN: a first harden takes the baseline before the security-check timer is enabled" {
+@test "a first harden takes the baseline once, after the last step that writes below /etc and /usr" {
   run run_env bash "$REPO_ROOT/scripts/provision-security.sh" harden
   [ "$status" -eq 0 ]
-  local init timer
+  [ "$(grep -c -e '^aide .*--init' "$CALLS")" -eq 1 ]
+  local init
   init="$(first_call '^aide .*--init')"
-  timer="$(first_call '^systemctl enable --now security-check.timer')"
   [ -n "$init" ]
-  [ -n "$timer" ]
-  # PIN: the baseline comes before the later writes; the fix turns this.
-  [ "$init" -lt "$timer" ]
+  # Every systemctl call of harden (the units, the daemon, the timers, the
+  # services) and the baselines of rkhunter and chkrootkit come before it.
+  [ "$init" -gt "$(last_call '^systemctl')" ]
+  [ "$init" -gt "$(last_call '^rkhunter')" ]
+  [ "$init" -gt "$(last_call '^chkrootkit')" ]
+  [ "$(cat "$DB")" = "new-baseline" ]
 }
 
-@test "PIN: a later harden neither updates the baseline nor replaces the database" {
+@test "a later harden records the changes against the old baseline, then renews it at its end" {
   echo old-baseline > "$DB"
   run run_env bash "$REPO_ROOT/scripts/provision-security.sh" harden
   [ "$status" -eq 0 ]
-  # PIN: no renewal at the end of harden; the fix turns both assertions.
-  run grep -e '^aide .*--update' "$CALLS"
-  [ "$status" -ne 0 ]
-  [ "$(cat "$DB")" = "old-baseline" ]
+  [ "$(grep -c -e '^aide .*--update' "$CALLS")" -eq 1 ]
+  [ "$(grep -c -e '^aide .*--init' "$CALLS")" -eq 0 ]
+  [ "$(first_call '^aide .*--update')" -gt "$(last_call '^systemctl')" ]
+  [ "$(cat "$DB")" = "updated-baseline" ]
+  # What the check said against the old baseline stays in its own report, in
+  # the finding shape of check-aide.sh.
+  run jq -r '.findings[0].id' "$PRE_REPORT"
+  [ "$output" = "aide.changes_detected" ]
+  run jq -r '.findings[0].detail' "$PRE_REPORT"
+  [ "$output" = "added: 3, removed: 0, changed: 4" ]
+  # The report that verify reads no longer claims changes the baseline holds.
+  run jq -r '.findings | length' "$ACTIVE_REPORT"
+  [ "$output" = "0" ]
 }
 
-@test "PIN: install-aide.sh ignores a --renew argument and leaves an existing baseline" {
+@test "a renewal against an unchanged filesystem records no finding" {
+  echo old-baseline > "$DB"
+  AIDE_STUB_DIFFS=0 run run_env bash "$REPO_ROOT/scripts/install-aide.sh" --renew
+  [ "$status" -eq 0 ]
+  run jq -r '.findings | length' "$PRE_REPORT"
+  [ "$output" = "0" ]
+  [ "$(cat "$DB")" = "updated-baseline" ]
+}
+
+@test "install-aide.sh --renew installs nothing and renews with an explicit --config" {
   echo old-baseline > "$DB"
   run run_env bash "$REPO_ROOT/scripts/install-aide.sh" --renew
   [ "$status" -eq 0 ]
-  # PIN: the argument is not read today; the fix turns this.
-  run grep -e '^aide .*--update' "$CALLS"
+  run grep -e '^apt-get' -e '^systemctl' "$CALLS"
+  [ "$status" -ne 0 ]
+  grep -q -e "^aide --config $STUB/aide.conf --update" "$CALLS"
+}
+
+@test "install-aide.sh --renew without a baseline initializes one" {
+  run run_env bash "$REPO_ROOT/scripts/install-aide.sh" --renew
+  [ "$status" -eq 0 ]
+  grep -q -e '^aide .*--init' "$CALLS"
+  [ "$(cat "$DB")" = "new-baseline" ]
+}
+
+@test "a failed renewal keeps the old baseline and fails" {
+  echo old-baseline > "$DB"
+  AIDE_STUB_FAIL=1 run run_env bash "$REPO_ROOT/scripts/install-aide.sh" --renew
   [ "$status" -ne 0 ]
   [ "$(cat "$DB")" = "old-baseline" ]
+  [ ! -e "$DB.new" ]
+}
+
+@test "install-aide.sh --no-baseline installs the timer but takes no baseline" {
+  run run_env bash "$REPO_ROOT/scripts/install-aide.sh" --no-baseline
+  [ "$status" -eq 0 ]
+  run grep -e '^aide .*--init' -e '^aide .*--update' "$CALLS"
+  [ "$status" -ne 0 ]
+  [ ! -e "$DB" ]
+  grep -q -e '^systemctl enable --now aide-check.timer' "$CALLS"
+}
+
+@test "install-aide.sh refuses an unknown option" {
+  run run_env bash "$REPO_ROOT/scripts/install-aide.sh" --frobnicate
+  [ "$status" -eq 2 ]
 }
 
 @test "install-aide.sh without arguments initializes a missing baseline" {
   run run_env bash "$REPO_ROOT/scripts/install-aide.sh"
   [ "$status" -eq 0 ]
   grep -q -e '^aide .*--init' "$CALLS"
+  [ "$(cat "$DB")" = "new-baseline" ]
 }

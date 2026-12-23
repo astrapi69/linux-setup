@@ -40,7 +40,10 @@ backed up first — see [Rollback & Recovery](Rollback-&-Recovery.md)):
 - Local rules: `security/config/falco_rules_local.yaml` → `/etc/falco/falco_rules.local.yaml`
 
 ## 📁 AIDE file integrity (desktop/server profiles)
-- Tuned `security/config/aide.conf` → `/etc/aide/aide.conf`, baseline initialized
+- Tuned `security/config/aide.conf` → `/etc/aide/aide.conf`
+- Baseline: harden takes it at its very end, after the last step that writes below the watched trees (`/etc`, `/usr`, ...), so a fresh harden is not reported against itself
+- Every later harden renews the baseline at its end. First it records what the check says against the old baseline (the findings of `check-aide.sh`) in `/var/lib/linux-setup/reports/aide_pre_renew_report.json`, so a renewal never swallows a change unseen; look at that file before you trust the new baseline
+- Accept changes outside harden (for example after package updates you have looked at): `sudo bash scripts/install-aide.sh --renew`. It runs `aide --update` (aide(1): checks the database and writes a new one; the new database goes to `aide.db.new`), records the report as above, moves `aide.db.new` over `/var/lib/aide/aide.db` and clears the last check report. Without a baseline it takes one. It is not run automatically on package updates
 - Weekly check: `aide-check.timer` (Sun 04:00) runs the root-owned `check-aide.sh`
 
 ## 🧪 Malware / audit tooling
