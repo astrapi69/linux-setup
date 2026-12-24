@@ -28,6 +28,9 @@ setup() {
     printf '#!/usr/bin/env bash\necho "%s $*" >> "%s"\nexit 0\n' "$cmd" "$CALLS" > "$STUB/$cmd"
     chmod +x "$STUB/$cmd"
   done
+  # sshd -T prints a configuration that names no port, so the rule for SSH
+  # is the OpenSSH profile and harden and the firewall fix go on to UFW.
+  printf '#!/usr/bin/env bash\necho "sshd $*" >> "%s"\nif [ "$1" = -T ]; then echo "permitrootlogin no"; fi\nexit 0\n' "$CALLS" > "$STUB/sshd"
   # tee must pass stdin through: provision logs via exec > >(tee -a LOG)
   printf '#!/usr/bin/env bash\nexec cat\n' > "$STUB/tee"
   chmod +x "$STUB/tee"

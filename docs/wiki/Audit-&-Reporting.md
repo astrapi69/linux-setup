@@ -12,7 +12,7 @@ installers), so a fresh system gets the detection stack with one command:
 | Falco + local rules | `falco.alerts`: its alerts of priority warning and above since the run before, as one finding (see [Falco alerts](#falco-alerts)); verify also validates the rules (`falco_rules_validation` in its JSON) and reports a stopped Falco unit (`service.not_running.*`) |
 | AIDE + baseline + weekly timer | `aide.*` (integrity changes, missing DB) |
 | sysctl baseline (dev-sec) | `sysctl.*` (deviations from the baseline) |
-| SSH drop-in (dev-sec) | `ssh.*` (effective config deviations; `ssh.kbd_interactive_with_pam` when keyboard-interactive login with PAM still takes a password, no automatic fix) |
+| SSH drop-in (dev-sec) | `ssh.*` (effective config deviations; `ssh.kbd_interactive_with_pam` when keyboard-interactive login with PAM still takes a password, no automatic fix; `ssh.config_unreadable` when sshd prints its configuration neither with `sshd -T` nor with `sshd -G`, so the SSH baseline was not checked, no automatic fix) |
 | unattended-upgrades | `updates.*` (disabled automatic updates) |
 | AppArmor | `apparmor.*` (disabled / complain mode) |
 | verify-processes.sh (built-in) | `proc.*` (suspicious processes/listeners) |
