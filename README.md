@@ -82,7 +82,8 @@ harden runs no scanner: Lynis and chkrootkit run in `audit`. A repeated harden s
 ## 🖥️ GUI Dashboard (Qt)
 
 The GUI runs **without root privileges**; root changes require
-**preview report → explicit consent → polkit authentication → outcome report**.
+**polkit authentication to read → preview report → explicit consent → polkit authentication to change → outcome report**
+(two polkit actions, read and manage; see [Password prompts](docs/wiki/GUI-Dashboard-(Qt).md#password-prompts)).
 
 ```bash
 poetry install --with gui

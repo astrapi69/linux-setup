@@ -3,7 +3,7 @@
 Before it changes one of the config files listed below, `provision-security.sh`
 (or, for their files, `install-aide.sh`, `install-auditd.sh` and `install-falco.sh`) copies the previous file to
 `/var/backups/linux-setup/<name>_<timestamp>` (root-owned, mode 0700)
-via the `backup_config` helper.
+via the `backup_config` helper. A backup that exists is never overwritten.
 
 ## What is backed up
 
@@ -20,10 +20,8 @@ Before `harden`, the SSH fix, the firewall fix, `install-aide.sh`,
 | `/etc/fail2ban/jail.d/linux-setup.local` | the Fail2ban jail |
 | `/etc/audit/rules.d/linux-setup.rules` | the audit rules, by `harden` and by `install-auditd.sh` |
 | `/etc/apt/apt.conf.d/20auto-upgrades` | the automatic updates step |
-| `/etc/ufw/sysctl.conf` | setting the values of the sysctl baseline in UFW's own sysctl file |
 | `/etc/ufw/ufw.conf`, `/etc/default/ufw`, `/etc/ufw/user.rules`, `/etc/ufw/user6.rules` | enabling UFW, its default policies and its rules, by `harden` and by the firewall fix (`firewall.disabled`; only the files UFW really changed) |
 | `/etc/falco/falco_rules.local.yaml` | `install-falco.sh` |
-| `/etc/aide/aide.conf` | `install-aide.sh` |
 | `/etc/systemd/system/linux-setup-audit.timer`, `/etc/systemd/system/linux-setup-audit.service`, `/usr/bin/linux-setup-backend`, `/usr/bin/linux-setupd` | `harden`, which removes the units and launchers of an earlier layout (see Scheduling & Automation); a restore only puts the file back, it does not enable or start a unit, and the next `audit` reports the file again |
 
 A file gets no backup when the step leaves its content as it is, so a
@@ -34,7 +32,11 @@ and `harden` backs up each file of an earlier layout before it removes it.
 This table is the list `BACKED_UP_FILES` in `scripts/common.sh`: the files
 a restore writes. A backup is named after its file:
 `<file name>_<YYYY-MM-DD>_<HHMMSS>`, for example
-`sshd_config_2026-01-01_070000` for `/etc/ssh/sshd_config`.
+`sshd_config_2026-01-01_070000` for `/etc/ssh/sshd_config`. A second backup
+of the same file in the same second, from the same run or from one that runs
+at the same time, gets `.1` after the time, a third `.2`, and so on:
+`sshd_config_2026-01-01_070000.1`. The name binds the backup to its file:
+a restore takes it onto that file only.
 
 ## What is not backed up
 
@@ -63,8 +65,10 @@ Written without a backup:
 - by `install-firewall.sh`: the UFW files it changes (an earlier version
   also copied the Fail2ban jail, see below);
 - by `install-security-timer.sh`: the `security-check` service and timer,
-  `/etc/logrotate.d/linux-setup` and `/etc/default/linux-setup`; it also
-  replaces `/etc/linux-setup/security.env` with the repository's copy;
+  `/etc/logrotate.d/linux-setup` and `/etc/default/linux-setup`, in which it
+  keeps the profile a `harden` run recorded (`LS_PROFILE`); it installs the
+  repository's copy of `/etc/linux-setup/security.env` only where there is
+  none, and leaves one that is there as it is;
 - by a change of a System setting in the GUI: `20auto-upgrades`, the timer
   override and `security.env`.
 

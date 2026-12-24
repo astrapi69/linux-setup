@@ -207,16 +207,59 @@ set_mail_recipient() {
 # backup_config <path>: copy a config file to the backup dir before it is
 # changed (issue #70). Prints the created backup path; missing files are
 # skipped silently. LS_BACKUP_DIR overrides the location (test seam). The
-# backup is named <file name>_<YYYY-MM-DD>_<HHMMSS>; a file passed here
-# belongs in BACKED_UP_FILES, or rollback.sh will not restore its backups.
+# backup is named <file name>_<YYYY-MM-DD>_<HHMMSS>, and a second or later
+# backup of the same file name in the same second gets ".1", ".2" and so on
+# after the stamp (is_backup_of). A file passed here belongs in
+# BACKED_UP_FILES, or rollback.sh will not restore its backups.
+# A backup is never overwritten: the copy is made under a hidden name of its
+# own (mktemp) in the backup directory, then given its name with ln, which
+# fails when the name exists (link(2): "If newpath exists, it will not be
+# overwritten"; -T keeps ln from linking into a directory of that name).
+# So two runs in the same second keep a backup each, and a backup's name
+# never stands for a part of a copy. A copy that fails leaves nothing and
+# returns 1.
 backup_config() {
   local src="$1"
   [[ -f "$src" ]] || return 0
   local dir="${LS_BACKUP_DIR:-/var/backups/linux-setup}"
   install -d -m 0700 "$dir"
-  local dst="$dir/$(basename -- "$src")_$(date +%F_%H%M%S)"
-  cp -a -- "$src" "$dst"
+  local name stamp tmp dst n=0
+  name="$(basename -- "$src")"
+  stamp="$(date +%F_%H%M%S)"
+  tmp="$(mktemp -- "$dir/.$name.XXXXXX")" || return 1
+  if ! cp -a -- "$src" "$tmp"; then
+    rm -f -- "$tmp"
+    return 1
+  fi
+  dst="$dir/${name}_$stamp"
+  until ln -T -- "$tmp" "$dst" 2>/dev/null; do
+    # A taken name moves on to the next number; any other failure ends here.
+    if [[ ! -e "$dst" && ! -L "$dst" ]]; then
+      printf 'backup_config: cannot create the backup %s of %s\n' "$dst" "$src" >&2
+      rm -f -- "$tmp"
+      return 1
+    fi
+    n=$((n + 1))
+    dst="$dir/${name}_$stamp.$n"
+  done
+  rm -f -- "$tmp"
   printf '%s\n' "$dst"
+}
+
+# is_backup_of <backup name> <file>: true when <backup name> is a name
+# backup_config gives a backup of <file>: the file's name, "_", the stamp
+# YYYY-MM-DD_HHMMSS and, for the second and later backup of one second, "."
+# and a number from 1 without a leading zero. rollback.sh restores a backup
+# only onto the file this binds it to. [[:digit:]] is 0 to 9 in every
+# locale, unlike a range, and the digits 1 to 9 are listed for the same
+# reason. The same rule for Python: is_backup_of in
+# backend/validation/names.py.
+is_backup_of() {
+  local backup="${1-}" file="${2-}"
+  local file_name="${file##*/}"
+  local stamp="${backup#"${file_name}_"}"
+  local re='^[[:digit:]]{4}-[[:digit:]]{2}-[[:digit:]]{2}_[[:digit:]]{6}(\.[123456789][[:digit:]]*)?$'
+  [[ -n "$file_name" && "$stamp" != "$backup" && $stamp =~ $re ]]
 }
 
 # backup_config_if_changed <path> <new-content-file>: backup_config only
@@ -262,8 +305,9 @@ backup_drop_unchanged() {
 # /etc/default/linux-setup, the EnvironmentFile= of security-check.service,
 # root-owned with mode 0644, one KEY="value" line per key. The unit's
 # ExecStart reads LOG_DIR, verify-security-json.sh reads LS_PROFILE; LS_REPO
-# names the tree the file was written from. Only harden passes a profile,
-# because only harden applies one. Its callers, harden and
+# names the tree the file was written from. harden passes the profile it
+# applies; install-security-timer.sh applies none and passes the one harden
+# recorded, if any. Its callers, harden and
 # install-security-timer.sh, run as root; a normal user's call writes
 # through sudo.
 write_defaults_file() {
