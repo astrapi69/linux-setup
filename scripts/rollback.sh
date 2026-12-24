@@ -13,8 +13,9 @@ set -euo pipefail
 # directly in the backup directory, not a link. <target-path> is one of the
 # files linux-setup backs up (BACKED_UP_FILES in common.sh), not a link, and
 # the backup is one of that file: its name is the file's name, "_" and the
-# time stamp. Anything else is refused before a file is copied: one line on
-# stderr says why, and the exit code is 2.
+# time stamp, which ends in ".1", ".2" ... for the second and later backup
+# of one second. Anything else is refused before a file is copied: one
+# line on stderr says why, and the exit code is 2.
 #
 # Restoring an sshd_config validates with sshd -t and reverts on failure;
 # after a successful sshd_config restore the service is reloaded.
@@ -23,10 +24,15 @@ set -euo pipefail
 #
 # A copied file does nothing until the program that reads it is told, so a
 # restore also applies it, chosen by the target path: the sysctl drop-in
-# (sysctl --system), the fail2ban jail (fail2ban-client reload) and the
-# audit rules (augenrules --load). A failed apply step makes the restore
-# exit non-zero and leaves the restored file in place. Any other listed file
-# is only copied.
+# (sysctl --system), the fail2ban jail (fail2ban-client reload), the audit
+# rules (augenrules --load) and the timer override (systemctl daemon-reload,
+# then systemctl try-restart security-check.timer, as a change of the
+# setting does). A failed apply step makes the restore exit non-zero and
+# leaves the restored file in place. Any other listed file is only copied:
+# 20auto-upgrades and security.env are read anew by apt and the chkrootkit
+# job at their next run. A restore never writes the system settings
+# (/etc/linux-setup/settings.json); the Rollback & Recovery page says
+# which of the two a later harden or change of the setting applies.
 
 # shellcheck source=./common.sh
 source "$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)/common.sh"
@@ -34,7 +40,7 @@ source "$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)/common.sh"
 BACKUP_DIR="${LS_BACKUP_DIR:-/var/backups/linux-setup}"
 
 usage() {
-  sed -n '3,20p' "$0" >&2
+  sed -n '3,18p' "$0" >&2
   exit 2
 }
 
@@ -44,6 +50,17 @@ usage() {
 refuse() {
   printf 'Restore refused: %s (backup %q, target %q)\n' "$1" "$BACKUP" "$TARGET" >&2
   exit 2
+}
+
+# apply <command>...: tell the program that reads the restored file. A
+# failure ends the restore with 1 and leaves the restored file in place.
+apply() {
+  if "$@"; then
+    echo "Applied: $*"
+  else
+    echo "$* failed: the restored file $TARGET is left in place but is not applied" >&2
+    exit 1
+  fi
 }
 
 # listed_file <target-path>: print the entry of BACKED_UP_FILES that the
@@ -78,12 +95,10 @@ case "${1:-}" in
     esac
     OWN_FILE="$(listed_file "$TARGET")" \
       || refuse "the target is not one of the files linux-setup backs up"
-    # backup_config names a backup <file name>_<YYYY-MM-DD>_<HHMMSS>.
-    # [[:digit:]] is 0 to 9 in every locale, unlike a range; the pattern is
-    # left unquoted after =~ so that it is read as a regular expression.
-    STAMP="${BACKUP#"${OWN_FILE##*/}_"}"
-    STAMP_RE='^[[:digit:]]{4}-[[:digit:]]{2}-[[:digit:]]{2}_[[:digit:]]{6}$'
-    [[ "$STAMP" != "$BACKUP" && $STAMP =~ $STAMP_RE ]] \
+    # The name binds the backup to the file it was taken of (is_backup_of,
+    # common.sh): <file name>_<YYYY-MM-DD>_<HHMMSS>, or with ".1", ".2" ...
+    # after the stamp for the second and later backup of one second.
+    is_backup_of "$BACKUP" "$OWN_FILE" \
       || refuse "the backup was not taken of $OWN_FILE"
     [[ ! -L "$TARGET" ]] || refuse "the target is a link"
     [[ ! -e "$TARGET" || -f "$TARGET" ]] || refuse "the target is not a regular file"
@@ -112,20 +127,15 @@ case "${1:-}" in
     esac
     [[ -n "$PREV" ]] && rm -f -- "$PREV"
     echo "Restored $BACKUP_FILE -> $TARGET"
-    APPLY=()
     case "$TARGET" in
-      */sysctl.d/99-linux-setup.conf) APPLY=(sysctl --system) ;;
-      */fail2ban/jail.d/linux-setup.local) APPLY=(fail2ban-client reload) ;;
-      */audit/rules.d/linux-setup.rules) APPLY=(augenrules --load) ;;
+      */sysctl.d/99-linux-setup.conf) apply sysctl --system ;;
+      */fail2ban/jail.d/linux-setup.local) apply fail2ban-client reload ;;
+      */audit/rules.d/linux-setup.rules) apply augenrules --load ;;
+      */security-check.timer.d/override.conf)
+        apply systemctl daemon-reload
+        apply systemctl try-restart security-check.timer
+        ;;
     esac
-    if ((${#APPLY[@]} > 0)); then
-      if "${APPLY[@]}"; then
-        echo "Applied: ${APPLY[*]}"
-      else
-        echo "${APPLY[*]} failed: the restored file $TARGET is left in place but is not applied" >&2
-        exit 1
-      fi
-    fi
     ;;
   *)
     usage
