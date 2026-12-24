@@ -69,6 +69,49 @@ automatically; the process snapshot runs in audit/harden modes and its
 findings land in the provision JSON — so `latest.md` and the GUI show
 everything without extra steps.
 
+## Falco alerts
+
+When the profile expects Falco (`ENABLE_FALCO` in its file) and a Falco unit
+runs, the verification reads the alerts Falco wrote to the journal of that
+unit and reports them as one finding, `falco.alerts`, source `falco`. The
+daily timer and the audit and harden runs get it through the verification.
+For example:
+
+```
+Falco raised 3 alerts since 2026-12-23 06:50:00 UTC, the highest of priority Critical
+```
+
+- **Where the alerts come from:** the units of the Falco package discard its
+  standard output; an alert reaches the journal through Falco's syslog output,
+  which `falco.yaml` turns on, with the rule's priority as its syslog
+  priority (Falco 0.45.2). The check reads them with
+  `journalctl --priority=warning`.
+- **Which alerts count:** priority warning and above (emergency, alert,
+  critical, error, warning). Alerts of priority notice, informational and
+  debug, and Falco's own log messages, do not count.
+- **The period:** the time since the timer's run before: 24 hours, or 7 days
+  with the weekly schedule (`timer.schedule`), plus the 10 minutes the timer
+  may start late (`RandomizedDelaySec=10m`), so that two runs leave no gap. A
+  run started by hand looks back as far. The check reads at most the newest
+  10000 journal entries of that period; when it reaches that limit, the
+  title says "at least".
+- **Severity:** high when one of the alerts has priority critical or above,
+  otherwise medium. There is no fix for the finding; it goes away when no
+  alert of priority warning or above falls in the period.
+- **What the finding holds:** the count, the highest priority and the start
+  of the period in the title; in the detail the three rules that fired most,
+  with their counts; as its solution the `journalctl` command that lists the
+  alerts. Falco names the rule only in its JSON output (`json_output: true`);
+  with its default text output the detail says that the alerts do not name
+  the rule. The text of an alert (the command lines, file and user names it
+  reports) does not go into the finding; a rule name is cut to 64 characters
+  of letters, digits, spaces and `_-./:`.
+- **No finding:** when the profile does not expect Falco, no Falco unit runs
+  (a missing package or a stopped unit is reported by the package and service
+  checks), or the journal cannot be read (the run prints a warning). Run as
+  another user than root, the journal may hide Falco's messages; the run says
+  so.
+
 ➡️ For incident recovery: [🔄 Rollback & Recovery](Rollback-&-Recovery.md)
 
 ---

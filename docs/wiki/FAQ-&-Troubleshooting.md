@@ -356,4 +356,41 @@ with the check names (see `chkrootkit -h`), or run rkhunter with
 
 ---
 
+### Falco alerts in the report (`falco.alerts`)
+
+The finding `falco.alerts` says that Falco raised alerts of priority warning
+or above in the period the check looks back on; what it reads and how is in
+[Audit & Reporting](Audit-&-Reporting.md#falco-alerts). Nothing fixes it
+automatically.
+
+**List the alerts** with the command in the finding's solution (GUI:
+Details; JSON: `.solution`), for example:
+
+```bash
+sudo journalctl --unit=falco-modern-bpf.service --since="2026-12-23 06:50:00 UTC" --priority=warning
+```
+
+Each line names the time, the priority and what Falco saw. An alert you can
+explain (your own admin work, a package update) still counts until it is
+older than the period; one you cannot explain is the reason to look at the
+process, its parent and the files it touched.
+
+**The detail names no rule:** Falco writes its alerts as text by default,
+and the text does not carry the rule's name. With `json_output: true` in
+Falco's configuration (`/etc/falco/falco.yaml`, or a file in
+`/etc/falco/config.d`, which Falco 0.45.2 reads through `config_files`) the
+alerts are JSON and the finding names the three rules that fired most.
+linux-setup does not change this setting; note that `json_output` also turns
+Falco's rule loading and validation results into JSON.
+
+**The title says "at least":** the check reads at most the newest 10000
+journal entries of the period, and counts the alerts among them.
+
+**No finding although Falco raised alerts:** the check reads nothing when
+the profile does not expect Falco, no Falco unit runs, or the journal cannot
+be read (the run prints "could not be read"). Run as another user than root,
+the journal may hide Falco's messages.
+
+---
+
 🧭 **Navigation:** ⬅️ [Previous: Development](Development.md) · 🏠 [Home](Home.md) · ➡️ [Next: Contributing](Contributing.md)
