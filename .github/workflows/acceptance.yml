@@ -1,0 +1,173 @@
+name: Acceptance
+
+# The acceptance run (tests/acceptance/README.md): the roadmap's criteria
+# (issue #79), measured on fresh GitHub-hosted runners, without stubs. The
+# cases change the machine for real (firewall, sshd, PAM, sysctl, packages,
+# systemd units), so they run only here: every case file refuses to run
+# unless GITHUB_ACTIONS, RUNNER_ENVIRONMENT, GITHUB_WORKFLOW_REF and
+# LINUX_SETUP_ACCEPTANCE say that this workflow runs it on a hosted runner.
+#
+# Not a required check. It runs on a pull request that changes the cases or
+# this file, and when started by hand (workflow_dispatch), for example on
+# the commit of a release.
+
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - "tests/acceptance/**"
+      - ".github/workflows/acceptance.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: acceptance-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: false
+
+env:
+  # The workflow-only variable of the guard (tests/acceptance/helpers.bash).
+  LINUX_SETUP_ACCEPTANCE: disposable-runner
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  desktop-2404:
+    name: desktop on ubuntu-24.04 (the full way)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 240
+    env:
+      ACCEPTANCE_PROFILE: desktop
+    steps:
+      - uses: actions/checkout@v4
+      # The run's own tool. It comes first because every case runs in it;
+      # its apt-get update refreshes the package lists harden reads.
+      - name: Install bats (the run's own tool)
+        run: sudo apt-get update && sudo apt-get install -y bats
+      - name: Fresh machine, plan, audit, SSH, harden, repeated harden, baseline, audit after harden
+        run: |
+          mkdir -p "$RUNNER_TEMP/acceptance/tap"
+          bats --tap \
+            tests/acceptance/00_fresh.bats \
+            tests/acceptance/01_plan.bats \
+            tests/acceptance/02_audit_fresh.bats \
+            tests/acceptance/03_ssh_before.bats \
+            tests/acceptance/04_harden.bats \
+            tests/acceptance/05_repeat_harden.bats \
+            tests/acceptance/06_baseline.bats \
+            tests/acceptance/07_audit_after.bats \
+            | tee "$RUNNER_TEMP/acceptance/tap/1-product.tap"
+      - name: Result table
+        if: ${{ always() }}
+        run: python3 -I tests/acceptance/drive.py summary --job "desktop on ubuntu-24.04"
+      - name: Logs of the run
+        if: ${{ always() }}
+        run: |
+          shopt -s nullglob
+          for f in "$RUNNER_TEMP"/acceptance/logs/*; do
+            echo "::group::$(basename "$f")"
+            cat -- "$f"
+            echo "::endgroup::"
+          done
+
+  server-2404:
+    name: server on ubuntu-24.04 (what makes the profile differ)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 150
+    env:
+      ACCEPTANCE_PROFILE: server
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install bats (the run's own tool)
+        run: sudo apt-get update && sudo apt-get install -y bats
+      - name: Fresh machine, plan, SSH, harden, baseline
+        run: |
+          mkdir -p "$RUNNER_TEMP/acceptance/tap"
+          bats --tap \
+            tests/acceptance/00_fresh.bats \
+            tests/acceptance/01_plan.bats \
+            tests/acceptance/03_ssh_before.bats \
+            tests/acceptance/04_harden.bats \
+            tests/acceptance/06_baseline.bats \
+            | tee "$RUNNER_TEMP/acceptance/tap/1-product.tap"
+      - name: Result table
+        if: ${{ always() }}
+        run: python3 -I tests/acceptance/drive.py summary --job "server on ubuntu-24.04"
+      - name: Logs of the run
+        if: ${{ always() }}
+        run: |
+          shopt -s nullglob
+          for f in "$RUNNER_TEMP"/acceptance/logs/*; do
+            echo "::group::$(basename "$f")"
+            cat -- "$f"
+            echo "::endgroup::"
+          done
+
+  minimal-2404:
+    name: minimal on ubuntu-24.04 (what makes the profile differ)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 150
+    env:
+      ACCEPTANCE_PROFILE: minimal
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install bats (the run's own tool)
+        run: sudo apt-get update && sudo apt-get install -y bats
+      - name: Fresh machine, plan, SSH, harden, baseline
+        run: |
+          mkdir -p "$RUNNER_TEMP/acceptance/tap"
+          bats --tap \
+            tests/acceptance/00_fresh.bats \
+            tests/acceptance/01_plan.bats \
+            tests/acceptance/03_ssh_before.bats \
+            tests/acceptance/04_harden.bats \
+            tests/acceptance/06_baseline.bats \
+            | tee "$RUNNER_TEMP/acceptance/tap/1-product.tap"
+      - name: Result table
+        if: ${{ always() }}
+        run: python3 -I tests/acceptance/drive.py summary --job "minimal on ubuntu-24.04"
+      - name: Logs of the run
+        if: ${{ always() }}
+        run: |
+          shopt -s nullglob
+          for f in "$RUNNER_TEMP"/acceptance/logs/*; do
+            echo "::group::$(basename "$f")"
+            cat -- "$f"
+            echo "::endgroup::"
+          done
+
+  desktop-2204:
+    name: desktop on ubuntu-22.04 (harden, audit, baseline)
+    runs-on: ubuntu-22.04
+    timeout-minutes: 180
+    env:
+      ACCEPTANCE_PROFILE: desktop
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install bats (the run's own tool)
+        run: sudo apt-get update && sudo apt-get install -y bats
+      - name: Fresh machine, audit, SSH, harden, baseline, audit after harden
+        run: |
+          mkdir -p "$RUNNER_TEMP/acceptance/tap"
+          bats --tap \
+            tests/acceptance/00_fresh.bats \
+            tests/acceptance/02_audit_fresh.bats \
+            tests/acceptance/03_ssh_before.bats \
+            tests/acceptance/04_harden.bats \
+            tests/acceptance/06_baseline.bats \
+            tests/acceptance/07_audit_after.bats \
+            | tee "$RUNNER_TEMP/acceptance/tap/1-product.tap"
+      - name: Result table
+        if: ${{ always() }}
+        run: python3 -I tests/acceptance/drive.py summary --job "desktop on ubuntu-22.04"
+      - name: Logs of the run
+        if: ${{ always() }}
+        run: |
+          shopt -s nullglob
+          for f in "$RUNNER_TEMP"/acceptance/logs/*; do
+            echo "::group::$(basename "$f")"
+            cat -- "$f"
+            echo "::endgroup::"
+          done

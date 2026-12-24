@@ -1,0 +1,300 @@
+# Shared functions of the acceptance cases (tests/acceptance/*.bats).
+#
+# The cases change the machine they run on for real: firewall, sshd, PAM,
+# sysctl, packages, systemd units. They run only on a disposable
+# GitHub-hosted runner, started by .github/workflows/acceptance.yml. Every
+# case file loads this file and calls acceptance_guard first, in setup_file
+# and again at the start of setup, so that nothing of a case runs anywhere
+# else. The guard fails (it does not skip: a skip looks green).
+#
+# Loading this file defines functions and nothing else: no command runs at
+# load time (tests/bats/acceptance_guard.bats checks it).
+
+# acceptance_guard: return 0 only on a GitHub-hosted runner in a run of the
+# acceptance workflow; otherwise print why to stderr and return 1.
+#
+# GITHUB_ACTIONS is "true" when GitHub Actions runs the workflow, and
+# RUNNER_ENVIRONMENT is "github-hosted" on a runner GitHub provides
+# ("self-hosted" on any other); GITHUB_WORKFLOW_REF is the ref path of the
+# workflow file, owner/repo/.github/workflows/<file>@<ref> (GitHub Docs,
+# "Variables reference", default environment variables).
+# LINUX_SETUP_ACCEPTANCE is set by .github/workflows/acceptance.yml only.
+acceptance_guard() {
+  local problems=()
+  if [[ "${GITHUB_ACTIONS:-}" != "true" ]]; then
+    problems+=("GITHUB_ACTIONS is not true")
+  fi
+  if [[ "${RUNNER_ENVIRONMENT:-}" != "github-hosted" ]]; then
+    problems+=("RUNNER_ENVIRONMENT is not github-hosted")
+  fi
+  if [[ "${LINUX_SETUP_ACCEPTANCE:-}" != "disposable-runner" ]]; then
+    problems+=("LINUX_SETUP_ACCEPTANCE is not set by the acceptance workflow")
+  fi
+  if [[ "${GITHUB_WORKFLOW_REF:-}" != */.github/workflows/acceptance.yml@* ]]; then
+    problems+=("GITHUB_WORKFLOW_REF does not name .github/workflows/acceptance.yml")
+  fi
+  if ((${#problems[@]} > 0)); then
+    printf 'acceptance_guard: refused. These cases change the machine for real (firewall, sshd, PAM, sysctl, packages, systemd units) and run only on a GitHub-hosted runner started by .github/workflows/acceptance.yml. Not met: %s.\n' \
+      "$(acc_join '; ' "${problems[@]}")" >&2
+    return 1
+  fi
+  return 0
+}
+
+# acc_join <separator> <item>...: the items joined by the separator.
+acc_join() {
+  local sep="$1" out="" item
+  shift
+  for item in "$@"; do
+    if [[ -n "$out" ]]; then out+="$sep"; fi
+    out+="$item"
+  done
+  printf '%s' "$out"
+}
+
+# acc_init: the paths every case uses. Called after the guard.
+#   REPO_ROOT    the checkout under test (the clone, owned by the runner user)
+#   ACC_DIR      state that carries from one case file to the next
+#   ACC_PROFILE  the profile of this job (ACCEPTANCE_PROFILE, default desktop)
+acc_init() {
+  REPO_ROOT="$(cd "$BATS_TEST_DIRNAME/../.." && pwd)"
+  ACC_DIR="${RUNNER_TEMP:?}/acceptance"
+  ACC_PROFILE="${ACCEPTANCE_PROFILE:-desktop}"
+  ACC_DRIVE="$REPO_ROOT/tests/acceptance/drive.py"
+  mkdir -p "$ACC_DIR/logs" "$ACC_DIR/state" "$ACC_DIR/ssh"
+  export REPO_ROOT ACC_DIR ACC_PROFILE ACC_DRIVE
+}
+
+# acc_note <text>: one line for the job's step summary (measurements and
+# counts, no verdicts); the workflow copies the file into the summary.
+acc_note() {
+  printf '%s\n' "$*" >> "$ACC_DIR/notes.md"
+}
+
+# acc_now: the wall clock in seconds with microseconds (bash's EPOCHREALTIME).
+acc_now() {
+  printf '%s' "$EPOCHREALTIME"
+}
+
+# acc_seconds <start> <end>: the seconds between two acc_now values, one
+# decimal.
+acc_seconds() {
+  awk -v a="$1" -v b="$2" 'BEGIN { printf "%.1f", b - a }'
+}
+
+# acc_timed <logfile> <command>...: run the command with standard output
+# and standard error into <logfile>, each line prefixed with the wall clock
+# at which it arrived (acc_now). Returns the command's exit status.
+acc_timed() {
+  local -
+  set -o pipefail
+  local logfile="$1" line
+  shift
+  "$@" 2>&1 | while IFS= read -r line || [[ -n "$line" ]]; do
+    printf '%s %s\n' "$EPOCHREALTIME" "$line"
+  done > "$logfile"
+}
+
+# acc_config_snapshot <file>: the sha256 of every regular file below /etc
+# and of the installed tree /usr/local/lib/linux-setup (without its venv
+# and byte-code caches), then the names below /var/backups/linux-setup.
+# Read as root; changes nothing.
+acc_config_snapshot() {
+  local -
+  set -o pipefail
+  local out="$1" d
+  {
+    sudo find /etc -xdev -type f -print0 | sort -z | sudo xargs -0 -r sha256sum
+    d=/usr/local/lib/linux-setup
+    if sudo test -d "$d"; then
+      sudo find "$d" \( -path "$d/venv" -o -name __pycache__ \) -prune -o -type f -print0 |
+        sort -z | sudo xargs -0 -r sha256sum
+    fi
+    printf '== backups\n'
+    if sudo test -d /var/backups/linux-setup; then
+      sudo find /var/backups/linux-setup -mindepth 1 -printf '%P\n' | sort
+    fi
+  } > "$out"
+}
+
+# acc_diff <before> <after>: succeed when both files are equal, else print
+# the difference and fail.
+acc_diff() {
+  if ! cmp -s -- "$1" "$2"; then
+    diff -- "$1" "$2" | head -n 60 >&2 || true
+    return 1
+  fi
+}
+
+# acc_absent <fixed text> <file>: succeed when no line of the file holds
+# the text, else print the lines and fail. (A negated command, "! grep",
+# does not fail a bats case: bash's errexit ignores it.)
+acc_absent() {
+  if grep -F -- "$1" "$2" >&2; then
+    printf 'found, but must be absent: %s (in %s)\n' "$1" "$2" >&2
+    return 1
+  fi
+  return 0
+}
+
+# acc_run_names <file>: the names of the run JSON files in
+# /var/log/linux-setup, one per line, sorted.
+acc_run_names() {
+  local -
+  set -o pipefail
+  if sudo test -d /var/log/linux-setup; then
+    sudo find /var/log/linux-setup -maxdepth 1 -name 'provision-security_*.json' -printf '%f\n' | sort > "$1"
+  else
+    : > "$1"
+  fi
+}
+
+# acc_new_run <before-file>: print the path of the one run JSON that is not
+# in <before-file>; fail when there is none or more than one.
+acc_new_run() {
+  local -
+  set -o pipefail
+  local now new
+  now="$(mktemp)"
+  acc_run_names "$now"
+  new="$(comm -13 -- "$1" "$now")"
+  rm -f -- "$now"
+  if [[ -z "$new" || "$new" == *$'\n'* ]]; then
+    printf 'expected exactly one new run JSON in /var/log/linux-setup, found: %s\n' "${new:-none}" >&2
+    return 1
+  fi
+  printf '/var/log/linux-setup/%s\n' "$new"
+}
+
+# acc_finding_ids <run-json>: the ids of the run's findings, one per line.
+acc_finding_ids() {
+  sudo jq -r '.findings[]?.id' "$1"
+}
+
+# acc_has_finding <run-json> <id>: succeed when the run recorded the finding.
+acc_has_finding() {
+  sudo jq -e --arg id "$2" '[.findings[]?.id] | index($id) != null' "$1" > /dev/null
+}
+
+# acc_ssh_key: the key pair of the run (generated under RUNNER_TEMP, never
+# committed).
+acc_ssh_key() {
+  printf '%s' "$ACC_DIR/ssh/id_ed25519"
+}
+
+# acc_ssh <command>...: log in over SSH to this machine as the runner's
+# user with the run's key, and run the command there.
+acc_ssh() {
+  ssh -i "$(acc_ssh_key)" -o IdentitiesOnly=yes -o BatchMode=yes \
+    -o StrictHostKeyChecking=accept-new -o UserKnownHostsFile="$ACC_DIR/ssh/known_hosts" \
+    -o ConnectTimeout=20 "$(id -un)@127.0.0.1" "$@"
+}
+
+# acc_ssh_offered_methods: the authentication methods the running sshd
+# offers, as the ssh client reports them when it has none to try
+# ("Permission denied (publickey,password)."). Measures the server that
+# runs, not the configuration on disk.
+acc_ssh_offered_methods() {
+  local out
+  out="$(ssh -o BatchMode=yes -o PubkeyAuthentication=no -o PasswordAuthentication=no \
+    -o KbdInteractiveAuthentication=no -o GSSAPIAuthentication=no -o HostbasedAuthentication=no \
+    -o StrictHostKeyChecking=accept-new -o UserKnownHostsFile="$ACC_DIR/ssh/known_hosts" \
+    -o ConnectTimeout=20 "$(id -un)@127.0.0.1" true 2>&1 || true)"
+  if [[ "$out" =~ Permission\ denied\ \(([^\)]*)\) ]]; then
+    printf '%s\n' "${BASH_REMATCH[1]}"
+    return 0
+  fi
+  printf 'no "Permission denied (...)" in the answer of sshd: %s\n' "$out" >&2
+  return 1
+}
+
+# acc_sshd_unit: the unit that runs sshd here (ssh.service on Debian and
+# Ubuntu, sshd.service elsewhere).
+acc_sshd_unit() {
+  local u
+  for u in ssh.service sshd.service; do
+    if systemctl list-unit-files "$u" > /dev/null 2>&1; then
+      systemctl show -p Id --value "$u"
+      return 0
+    fi
+  done
+  return 1
+}
+
+# acc_sshd_option <name>: the value sshd -T reports for the option (lower
+# case name), as root.
+acc_sshd_option() {
+  local -
+  set -o pipefail
+  sudo sshd -T | awk -v k="$1" '$1 == k { $1 = ""; sub(/^ /, ""); print; exit }'
+}
+
+# acc_harden <logfile> [profile]: harden as the Quick Start writes it, the
+# clone as working directory; output into <logfile> with the time of each
+# line. Leaves the run JSON's path in ACC_RUN_JSON and the seconds in
+# ACC_SECONDS.
+acc_harden() {
+  local logfile="$1" profile="${2:-$ACC_PROFILE}" before start rc=0
+  before="$(mktemp)"
+  acc_run_names "$before"
+  start="$(acc_now)"
+  (cd "$REPO_ROOT" && acc_timed "$logfile" sudo bash scripts/provision-security.sh harden --profile "$profile") || rc=$?
+  ACC_SECONDS="$(acc_seconds "$start" "$(acc_now)")"
+  ACC_RUN_JSON="$(acc_new_run "$before" || true)"
+  rm -f -- "$before"
+  return "$rc"
+}
+
+# acc_audit <logfile> [--quick]: audit as the CLI reference writes it,
+# sudo bash scripts/provision-security.sh audit, from the clone. Leaves the
+# run JSON's path in ACC_RUN_JSON.
+acc_audit() {
+  local logfile="$1" before rc=0
+  shift
+  before="$(mktemp)"
+  acc_run_names "$before"
+  (cd "$REPO_ROOT" && acc_timed "$logfile" sudo bash scripts/provision-security.sh audit "$@") || rc=$?
+  ACC_RUN_JSON="$(acc_new_run "$before" || true)"
+  rm -f -- "$before"
+  return "$rc"
+}
+
+# acc_unit_active <unit>: succeed when systemd reports the unit active.
+acc_unit_active() {
+  [[ "$(systemctl is-active "$1" 2>/dev/null || true)" == "active" ]]
+}
+
+# acc_pkg_installed <package>: succeed when dpkg reports it installed.
+acc_pkg_installed() {
+  [[ "$(dpkg-query -W -f='${db:Status-Status}' "$1" 2>/dev/null || true)" == "installed" ]]
+}
+
+# acc_services_snapshot <file>: every active service unit with the time it
+# last entered the active state (ActiveEnterTimestampMonotonic), one per
+# line.
+acc_services_snapshot() {
+  local -
+  set -o pipefail
+  local u
+  systemctl list-units --type=service --state=active --no-legend --plain | awk '{ print $1 }' | sort |
+    while IFS= read -r u; do
+      printf '%s %s\n' "$u" "$(systemctl show -p ActiveEnterTimestampMonotonic --value "$u")"
+    done > "$1"
+}
+
+# acc_falco_unit: the one Falco driver unit that is active, nothing when none.
+acc_falco_unit() {
+  local u
+  for u in falco-modern-bpf.service falco-bpf.service falco.service; do
+    if acc_unit_active "$u"; then
+      systemctl show -p Id --value "$u"
+      return 0
+    fi
+  done
+}
+
+# acc_poetry_bin: the directory of the CLI's entry points that poetry
+# install made (the project's virtual environment), from the clone.
+acc_poetry_bin() {
+  (cd "$REPO_ROOT" && poetry env info --path) | sed 's|$|/bin|'
+}

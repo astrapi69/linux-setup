@@ -1,0 +1,129 @@
+# Acceptance run
+
+The roadmap (issue #79) names four phases, each with an exit criterion. The
+cases in this directory measure those criteria on fresh GitHub-hosted runners,
+from the user's side: the commands as the wiki gives them, run as the wiki says
+(the clone as a normal user, `sudo` where the wiki writes `sudo`), and the
+outcome measured with the system's own tools, not with the product's own
+verification alone. No stub, no fake root, no PATH trick.
+
+**These cases change the machine for real** (firewall, sshd, PAM, sysctl,
+packages, systemd units). They run only in
+[`.github/workflows/acceptance.yml`](../../.github/workflows/acceptance.yml) on a
+GitHub-hosted runner, never on a workstation. Every file here calls the guard
+first (`acceptance_guard` in `helpers.bash`, the same check at the top of
+`drive.py`): it fails, it does not skip, unless `GITHUB_ACTIONS` is `true`,
+`RUNNER_ENVIRONMENT` is `github-hosted`, `GITHUB_WORKFLOW_REF` names
+`.github/workflows/acceptance.yml` (GitHub Docs, "Variables reference", default
+environment variables) and `LINUX_SETUP_ACCEPTANCE` is set, which only the
+acceptance workflow sets. `tests/bats/acceptance_guard.bats` in the normal suite
+checks the guard and that every file here calls it before anything else.
+No Makefile target runs these files, and neither `make test`, `make test-bats`
+(bats on `tests/bats`, not recursive) nor `tests/select-bats-files.sh` (prints
+`tests/bats` or files from `tests/bats/*.bats`) picks them up.
+
+## Layout
+
+- `helpers.bash`: the guard and the shared functions; loading it runs nothing.
+- `NN_*.bats`: the cases, numbered in the order they run. State carries from file
+  to file in `$RUNNER_TEMP/acceptance` (`state/`, `logs/`, `notes.md`).
+- `drive.py`: the Python side (process table sampler, AIDE tree reader, step
+  summary; the GUI and TUI drivers come with phase 4).
+
+Each case's name starts with its criterion id; the workflow's step summary has
+one line per criterion id (passed, failed) and the measurements of the run. A
+case named `facts:` records what the runner brings and measures nothing against
+a criterion.
+
+## Jobs
+
+| Job | Image | Profile | Files |
+|-----|-------|---------|-------|
+| `desktop-2404` | `ubuntu-24.04` | desktop | the full way |
+| `server-2404` | `ubuntu-24.04` | server | fresh, plan, SSH, harden, baseline, egress |
+| `minimal-2404` | `ubuntu-24.04` | minimal | fresh, plan, SSH, harden, baseline, no Falco and no AIDE |
+| `desktop-2204` | `ubuntu-22.04` | desktop | fresh, audit, SSH, harden, baseline, audit after harden |
+
+The workflow installs the run's own tools: bats before the first case (every
+case runs in it, so this order cannot be changed; its `apt-get update` also
+refreshes the package lists harden reads), Poetry, Xvfb and the libraries Qt
+needs for its xcb platform after the product's steps of phases 1 to 3.
+Everything the product needs comes from the product's own documented steps.
+
+## Criteria and cases
+
+State: **in PR** (the case is here and runs), **to come** (planned in a later
+commit of this pull request), **open** (the case shows a product defect; it was
+moved out of this pull request and reported, see the one sentence).
+
+| Id | Roadmap (#79) | In the user's words | How it is measured | Case | State |
+|----|---------------|---------------------|--------------------|------|-------|
+| AC-1.1 | Phase 1 exit: "a harden run is safe on a remote host" | I can still log in over SSH with my key after harden | `ssh -i <key>` to localhost as the runner's user before and after harden; `sshd -t`; `systemctl is-active` of the SSH unit | 03_ssh_before, 08_remote_safe | in PR (before), to come (after) |
+| AC-1.2 | Phase 1 exit | The firewall lets SSH in and keeps other incoming connections out | `ufw status verbose`; from a network namespace (another host on a veth link): `ssh` connects, a listener on another port is not reached | 08_remote_safe | to come |
+| AC-1.3 | #62 | The daemon is on the system bus after harden and answers `Version` | `busctl --system status org.astrapi.LinuxSetup1`; `busctl call ... Version` | 09_daemon | to come |
+| AC-1.4 | #62 | A caller without authorization cannot change the machine through the daemon | `busctl`/`dbus-send` as the runner's user, no polkit agent: `Harden`, `Fix`, `RestoreBackup`, `SetSettings` end with `org.freedesktop.DBus.Error.AccessDenied`; checksums of `/etc` and the installed tree before and after are equal | 09_daemon | to come |
+| AC-1.5 | #62 | Root is served | a guarded method called as root is answered by the method itself, not refused | 09_daemon | to come |
+| AC-1.6 | #63 | The root timers and services run no file I could change | every unit the product installs (`systemctl list-unit-files`, `systemctl cat`): each executed file and every directory up to `/` is owned by root and not writable by others (`stat`); none is in the clone | 10_units | to come |
+| AC-1.7 | #64 | The SSH fix can be undone exactly | `fix --fix ssh.password_auth_enabled`, then `rollback.sh --restore` of its backup: `cmp` with the copy before the fix; `sshd -t` | 11_ssh_fix_restore | to come |
+| AC-2.1 | Phase 2 exit: "a documented, verifiable baseline" | The preview needs no root and changes nothing | `bash scripts/provision-security.sh plan --profile P` as the runner's user: exit 0, the plan JSON it names parses; sha256 of every file below `/etc` and the installed tree, and the run files in `/var/log/linux-setup`, equal before and after | 01_plan | in PR |
+| AC-2.2 | Phase 2 exit: "audit reports deviations as findings" | An audit of a fresh machine tells me what is missing | `sudo bash scripts/provision-security.sh audit`: exit 0 (assumption: the wiki names no exit code for audit; Scheduling & Automation says findings belong in the report, not in the exit code); no file below `/etc` changed (CLI reference: audit changes no configuration); the run JSON in `/var/log/linux-setup/` parses with the shared finding schema; it names every gap measured independently: `ufw status`, `sysctl -n` against the baseline file, `sshd -T`, `dpkg-query` | 02_audit_fresh | in PR |
+| AC-2.3 | Phase 2 exit | Harden runs to its end, and the reports are where the wiki says | `sudo bash scripts/provision-security.sh harden --profile P`: exit 0, "Done." in its output; `/var/log/linux-setup/provision-security_*.json` and `.md`; `~/linux-setup-report/latest.md` owned by the user, equal to the run's `.md` | 04_harden | in PR |
+| AC-2.4 | Phase 2 exit; Hardening Guide, UFW | The firewall is on | `ufw status verbose`: active, deny incoming, outgoing as the profile says, OpenSSH allowed; `systemctl is-enabled ufw` | 06_baseline | in PR |
+| AC-2.5 | Hardening Guide, Fail2ban | Fail2ban protects SSH | `systemctl is-active fail2ban`; `fail2ban-client status` lists `sshd`; `fail2ban-client get sshd bantime` 86400, `maxretry` 3; `cmp` of the jail file | 06_baseline | in PR |
+| AC-2.6 | #65 | The kernel runs with the sysctl baseline | every key of `/etc/sysctl.d/99-linux-setup.conf` against `sysctl -n` | 06_baseline | in PR |
+| AC-2.7 | #66 | sshd runs with the SSH baseline | every option of the drop-in against `sshd -T`; `sshd -t`; the SSH unit active | 06_baseline | in PR |
+| AC-2.8 | #67 | Security updates install themselves | `dpkg-query` of `unattended-upgrades` and `apt-listchanges`; `apt-config dump` of `APT::Periodic::Update-Package-Lists` and `APT::Periodic::Unattended-Upgrade`: "1" | 06_baseline | in PR |
+| AC-2.9 | #72 | AppArmor is on | `aa-status --enabled`; profiles in enforce mode; `systemctl is-enabled apparmor` | 06_baseline | in PR |
+| AC-2.10 | #68 | Falco watches the machine (desktop, server) | `dpkg-query falco`; one Falco driver unit active (`systemctl is-active`); `cmp` of the local rules; minimal: none of it | 06_baseline | in PR |
+| AC-2.11 | #75 | AIDE has a baseline and checks weekly (desktop, server) | `cmp` of `/etc/aide/aide.conf`; `/var/lib/aide/aide.db` not empty; `aide-check.timer` enabled and active; minimal: none of it | 06_baseline | in PR |
+| AC-2.12 | Hardening Guide, Auditd | auditd records what the rules name | `systemctl is-active auditd`; every `-k` key of the installed rules in `auditctl -l` | 06_baseline | in PR |
+| AC-2.13 | #69 | There is one daily check, not two | every timer unit (`systemctl list-unit-files --type=timer`) whose service (`systemctl cat`) runs `verify-security`: exactly `security-check.timer`, enabled and active, running the root-owned script; no cron entry; `systemctl start security-check.service` ends with Result success | 06_baseline | in PR |
+| AC-2.14 | Phase 2 exit | After harden, the audit no longer names what harden fixed | `sudo bash scripts/provision-security.sh audit`: none of the fresh audit's gaps, no `sysctl.*`, `ssh.*` baseline keys, `firewall.disabled`, `package.missing.*` of what harden installs, `aide.not_initialized`, `updates.*`, `service.not_running.*` of its units | 07_audit_after | in PR |
+| AC-2.15 | Quick Start: "Idempotent and safe to re-run" | Running harden again changes nothing | second harden: exit 0; sha256 of every file below `/etc` and of the installed tree equal; no new name in `/var/backups/linux-setup`; `ActiveEnterTimestampMonotonic` of every running service unchanged, except `linux-setupd.service`, which harden restarts (GUI page, issue #120) | 05_repeat_harden | in PR |
+| AC-2.16 | Hardening Guide line 7 and "What harden skips, and what always runs fresh" (#151) | A repeated harden skips what is still fresh and runs no scanner | the second run's own log and its process table (`drive.py proc-watch`, `/proc` every 50 ms; positive control: `apt install` is seen): one case per row of the table: `apt update` skipped with its reason, `rkhunter --propupd` skipped with its reason, the Falco package not installed again, the daemon's venv and `dbus-next` not installed again; and neither Lynis nor chkrootkit runs, `scan.not_run_in_harden` recorded | 05_repeat_harden | in PR |
+| AC-2.17 | Phase 2 exit: "audit reports deviations as findings" | When I turn a protection off, the audit tells me, and the documented remedy brings it back | firewall: `ufw disable`, audit names `firewall.disabled`, `fix --fix firewall.disabled`, audit no longer names it; sysctl: `sysctl -w` of one key, audit names `sysctl.<key>`, harden (no `fix` exists for it, CLI reference) removes it; sshd: `PasswordAuthentication yes` in the drop-in, audit names `ssh.password_auth_enabled`, the fix reports not applied and names the drop-in as documented, harden removes it | 12_deviations | to come |
+| AC-3.1 | #70; Phase 3 exit: "a bad change can be undone" | Every file harden changed has a backup | `rollback.sh --list`: a backup for each file of the table "What is backed up" that existed before harden and changed; its content equal to the copy taken before harden (`cmp`) | 13_rollback | to come |
+| AC-3.2 | #70 | A restore gives me the file as it was | `rollback.sh --restore <backup> <file>`: `cmp` with the copy before harden | 13_rollback | to come |
+| AC-3.3 | #70 | A restore of anything else is refused | `rollback.sh --restore` with a target not in the table: exit 2, one line on stderr, nothing copied (checksums) | 13_rollback | to come |
+| AC-3.4 | #71; Phase 3 exit: "profiles change real behavior" | The preview differs per profile as documented | `plan` for desktop, server, minimal: Falco and AIDE actions only for desktop and server; `default deny outgoing` with 53, 80/tcp, 443/tcp, 123/udp only for server | 01_plan | in PR |
+| AC-3.5 | #73 | A server only talks out on the documented ports | after harden `--profile server`: a real connection to port 443 succeeds, one to another port is refused (`curl`/`bash /dev/tcp` with a timeout), measured before and after harden | 21_server_egress | to come |
+| AC-3.6 | #71 | A minimal machine has no Falco and no AIDE | after harden `--profile minimal`: `dpkg-query`, `systemctl`, no `/var/lib/aide/aide.db`, outgoing allowed | 22_minimal | to come |
+| AC-3.7 | #76 | Without opting in, OpenSCAP is not there and the scan says so | `dpkg-query` of the OpenSCAP packages; `bash scripts/compliance-scan.sh --profile cis`: the documented message and exit code | 14_optional | to come |
+| AC-3.8 | #76 | With the opt-in, the scan works as documented | `bash scripts/install-openscap.sh`, then `bash scripts/compliance-scan.sh --profile cis`: its JSON, or the documented refusal of the installer; wall time measured | 14_optional | to come |
+| AC-3.9 | #77 | Without opting in, USBGuard is not there and the check says so | `dpkg-query usbguard`; the verification's documented line | 14_optional | to come |
+| AC-3.10 | #77 | With the opt-in, USBGuard runs | `bash scripts/install-usbguard.sh`: service active, `/etc/usbguard/rules.conf` mode 0600, no `usbguard.not_running` | 14_optional | to come |
+| AC-4.1 | #110, #78; Phase 4 exit | The CLI installs as the wiki says and offers every subcommand | `poetry install`, `poetry run linux-setup --help` and each subcommand's `--help` | 15_cli | to come |
+| AC-4.2 | #86, #78 | audit, plan and harden work from the CLI; harden asks for consent | `linux-setup audit`, `plan --json`; `harden` without a terminal and without `--yes`: exit 2, nothing changed; `harden --yes`: exit 0 | 15_cli | to come |
+| AC-4.3 | #78 | A targeted fix works from the CLI | `linux-setup fix firewall.disabled --yes` after `ufw disable`: `ufw status` active | 15_cli | to come |
+| AC-4.4 | #58, #78 | The process check works from the CLI | `linux-setup processes --json`: JSON that parses | 15_cli | to come |
+| AC-4.5 | #76, #78 | The compliance scan works from the CLI | `linux-setup compliance --json`: the documented outcome | 15_cli | to come |
+| AC-4.6 | #70, #78 | Rollback works from the CLI | `linux-setup rollback list`, `rollback restore`: as `rollback.sh` | 15_cli | to come |
+| AC-4.7 | #88, #78 | Settings work from the CLI | `linux-setup config list/get/set`: a value set is read back, a wrong one is refused | 15_cli | to come |
+| AC-4.8 | #78 | The last run's state is shown | `linux-setup latest`: JSON of the last run | 15_cli | to come |
+| AC-4.9 | Phase 4 exit: "the capability matrix ... has no gaps" | Every command the matrix names exists; how many cells say there is none | every command of the CLI column against `linux-setup --help`; count of the cells that say a capability is not offered (reported, not judged) | 16_matrix | to come |
+| AC-4.10 | #86 | The GUI starts for a normal user | `poetry install --with gui`, `poetry run linux-setup-gui` on an Xvfb started for the run: the main window appears (its own Qt objects, `drive.py`) | 18_gui | to come |
+| AC-4.11 | #78 | Every GUI action of the matrix has its control | the window's buttons against the matrix's GUI column | 18_gui | to come |
+| AC-4.12 | #86 | A change of the machine asks me first, and nothing happens when I decline | Apply All Safe Fixes, declined: checksums equal before and after | 18_gui | to come |
+| AC-4.13 | #88 | The Settings dialog saves what `linux-setup config get` then reads | the dialog's spin box set and saved; `linux-setup config get gui.refresh_interval_sec` | 18_gui | to come |
+| AC-4.14 | #86, #62 | With authorization, the GUI shows the last run and an audit started there ends in a report | a polkit rules file the run writes under `$RUNNER_TEMP` and installs, for the action ids read from the installed policy file; then the GUI on start and Run Quick Audit | 19_gui_authorized | to come |
+| AC-4.15 | #78 | Every TUI entry of the matrix is in the menu, and verify runs | `bash scripts/linux-setup-ui.sh` through a pseudo terminal (Python `pty`) | 17_tui | to come |
+| AC-4.16 | Goal 4 "Honest docs" | The Quick Start works as written on a fresh machine | every command of a code block of `docs/wiki/Quick-Start.md`, in the page's order (not `make test`, the developer's suite run by `ci.yml`) | 30_quickstart | to come |
+
+## What a hosted runner cannot show
+
+Each line: what is not measured here, why, and what the run measures instead.
+
+| Not measured | Why | Measured instead |
+|--------------|-----|------------------|
+| The baseline after a reboot (UFW, sysctl, units started at boot) | A hosted runner cannot reboot: a reboot ends the job and the machine | `systemctl is-enabled` of the units, the installed files (`cmp`) |
+| Timers firing on their schedule (daily 07:00, weekly Sunday 04:00) | A job lasts a few hours and the schedule is not reachable without changing the clock | the timers enabled and active, `security-check.service` started by hand (AC-2.13) |
+| The polkit password prompt at a desktop session (`auth_admin_keep` for an active session) | A runner has no seat, no graphical session and no polkit agent | the refusal without authorization (AC-1.4) and the GUI with a rules file (AC-4.14) |
+| Mail delivery (chkrootkit, timer mails) | No mail transport and no recipient on a runner | none |
+| SSH login and refused connections from a physically other host | The run has one machine | a network namespace on a veth link as the other host (AC-1.2) |
+| A Fail2ban ban of a host that fails to log in | Not built in this pull request | the jail loaded with its documented limits (AC-2.5) |
+| Debian 12+ and Arch | GitHub offers no hosted image for them (GitHub Docs, "GitHub-hosted runners") | Ubuntu 24.04 and 22.04 |
+| `xdg-open ~/linux-setup-report/latest.md` (Quick Start) | No desktop session and no handler for the file on a runner | the file exists, owned by the user, equal to the run's report (AC-2.3) |
+| USBGuard blocking a real USB device | A runner has no USB devices to plug | the service and its policy (AC-3.10) |
+| The other branches of the table "What harden skips" (package lists dated in the future, an install that fails after a skipped update and is retried, packages changed since the last `rkhunter --propupd`) | They need a changed clock, a broken archive or a package change between two runs; a stub is not allowed | the skip branch of every row right after the first harden (AC-2.16) |
+| The GUI on a real X11 or Wayland desktop | A runner has no display | Xvfb (AC-4.10 to AC-4.14) |
+| `make test` (Quick Start) | It is the developer's suite, not a user's step; `ci.yml` runs it on every pull request | none here |
