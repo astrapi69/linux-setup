@@ -6,10 +6,12 @@ import json
 import os
 import pwd
 import subprocess
+import time
 from PySide6 import QtWidgets, QtCore, QtGui
 from . import (audit_actions, backup_texts, backups_logic, consent, consent_logic,
                findings_logic, run_progress)
 from .backend_client import BackendClient
+from . import desktop_notify, run_end_logic
 
 
 class MainWindow(QtWidgets.QWidget):
@@ -130,7 +132,7 @@ class MainWindow(QtWidgets.QWidget):
         for name, enabled in run_progress.button_states(busy).items():
             getattr(self, name).setEnabled(enabled)
 
-    async def _follow(self, label, call, on_text):
+    async def _follow(self, label, call, on_text, ends_run=True):
         """Await a daemon call that starts a run, and show the run meanwhile (issue #221).
 
         gui/run_progress.py follows the call: on_text gets the run's output
@@ -138,18 +140,63 @@ class MainWindow(QtWidgets.QWidget):
         time since the start and the step. The buttons that start a run are
         disabled until the call has ended, however it ends; a call that
         fails or is refused is written into the output log with its text.
+
+        The end of the call is the end of the run: _run_ended gets its
+        outcome in one line, whether the call returned or raised (issue
+        #88). Apply All Fixes passes ends_run=False for each of its fixes
+        and reports its end once, after its last fix.
         """
         self._set_busy(True)
+        run = run_end_logic.run_of(call)
+        started = time.time()
         try:
-            return await run_progress.follow(
+            reply = await run_progress.follow(
                 self.client, call, on_text,
                 lambda progress: self.status_label.setText(
                     run_progress.status_text(label, progress)))
         except Exception as e:
             self.append_output(run_progress.failure_text(e))
+            if ends_run:
+                self._run_ended(run, run_end_logic.outcome_line(run, error=e), started)
             raise
         finally:
             self._set_busy(False)
+        if ends_run:
+            self._run_ended(run, run_end_logic.outcome_line(run, reply), started)
+        return reply
+
+    def _run_ended(self, run, line, started):
+        """What the end of a run shows besides the window (issue #88).
+
+        gui/run_end_logic.py decides from the user settings, read now, so a
+        change saved in Settings counts from the next end of a run: a
+        desktop notification with the outcome line (notifications.enabled),
+        and the report the run wrote, opened with the desktop's handler
+        (report.auto_open). Only the user's copy below the home of the user
+        the GUI runs as is opened, never a path from the daemon's reply; when
+        the user wants it opened and it is not, the output log says why.
+        """
+        settings = self.client.user_settings()
+        if run_end_logic.notifies(run, settings):
+            asyncio.create_task(self._notify(line))
+        path = run_end_logic.user_report_path(run_end_logic.home_of(os.getuid()))
+        opens, note = run_end_logic.report_to_open(
+            run, settings, path, run_end_logic.report_state(path), started)
+        if note:
+            self.append_output(note)
+        if opens and not QtGui.QDesktopServices.openUrl(QtCore.QUrl.fromLocalFile(path)):
+            self.append_output(f"Report not opened: no application on this desktop opened {path}.")
+
+    async def _notify(self, line):
+        """Show the outcome of a run as a desktop notification (issue #88).
+
+        A notification that cannot be shown (no session bus, no
+        notification server) is said in the output log; the run's outcome
+        is in the window either way.
+        """
+        problem = await desktop_notify.notify(line)
+        if problem:
+            self.append_output(problem)
 
     def display_error(self, text):
         """Central error card instead of a silent status line (issue #120)."""
@@ -271,14 +318,16 @@ class MainWindow(QtWidgets.QWidget):
 
     async def _apply_fixes_loop(self, fix_ids):
         self._begin_action(f"Applying {len(fix_ids)} fix(es)")
+        started = time.time()
         last_meta = {}
         outcomes = []
         for number, fid in enumerate(fix_ids, 1):
             # One run per fix; its output follows the output of the one before.
+            # The batch ends once, after its last fix (issue #88).
             try:
                 meta = await self._follow(
                     f"Applying fix {number} of {len(fix_ids)}: {fid}",
-                    self.client.fix(fid), self.append_output)
+                    self.client.fix(fid), self.append_output, ends_run=False)
             except Exception as e:
                 outcomes.append((fid, False, f"Fix {fid} was not applied: {e}"))
                 self.append_output(outcomes[-1][2])
@@ -287,6 +336,7 @@ class MainWindow(QtWidgets.QWidget):
             applied, message = findings_logic.fix_outcome(fid, meta)
             outcomes.append((fid, applied, message))
             self.append_output(message)
+        self._run_ended("fix", run_end_logic.batch_line(outcomes), started)
         summary, any_applied = findings_logic.fix_batch_summary(outcomes)
         if not any_applied:
             self.display_error(summary)
@@ -328,13 +378,13 @@ class MainWindow(QtWidgets.QWidget):
         asyncio.create_task(self.load_latest())  # refresh
 
     def _default_profile(self):
-        # Use the configured default profile (issue #78, settings #88).
-        try:
-            from backend.storage import settings
-
-            return settings.user_store().get("profile.default")
-        except Exception:
+        # Use the configured default profile (issue #78, settings #88). The
+        # client reads the user settings anew at each call and gives None
+        # when they cannot be read; then the default is desktop.
+        settings = self.client.user_settings()
+        if not isinstance(settings, dict):
             return "desktop"
+        return settings.get("profile.default", "desktop")
 
     def _start_read_only(self, action, start):
         """Start an action that changes nothing (issue #88).

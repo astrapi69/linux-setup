@@ -17,6 +17,16 @@
 `audit`, `harden`, `fix` and `rollback` run the scripts directly, not through
 the D-Bus daemon, and need root.
 
+With `--json`, `plan`, `processes` and `compliance` print exactly one JSON
+document on standard output, so a program can read it whole (for example
+`linux-setup processes --json | jq .findings`). What their script writes
+for a person while it runs goes to standard error. For `processes` and
+`compliance`, a report that is missing gives
+`{"findings": [], "info": "no report yet"}`, one that is not JSON
+`{"findings": [], "error": "the report <path> is not JSON"}`, and the exit
+code is the script's. Without `--json`, their script's lines and a summary
+of the report go to standard output.
+
 ## Core scripts (`scripts/`)
 
 | Script | Function |
@@ -117,7 +127,9 @@ Fixes", CLI `fix <id>`); all others are informational:
 
 ## Capability matrix (issue #78)
 
-Which interface reaches which capability (a dash: not offered there):
+Which interface reaches which capability (a dash: not offered there). The
+TUI column names the entry of the TUI's main menu; every capability has
+one, and `tests/python/test_capability_matrix.py` keeps it so:
 
 | Capability | CLI (`linux-setup …`) | GUI | TUI |
 |------------|----------------------|-----|-----|
@@ -129,8 +141,8 @@ Which interface reaches which capability (a dash: not offered there):
 | AIDE check | via `check-aide.sh` | AIDE Check | aide: after a yes/no, `check-aide.sh` as root through sudo; a box with how it ended, what the script said and its findings |
 | Compliance scan | `compliance [--json]` | Compliance Scan | compliance |
 | Rollback | `rollback list / restore` | Backups browser (consent) | rollback: the list, as root through sudo. restore: a backup of the list with the file it goes back to, a yes/no, then `rollback.sh --restore` as root through sudo; what rollback.sh refuses is shown as refused |
-| Settings | `config list/get/set` | Settings dialog | — |
-| Latest report | `latest` | loads on start | summary (of the last verification JSON, not of the last run) |
+| Settings | `config list/get/set` | Settings dialog | settings: the CLI's `config list`; a picked setting gets a new value through the CLI's `config set`, and a value the CLI refuses is shown as refused |
+| Latest report | `latest` | loads on start | summary: the last run as the CLI's `latest` reports it (read as root), in the words the CLI prints after a run. verify-summary: the last verification JSON |
 
 Root changes from the GUI go through the daemon: the GUI asks for explicit
 consent, the daemon requires polkit, and `Harden` also needs the preview of
