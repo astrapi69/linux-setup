@@ -9,7 +9,10 @@
 # time: getent names a home below $STUB for that user, and the key goes into
 # its ~/.ssh/authorized_keys, so no test writes into a real home. The check
 # reads the Match and Include lines of the sshd_config LS_SSHD_CONFIG names,
-# here one below $STUB, not the runner's own.
+# here one below $STUB, not the runner's own. systemctl show answers for
+# the SSH unit as openssh-server's ssh.service does (ssh_unit_stub.bash).
+
+load ssh_unit_stub
 
 setup() {
   REPO_ROOT="$(cd "$BATS_TEST_DIRNAME/../.." && pwd)"
@@ -17,10 +20,11 @@ setup() {
   CALLS="$STUB/calls.log"
   : > "$CALLS"
   local cmd
-  for cmd in apt apt-get ufw systemctl rkhunter chkrootkit lynis sed sysctl curl gpg; do
+  for cmd in apt apt-get ufw rkhunter chkrootkit lynis sed sysctl curl gpg; do
     printf '#!/usr/bin/env bash\necho "%s $*" >> "%s"\nexit 0\n' "$cmd" "$CALLS" > "$STUB/$cmd"
     chmod +x "$STUB/$cmd"
   done
+  write_systemctl_stub "$STUB" "$CALLS"
   printf '#!/usr/bin/env bash\nexec "$@"\n' > "$STUB/sudo"
   chmod +x "$STUB/sudo"
   # sshd stub: -t succeeds, -T dumps an effective configuration that matches

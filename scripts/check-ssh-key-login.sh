@@ -30,8 +30,9 @@
 #   PermitRootLogin no) and has a home directory and a login shell that
 #   sshd accepts: a regular file with an execute bit, /bin/sh when the
 #   field is empty. nologin and false count as no shell.
-# - sshd is installed and sshd -T -C user=USER prints the configuration
-#   that applies to USER (it needs root).
+# - sshd is installed and sshd -T -C user=USER -f SSHD_CONFIG prints the
+#   configuration that applies to USER (it needs root), read from the file
+#   this check reads itself.
 # - In that configuration: RefuseConnection yes is "no", PubkeyAuthentication
 #   no is "no". "cannot tell" are: AuthenticationMethods that is not any and
 #   has no list that is publickey alone; ForceCommand or ChrootDirectory set;
@@ -47,6 +48,13 @@
 #   match_cfg_line), so any other criterion is "cannot tell", and so are a
 #   Match or Include line with a quote, an Include starting with ~, nesting
 #   deeper than 16 levels and a configuration file this check cannot read.
+# - The service: options on sshd's command line apply on top of sshd_config,
+#   and sshd -T above does not see them (sshd(8), -f and -o). So a yes needs
+#   ssh.service, else sshd.service, as systemd runs it (systemctl show,
+#   drop-ins and overrides included) to start sshd with no option but -D and
+#   $SSHD_OPTS, and SSHD_OPTS to be empty in the unit's Environment= and in
+#   its EnvironmentFile= files; anything else, and a machine where systemd
+#   has neither unit loaded, is "cannot tell".
 # - DenyUsers, AllowUsers, DenyGroups, AllowGroups: plain names are
 #   evaluated; a pattern (* ? !), a list (,) or a USER@HOST form is not,
 #   and makes the answer "cannot tell" unless a plain name already refuses.
@@ -181,7 +189,9 @@ esac
 
 # --- the configuration sshd applies to this user
 command -v sshd >/dev/null 2>&1 || answer "no" "no SSH server is installed here (sshd not found)"
-effective="$(sshd -T -C "user=$user")" \
+# -f: the file the Match and Include scan below reads, not only the one
+# sshd was built with.
+effective="$(sshd -T -C "user=$user" -f "$SSHD_CONFIG")" \
   || answer "cannot tell" "sshd -T -C user=$user failed (it needs root and a valid configuration)"
 [[ -n "$effective" ]] || answer "cannot tell" "sshd -T -C user=$user printed nothing"
 
@@ -628,6 +638,82 @@ read_key_files() {
     bash -c "$KEY_SIDE"$'\ncd / || exit 1\nkey_side "$@"' read-key-files "$@" </dev/null
 }
 
+# service_problem: nothing when systemd starts sshd with no option this
+# check does not see, else why it cannot tell (see the header). systemctl
+# show prints ExecStart with its argv as the unit names it, variables not
+# expanded, and EnvironmentFiles one file per line.
+service_problem() {
+  local unit text="" line argv word value env_file env_line starts=0
+  local -a words
+  for unit in ssh.service sshd.service; do
+    if text="$(systemctl show -p LoadState -p ExecStart -p Environment -p EnvironmentFiles "$unit" 2>/dev/null)" \
+      && [[ $'\n'"$text"$'\n' == *$'\nLoadState=loaded\n'* ]]; then
+      break
+    fi
+    text=""
+  done
+  if [[ -z "$text" ]]; then
+    printf 'systemd has neither ssh.service nor sshd.service loaded, so this check cannot see how sshd is started'
+    return 0
+  fi
+  while IFS= read -r line; do
+    case "$line" in
+      ExecStart=*)
+        starts=$((starts + 1))
+        if [[ "$line" != *'argv[]='* || "$line" == *'argv[]='*'argv[]='* ]]; then
+          printf '%s has an ExecStart this check cannot read' "$unit"
+          return 0
+        fi
+        argv="${line#*argv\[\]=}"
+        argv="${argv%% ; ignore_errors=*}"
+        read -ra words <<<"$argv"
+        if [[ "${words[0]:-}" != */sshd ]]; then
+          printf '%s starts %s, not sshd itself' "$unit" "${words[0]:-nothing}"
+          return 0
+        fi
+        for word in "${words[@]:1}"; do
+          case "$word" in
+            -D | '$SSHD_OPTS' | '${SSHD_OPTS}') ;;
+            *)
+              printf '%s starts sshd as %s, with options this check does not see' "$unit" "$argv"
+              return 0
+              ;;
+          esac
+        done
+        ;;
+      Environment=*SSHD_OPTS=*)
+        value="${line#*SSHD_OPTS=}"
+        if [[ -n "$value" && "$value" != ' '* ]]; then
+          printf 'the Environment of %s sets SSHD_OPTS, options for sshd this check does not see' "$unit"
+          return 0
+        fi
+        ;;
+      EnvironmentFiles=*)
+        env_file="${line#EnvironmentFiles=}"
+        env_file="${env_file% (ignore_errors=*)}"
+        [[ -e "$env_file" ]] || continue
+        if [[ ! -f "$env_file" || ! -r "$env_file" ]]; then
+          printf '%s, an EnvironmentFile of %s, cannot be read' "$env_file" "$unit"
+          return 0
+        fi
+        while IFS= read -r env_line || [[ -n "$env_line" ]]; do
+          [[ "$env_line" =~ ^[[:blank:]]*(export[[:blank:]]+)?SSHD_OPTS[[:blank:]]*= ]] || continue
+          value="${env_line#*=}"
+          value="${value//[\"\'[:space:]]/}"
+          if [[ -n "$value" ]]; then
+            printf 'SSHD_OPTS in %s gives sshd options this check does not see' "$env_file"
+            return 0
+          fi
+        done <"$env_file"
+        ;;
+    esac
+  done <<<"$text"
+  if ((starts != 1)); then
+    printf '%s has no single ExecStart this check can read' "$unit"
+  fi
+  return 0
+}
+
 command -v ssh-keygen >/dev/null 2>&1 \
   || answer "cannot tell" "ssh-keygen is not installed, so the keys cannot be read"
 
@@ -665,6 +751,8 @@ if ((${#checked_files[@]})); then
   case "$key_kind" in
     found)
       [[ -z "$unsure" ]] || answer "cannot tell" "$unsure"
+      service_note="$(service_problem)"
+      [[ -z "$service_note" ]] || answer "cannot tell" "$service_note"
       answer "yes" "$user can log in over SSH with a key from $key_detail"
       ;;
     unsure)

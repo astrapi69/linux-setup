@@ -18,7 +18,11 @@
 # Runs as root on the disposable CI runner; skipped everywhere else,
 # because harden installs below /etc and /usr/local/lib. The tests that run
 # the check itself as root for the account of the user who runs the tests
-# are here too: they need root and another account than root.
+# are here too: they need root and another account than root. systemctl
+# show answers for the SSH unit as openssh-server's ssh.service does
+# (ssh_unit_stub.bash).
+
+load ssh_unit_stub
 
 setup() {
   [ -n "${GITHUB_ACTIONS:-}" ] || skip "runs as root, only on the CI runner"
@@ -27,10 +31,11 @@ setup() {
   CALLS="$STUB/calls.log"
   : > "$CALLS"
   local cmd
-  for cmd in apt apt-get ufw systemctl rkhunter chkrootkit lynis curl gpg; do
+  for cmd in apt apt-get ufw rkhunter chkrootkit lynis curl gpg; do
     printf '#!/usr/bin/env bash\necho "%s $*" >> "%s"\nexit 0\n' "$cmd" "$CALLS" > "$STUB/$cmd"
     chmod +x "$STUB/$cmd"
   done
+  write_systemctl_stub "$STUB" "$CALLS"
   printf '#!/usr/bin/env bash\nexec "$@"\n' > "$STUB/sudo"
   chmod +x "$STUB/sudo"
   cat > "$STUB/sysctl" <<EOF
@@ -313,6 +318,30 @@ ssh_left_alone() {
   check_as_root
   [ "$status" -eq 1 ]
   [ "$output" = "no: $USER_NAME has no usable public key in $KEYS, ${KEYS}2" ]
+}
+
+@test "the check as root asks sshd -T about the file it scans and sees the options the service gives sshd" {
+  give_the_user_a_key
+  check_as_root
+  [ "$status" -eq 0 ]
+  grep -qxF "sshd -T -C user=$USER_NAME -f $STUB/sshd_config" "$CALLS"
+  # Options in SSHD_OPTS apply on top of sshd_config; sshd -T does not see them.
+  printf 'SSHD_OPTS="-o PubkeyAuthentication=no"\n' > "$STUB/default-ssh"
+  check_as_root
+  [ "$status" -eq 1 ]
+  [ "$output" = "cannot tell: SSHD_OPTS in $STUB/default-ssh gives sshd options this check does not see" ]
+}
+
+@test "the check as root reads the SSH unit of the runner itself and finds nothing it cannot see" {
+  # The runner's own systemctl and unit, not the stand-in.
+  rm -f "$STUB/systemctl"
+  if ! grep -qx 'LoadState=loaded' < <(systemctl show -p LoadState ssh.service sshd.service); then
+    skip "no SSH unit is loaded on this runner"
+  fi
+  give_the_user_a_key
+  check_as_root
+  [ "$status" -eq 0 ]
+  [ "$output" = "yes: $USER_NAME can log in over SSH with a key from $KEYS" ]
 }
 
 @test "the check as root says the same for a link to a file only root can read as for a link to nothing" {

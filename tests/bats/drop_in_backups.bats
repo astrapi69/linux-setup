@@ -12,7 +12,11 @@
 # over SSH with a key (scripts/check-ssh-key-login.sh, ssh_key_login.bats).
 # So sshd -T prints fixtures/sshd-T-key-login.txt, getent names a home below
 # $STUB for the user who runs the tests, and that home gets a key made at
-# test time; LS_SSHD_CONFIG names an sshd_config below $STUB.
+# test time; LS_SSHD_CONFIG names an sshd_config below $STUB; systemctl
+# show answers for the SSH unit as openssh-server's ssh.service does
+# (ssh_unit_stub.bash).
+
+load ssh_unit_stub
 
 setup() {
   [ -n "${GITHUB_ACTIONS:-}" ] || skip "runs as root, only on the CI runner"
@@ -24,10 +28,11 @@ setup() {
   SAVE="$STUB/saved"
   mkdir -p "$SAVE"
   local cmd
-  for cmd in apt apt-get ufw systemctl rkhunter chkrootkit lynis sysctl curl gpg aide augenrules; do
+  for cmd in apt apt-get ufw rkhunter chkrootkit lynis sysctl curl gpg aide augenrules; do
     printf '#!/usr/bin/env bash\necho "%s $*" >> "%s"\nexit 0\n' "$cmd" "$CALLS" > "$STUB/$cmd"
     chmod +x "$STUB/$cmd"
   done
+  write_systemctl_stub "$STUB" "$CALLS"
   cat > "$STUB/sshd" <<EOF
 #!/usr/bin/env bash
 echo "sshd \$*" >> "$CALLS"

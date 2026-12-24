@@ -61,6 +61,20 @@ cat '@OUTPUT@'
 exit @RC@
 """
 
+# systemctl show answers for the unit of the test as systemd does, and says
+# that every other unit is not there.
+SYSTEMCTL = """#!/usr/bin/env bash
+if [ "$1" = show ]; then
+  if [ "${@: -1}" = '@UNIT@' ]; then
+    cat '@OUTPUT@'
+  else
+    printf 'LoadState=not-found\\n'
+  fi
+  exit 0
+fi
+exit 1
+"""
+
 
 def _fixture():
     """The effective configuration of the fixture, keyword -> value."""
@@ -105,7 +119,12 @@ def keys(tmp_path_factory):
 class Machine:
     """The machine as the script sees it: the accounts getent knows, the
     configuration sshd -T prints, the sshd_config the script reads for Match
-    and Include lines, and homes below tmp_path."""
+    and Include lines, the unit systemd starts sshd with, and homes below
+    tmp_path.
+
+    The unit is ssh.service of openssh-server as systemctl show prints it:
+    sshd -D $SSHD_OPTS, with an EnvironmentFile that leaves SSHD_OPTS
+    empty. unit None: systemd has no SSH unit loaded."""
 
     def __init__(self, tmp_path):
         self.tmp = tmp_path
@@ -120,6 +139,11 @@ class Machine:
         self.sshd_config = tmp_path / "etc-ssh" / "sshd_config"
         self.sshd_config.parent.mkdir()
         self.sshd_config.write_text("PubkeyAuthentication yes\n", encoding="utf-8")
+        self.unit = "ssh.service"
+        self.exec_start = "/usr/sbin/sshd -D $SSHD_OPTS"
+        self.environment = ""
+        self.default_ssh = tmp_path / "default-ssh"
+        self.default_ssh.write_text("# Options to pass to sshd\nSSHD_OPTS=\n", encoding="utf-8")
         self.accounts = {}
         self.home = self.account(USER)
 
@@ -150,6 +174,17 @@ class Machine:
         getent = self.bin / "getent"
         getent.write_text(GETENT.replace("@PASSWD@", str(passwd)), encoding="utf-8")
         getent.chmod(0o755)
+        shown = self.tmp / "systemctl-show.txt"
+        shown.write_text(
+            "LoadState=loaded\n"
+            f"ExecStart={{ path=/usr/sbin/sshd ; argv[]={self.exec_start} ; ignore_errors=no ; "
+            "start_time=[n/a] ; stop_time=[n/a] ; pid=0 ; code=(null) ; status=0/0 }\n"
+            f"Environment={self.environment}\n"
+            f"EnvironmentFiles={self.default_ssh} (ignore_errors=yes)\n", encoding="utf-8")
+        systemctl = self.bin / "systemctl"
+        systemctl.write_text(SYSTEMCTL.replace("@UNIT@", self.unit or "")
+                             .replace("@OUTPUT@", str(shown)), encoding="utf-8")
+        systemctl.chmod(0o755)
         stub = self.bin / "sshd"
         path = os.environ["PATH"].split(os.pathsep)
         if sshd:
@@ -188,8 +223,9 @@ def test_a_user_with_a_key_in_authorized_keys_can_log_in(tmp_path, keys):
     path = m.add_key(keys["ed25519"])
     rc, out, _ = m.run(USER)
     assert (rc, out) == (0, f"yes: {USER} can log in over SSH with a key from {path}\n")
-    # sshd -T -C prints the configuration that applies to this user (sshd(8)).
-    assert m.calls.read_text(encoding="utf-8").splitlines() == [f"-T -C user={USER}"]
+    # sshd -T -C prints the configuration that applies to this user (sshd(8)),
+    # and -f makes it read the sshd_config the check scans itself.
+    assert m.calls.read_text(encoding="utf-8").splitlines() == [f"-T -C user={USER} -f {m.sshd_config}"]
 
 
 @pytest.mark.parametrize("args", [
@@ -491,6 +527,67 @@ def test_a_configuration_file_it_cannot_read_is_cannot_tell(tmp_path, keys):
         rc, out, _ = m.run(USER)
         unreadable.chmod(0o600)
         assert (rc, out) == (1, f"cannot tell: the configuration file {unreadable} cannot be read\n")
+
+
+# --- how the service starts sshd ------------------------------------------------------
+
+@pytest.mark.parametrize("unit, exec_start", [
+    ("ssh.service", "/usr/sbin/sshd -D $SSHD_OPTS"),
+    ("ssh.service", "/usr/sbin/sshd -D ${SSHD_OPTS}"),
+    ("sshd.service", "/usr/bin/sshd -D"),
+], ids=["debian-unit", "braces", "sshd-unit-without-variable"])
+def test_a_service_that_starts_sshd_without_options_leaves_the_answer(tmp_path, keys, unit, exec_start):
+    m = Machine(tmp_path)
+    path = m.add_key(keys["ed25519"])
+    m.unit = unit
+    m.exec_start = exec_start
+    rc, out, _ = m.run(USER)
+    assert (rc, out) == (0, f"yes: {USER} can log in over SSH with a key from {path}\n")
+
+
+@pytest.mark.parametrize("exec_start, environment, default_ssh, why", [
+    ("/usr/sbin/sshd -D -o PubkeyAuthentication=no", "", "SSHD_OPTS=\n",
+     "ssh.service starts sshd as /usr/sbin/sshd -D -o PubkeyAuthentication=no, "
+     "with options this check does not see"),
+    ("/usr/sbin/sshd -D -f /etc/ssh/sshd_config.other $SSHD_OPTS", "", "SSHD_OPTS=\n",
+     "ssh.service starts sshd as /usr/sbin/sshd -D -f /etc/ssh/sshd_config.other $SSHD_OPTS, "
+     "with options this check does not see"),
+    ("/usr/sbin/sshd -D $SSHD_OPTS", "", "SSHD_OPTS='-o PubkeyAuthentication=no'\n",
+     "SSHD_OPTS in @DEFAULT@ gives sshd options this check does not see"),
+    ("/usr/sbin/sshd -D $SSHD_OPTS", "", "  export SSHD_OPTS=-p2222\n",
+     "SSHD_OPTS in @DEFAULT@ gives sshd options this check does not see"),
+    ("/usr/sbin/sshd -D $SSHD_OPTS", "LANG=C SSHD_OPTS=-p2222", "SSHD_OPTS=\n",
+     "the Environment of ssh.service sets SSHD_OPTS, options for sshd this check does not see"),
+    ("/usr/local/bin/wrapper /usr/sbin/sshd -D", "", "SSHD_OPTS=\n",
+     "ssh.service starts /usr/local/bin/wrapper, not sshd itself"),
+], ids=["option-in-exec-start", "another-configuration-file", "options-in-the-environment-file",
+        "exported-in-the-environment-file", "options-in-the-environment", "a-wrapper"])
+def test_options_the_service_gives_sshd_are_cannot_tell(tmp_path, keys, exec_start, environment,
+                                                         default_ssh, why):
+    """sshd applies options from its command line on top of sshd_config,
+    and sshd -T does not see the options of the running daemon (sshd(8),
+    -f and -o). openssh-server's ssh.service runs sshd -D $SSHD_OPTS with
+    EnvironmentFile=-/etc/default/ssh."""
+    m = Machine(tmp_path)
+    m.add_key(keys["ed25519"])
+    m.exec_start = exec_start
+    m.environment = environment
+    m.default_ssh.write_text(default_ssh, encoding="utf-8")
+    rc, out, _ = m.run(USER)
+    assert (rc, out) == (1, "cannot tell: " + why.replace("@DEFAULT@", str(m.default_ssh)) + "\n")
+
+
+def test_without_an_ssh_unit_in_systemd_it_cannot_tell(tmp_path, keys):
+    m = Machine(tmp_path)
+    m.add_key(keys["ed25519"])
+    m.unit = None
+    rc, out, _ = m.run(USER)
+    assert (rc, out) == (1, "cannot tell: systemd has neither ssh.service nor sshd.service loaded, "
+                            "so this check cannot see how sshd is started\n")
+    # A "no" stays a "no": the service matters only for a yes.
+    m.config["pubkeyauthentication"] = "no"
+    rc, out, _ = m.run(USER)
+    assert (rc, out) == (1, f"no: PubkeyAuthentication is no for {USER}\n")
 
 
 # --- DenyUsers, AllowUsers, DenyGroups, AllowGroups ------------------------------
