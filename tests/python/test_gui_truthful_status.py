@@ -278,6 +278,14 @@ def test_apply_all_plan_lists_fixes_and_promises_no_blanket_backup():
     assert "backups are created before changes" not in text.lower()
 
 
+def test_pin_apply_all_plan_says_the_firewall_fix_makes_no_backup():
+    # PIN: the firewall fix backs up each UFW file it changes (the catalog,
+    # backend/core/fixes.py, bound to the handler by test_core_fixes.py), but
+    # the consent text for Apply All says that it makes none.
+    text = consent.format_apply_all_plan([{"id": "firewall.disabled", "title": "x"}])
+    assert "the firewall fix makes no backup" in text
+
+
 # --- finding 5: the plan is visible without an extra click --------------------
 
 PLAN = {
