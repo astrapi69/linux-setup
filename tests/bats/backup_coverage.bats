@@ -40,9 +40,13 @@ setup() {
   # a default policy writes /etc/default/ufw, a rule writes user.rules.
   # user6.rules stays as it is, like a system without IPv6 rules. A rule
   # cannot be added, and nothing is written, while ufw.allow.fails exists.
+  # --force only skips a question, before any command.
   cat > "$STUB/ufw" <<EOF
 #!/usr/bin/env bash
 echo "ufw \$*" >> "$CALLS"
+if [ "\$1" = --force ]; then
+  shift
+fi
 case "\$1" in
   allow)
     if [ -f "$STUB/ufw.allow.fails" ]; then
@@ -52,7 +56,7 @@ case "\$1" in
     echo "# rule \$2" >> /etc/ufw/user.rules
     ;;
   default) echo "# default \$2 \$3" >> /etc/default/ufw ;;
-  --force) echo "ENABLED=yes" >> /etc/ufw/ufw.conf ;;
+  enable) echo "ENABLED=yes" >> /etc/ufw/ufw.conf ;;
   status) echo "Status: active" ;;
 esac
 exit 0
@@ -471,4 +475,89 @@ run_aide_installer() {
   common_as_user backup_config_if_changed "$STUB/root-only/linux-setup.rules" "$STUB/new.rules"
   [ "$status" -eq 0 ]
   [ "$(backup_count linux-setup.rules)" -eq 0 ]
+}
+
+# --- install-ufw.sh and install-firewall.sh -------------------------------
+# Both run ufw, which writes the UFW files itself. install-ufw.sh changes
+# the firewall only with UFW_ENABLE=true. It runs from scripts/ (it sources
+# ./init_scripts.sh) as a user other than root and calls sudo itself, as
+# the TUI starts it; dpkg answers that ufw is installed, so it installs
+# nothing. install-firewall.sh runs as root, as firewall_installer.bats
+# starts it.
+
+# <VAR=value>...: install-ufw.sh as the runner's user with these variables.
+run_ufw_installer_as_user() {
+  mkdir -p "$STUB/ufw-installer-bin"
+  printf '#!/usr/bin/env bash\necho "dpkg $*" >> "%s"\nexit 0\n' "$CALLS" > "$STUB/ufw-installer-bin/dpkg"
+  chmod +x "$STUB/ufw-installer-bin/dpkg"
+  run env PATH="$STUB/user-bin:$STUB/ufw-installer-bin:$STUB:$PATH" LS_BACKUP_DIR="$BACKUPS" "$@" \
+    bash -c 'cd "$1" && bash ./install-ufw.sh' _ "$REPO_ROOT/scripts"
+  if [ "$status" -ne 0 ]; then
+    printf '%s\n' "$output" >&2
+  fi
+  [ "$status" -eq 0 ]
+}
+
+run_firewall_installer() {
+  run sudo env PATH="$STUB:$PATH" LS_BACKUP_DIR="$BACKUPS" \
+    bash "$REPO_ROOT/scripts/install-firewall.sh"
+  if [ "$status" -ne 0 ]; then
+    printf '%s\n' "$output" >&2
+  fi
+  [ "$status" -eq 0 ]
+}
+
+# PIN: install-ufw.sh changes the UFW files without a backup.
+@test "install-ufw.sh run by a user changes the UFW files and backs up none of them" {
+  [ "$(id -u)" -ne 0 ] || skip "needs a user other than root"
+  plant_ufw_files
+  run_ufw_installer_as_user UFW_ENABLE=true UFW_ALLOW_SSH=true
+  sudo grep -q 'ENABLED=yes' /etc/ufw/ufw.conf
+  sudo grep -q '^# default' /etc/default/ufw
+  sudo grep -q '# rule OpenSSH' /etc/ufw/user.rules
+  [ "$(backup_count ufw.conf)" -eq 0 ]
+  [ "$(backup_count ufw)" -eq 0 ]
+  [ "$(backup_count user.rules)" -eq 0 ]
+  [ "$(backup_count user6.rules)" -eq 0 ]
+}
+
+@test "install-ufw.sh without UFW_ENABLE runs no ufw and takes no backup" {
+  [ "$(id -u)" -ne 0 ] || skip "needs a user other than root"
+  plant_ufw_files
+  run_ufw_installer_as_user
+  run grep '^ufw ' "$CALLS"
+  [ "$status" -ne 0 ]
+  [ "$(sudo cat /etc/ufw/ufw.conf)" = 'ENABLED=no' ]
+  [ "$(backup_count ufw.conf)" -eq 0 ]
+  [ "$(backup_count user.rules)" -eq 0 ]
+}
+
+@test "install-ufw.sh takes no backup and no error when the UFW files do not exist" {
+  [ "$(id -u)" -ne 0 ] || skip "needs a user other than root"
+  run_ufw_installer_as_user UFW_ENABLE=true UFW_ALLOW_SSH=true
+  [ "$(backup_count ufw.conf)" -eq 0 ]
+  [ "$(backup_count ufw)" -eq 0 ]
+  [ "$(backup_count user.rules)" -eq 0 ]
+  [ "$(backup_count user6.rules)" -eq 0 ]
+}
+
+# PIN: install-firewall.sh changes the UFW files without a backup.
+@test "install-firewall.sh changes the UFW files and backs up none of them" {
+  plant_ufw_files
+  run_firewall_installer
+  sudo grep -q 'ENABLED=yes' /etc/ufw/ufw.conf
+  sudo grep -q '^# default deny incoming' /etc/default/ufw
+  sudo grep -q '# rule 22/tcp' /etc/ufw/user.rules
+  [ "$(backup_count ufw.conf)" -eq 0 ]
+  [ "$(backup_count ufw)" -eq 0 ]
+  [ "$(backup_count user.rules)" -eq 0 ]
+  [ "$(backup_count user6.rules)" -eq 0 ]
+}
+
+@test "install-firewall.sh takes no backup and no error when the UFW files do not exist" {
+  run_firewall_installer
+  [ "$(backup_count ufw.conf)" -eq 0 ]
+  [ "$(backup_count ufw)" -eq 0 ]
+  [ "$(backup_count user.rules)" -eq 0 ]
+  [ "$(backup_count user6.rules)" -eq 0 ]
 }
