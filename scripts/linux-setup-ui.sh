@@ -45,6 +45,21 @@ fi
 
 JSON_DEFAULT="${HOME}/tmp/linux_setup_security_report.json"
 
+# The unified CLI of this tree, started as the file
+# backend/linux_setup_cli.py. That works in a checkout and in the installed
+# tree below /usr/local/lib/linux-setup, where harden puts backend/ beside
+# scripts/, and needs no poetry environment. -I keeps PYTHONPATH, the user's
+# site directory and the current directory out of its imports; the file
+# puts its own tree root on sys.path.
+CLI=(python3 -I "$REPO_ROOT/backend/linux_setup_cli.py")
+
+# The profile of the preview, of harden and of the audits: the one picked
+# under plan, harden's default until then.
+TUI_PROFILE="desktop"
+
+# What the question before harden says about SSH, in this one place.
+HARDEN_SSH_NOTE="The SSH baseline switches off password login and root login over SSH. harden applies it only where scripts/check-ssh-key-login.sh confirms key login over SSH for you (the user behind sudo); otherwise it leaves SSH as it is and reports why. The check cannot see your client: on a machine you reach over SSH, make sure your key login works first."
+
 # Helpers
 run_cmd() {
   local title="$1"; shift
@@ -62,7 +77,8 @@ run_cmd() {
 # the output goes to the terminal while the command runs, so the run shows
 # what it does, and is kept in a file. After the end a box that scrolls
 # shows a first line that says how the run ended, then the output without
-# its colour codes.
+# its colour codes. When RUN_LIVE_SAVE names a file, that output (without
+# the first line) is copied there as well.
 run_live() {
   local title="$1"; shift
   local out view ended rc=0
@@ -81,8 +97,28 @@ run_live() {
     printf '%s\n\n' "$ended"
     sed 's/\x1b\[[0-9;]*m//g' -- "$out"
   } > "$view"
+  if [[ -n "${RUN_LIVE_SAVE:-}" ]]; then
+    sed 's/\x1b\[[0-9;]*m//g' -- "$out" > "$RUN_LIVE_SAVE"
+  fi
   "$WHIPTAIL_BIN" --title "$title" --textbox "$view" 25 100 || true
   rm -f -- "$out" "$view"
+}
+
+# run_box <title> <command...>: for a command that answers in seconds. Its
+# output (standard output and error) is shown in a box that scrolls; the
+# title says when it failed, with its exit code. Returns that exit code.
+run_box() {
+  local title="$1"; shift
+  local out rc=0
+  out="$(mktemp)"
+  "$@" > "$out" 2>&1 || rc=$?
+  if [[ "$rc" -ne 0 ]]; then
+    title="$title (FAILED, exit code $rc)"
+  fi
+  [[ -s "$out" ]] || printf '(no output)\n' > "$out"
+  "$WHIPTAIL_BIN" --title "$title" --textbox "$out" 25 100 || true
+  rm -f -- "$out"
+  return "$rc"
 }
 
 # Validate that a string contains only safe characters (no shell metacharacters).
@@ -204,13 +240,83 @@ action_enable_start_services() {
   fi
 }
 
+# choose_profile: the user picks the profile of the preview, of harden and
+# of the audits from the three profiles of security/profiles; the current
+# one is preselected. Only those three names are taken: anything else the
+# menu returns is refused and nothing runs. Returns 1 when nothing was
+# picked.
+choose_profile() {
+  local choice
+  choice=$("$WHIPTAIL_BIN" --title "Profile" --default-item "$TUI_PROFILE" --menu "Profile for the preview, harden and the audits:" 14 78 3 \
+    "desktop" "Falco and AIDE, outgoing traffic allowed (harden's default)" \
+    "server"  "Falco and AIDE, outgoing traffic denied but DNS, HTTP(S), NTP" \
+    "minimal" "No Falco and no AIDE, outgoing traffic allowed" 3>&1 1>&2 2>&3) || return 1
+  case "$choice" in
+    desktop|server|minimal)
+      TUI_PROFILE="$choice"
+      ;;
+    *)
+      "$WHIPTAIL_BIN" --title "Not a profile" --msgbox "Not a profile, nothing was run. The profiles are desktop, server and minimal." 10 70 || true
+      return 1
+      ;;
+  esac
+}
+
+# show_plan: the CLI's plan for the current profile, as the CLI prints it
+# and the GUI shows it before its consent, in a box that scrolls. It runs
+# provision-security.sh plan, which needs no root. Returns the CLI's exit
+# code: 1 when the preview failed.
+show_plan() {
+  run_box "Preview of harden, profile $TUI_PROFILE" "${CLI[@]}" plan --profile "$TUI_PROFILE"
+}
+
+action_preview() {
+  choose_profile || return 0
+  show_plan || true
+}
+
 # The install entry runs harden, the one way linux-setup installs its
-# security stack (make harden and make install-stack run it too): as root
-# through sudo, with harden's default profile. harden asks nothing on the
+# security stack (make harden and make install-stack run it too): first the
+# preview of the current profile, then the question, then harden as root
+# through sudo with that profile. A preview that failed asks nothing and
+# runs nothing, as the CLI's harden does. harden asks nothing on the
 # terminal; it installs its packages with DEBIAN_FRONTEND=noninteractive.
 action_install_stack() {
-  if "$WHIPTAIL_BIN" --title "Install Security Stack" --yesno "Install the full security stack now?\n\nThis runs harden as root through sudo, with its default profile (desktop):\n  provision-security.sh harden\n\nIt installs and configures UFW, Fail2ban, auditd, AppArmor, automatic security updates, the sysctl and SSH baselines, Falco and AIDE, the linux-setup daemon and the daily security check. It backs up the configuration files it changes (see Rollback & Recovery in the wiki).\n\nThe SSH baseline switches off password login and root login over SSH. harden applies it only where scripts/check-ssh-key-login.sh confirms key login over SSH for you (the user behind sudo); otherwise it leaves SSH as it is and reports why. The check cannot see your client: on a machine you reach over SSH, make sure your key login works first.\n\nPreview without root: bash scripts/provision-security.sh plan" 26 90; then
-    run_live "Install Security Stack" sudo bash "$SCRIPT_DIR/provision-security.sh" harden
+  if ! show_plan; then
+    "$WHIPTAIL_BIN" --title "Install Security Stack" --msgbox "Nothing was installed: harden runs only after a preview that worked." 10 70 || true
+    return 0
+  fi
+  if "$WHIPTAIL_BIN" --title "Install Security Stack" --yesno "Apply the plan of the preview now?\n\nThis runs harden as root through sudo, with the profile $TUI_PROFILE (plan picks another one):\n  provision-security.sh harden --profile $TUI_PROFILE\n\nIt installs and configures UFW, Fail2ban, auditd, AppArmor, automatic security updates, the sysctl and SSH baselines, Falco and AIDE (not in the profile minimal), the linux-setup daemon and the daily security check. It backs up the configuration files it changes (see Rollback & Recovery in the wiki).\n\n$HARDEN_SSH_NOTE" 24 90; then
+    run_live "Install Security Stack" sudo bash "$SCRIPT_DIR/provision-security.sh" harden --profile "$TUI_PROFILE"
+  fi
+}
+
+# action_audit <full|quick>: the audit as the CLI's audit and audit --quick
+# run it, provision-security.sh audit as root through sudo with the current
+# profile, after a yes. It runs for minutes: the output goes to the
+# terminal while it runs, then a box says how it ended, then a box gives
+# the lines of the output that name the run's report and JSON.
+action_audit() {
+  local title what saved where args=(audit --profile "$TUI_PROFILE")
+  if [[ "$1" == quick ]]; then
+    args+=(--quick)
+    title="Quick Audit"
+    what="the quick audit (checks, Lynis and the process check; no chkrootkit)"
+  else
+    title="Full Audit"
+    what="the full audit (checks, Lynis, chkrootkit and the process check)"
+  fi
+  "$WHIPTAIL_BIN" --title "$title" --yesno "Run $what now?\n\nIt runs as root through sudo, with the profile $TUI_PROFILE (plan picks another one):\n  provision-security.sh ${args[*]}\n\nIt changes no configuration; it writes its log, JSON and report, and takes some minutes." 16 90 || return 0
+  saved="$(mktemp)"
+  RUN_LIVE_SAVE="$saved" run_live "$title" sudo bash "$SCRIPT_DIR/provision-security.sh" "${args[@]}"
+  where="$(grep -E '^== (Report|JSON): ' -- "$saved" || true)"
+  rm -f -- "$saved"
+  if [[ -n "$where" ]]; then
+    # One line per path; whiptail reads the two characters \n as a new line.
+    where="${where//== /}"
+    "$WHIPTAIL_BIN" --title "$title: the report" --msgbox "${where//$'\n'/\\n}" 12 100 || true
+  else
+    "$WHIPTAIL_BIN" --title "$title: the report" --msgbox "The run named no report: it stopped before its end, see the box before." 10 80 || true
   fi
 }
 
@@ -314,11 +420,14 @@ action_validate_falco_rules() {
 
 # Main loop
 while true; do
-  CHOICE=$("$WHIPTAIL_BIN" --title "linux-setup TUI" --menu "Select an action:" 20 80 12 \
+  CHOICE=$("$WHIPTAIL_BIN" --title "linux-setup TUI" --menu "Select an action:" 22 80 15 \
     "verify"     "Run pre-install security verification (JSON)" \
+    "audit"      "Full audit as root (checks, Lynis, chkrootkit, processes)" \
+    "audit-quick" "Quick audit as root (the full audit without chkrootkit)" \
     "summary"    "Show last JSON summary (pretty)" \
     "apply"      "Apply fixes (install missing packages, enable/start services)" \
-    "install"    "Install full security stack" \
+    "plan"       "Preview what harden would change, for a profile (no root)" \
+    "install"    "Install full security stack (harden, after its preview)" \
     "single"     "Install a single component" \
     "services"   "Service actions (status/start/stop/enable/disable)" \
     "logs"       "View security/falco/fail2ban logs" \
@@ -330,8 +439,11 @@ while true; do
 
   case "$CHOICE" in
     verify)   action_verify_security ;;
+    audit)    action_audit full ;;
+    audit-quick) action_audit quick ;;
     summary)  action_show_summary ;;
     apply)    action_apply_install_cmd; action_enable_start_services ;;
+    plan)     action_preview ;;
     install)  action_install_stack ;;
     single)   action_install_single ;;
     services) action_services_menu ;;
