@@ -195,10 +195,41 @@ run_aide_tui() {
   aide_says "$(printf 'AIDE found differences between database and filesystem!!\nAdded entries: 2\nRemoved entries: 0\nChanged entries: 1')"
   run_aide_tui aide yes
   [ "$status" -eq 0 ]
-  grep -qE "^sudo \[bash\] \[$TREE/scripts/check-aide.sh\] \[--json-out\] \[[^]]+/report\.json\]$" "$STUB_CALLS"
+  # As root: a bash that runs check-aide.sh (the next test binds where it
+  # writes the report).
+  grep -qE "^sudo \[bash\] \[-c\] \[.*\] \[_\] \[$TREE/scripts/check-aide.sh\]$" "$STUB_CALLS"
   [ "$(box_title 0)" = "AIDE Check: findings" ]
   grep -qF "[HIGH] AIDE found filesystem changes (aide.changes_detected)" "$STUB_BOXES/0"
   grep -qF "added: 2, removed: 0, changed: 1" "$STUB_BOXES/0"
+}
+
+@test "aide: root writes the report where only root can write, and the TUI reads it from root's output" {
+  aide_says "$(printf 'AIDE found differences between database and filesystem!!\nAdded entries: 2\nRemoved entries: 0\nChanged entries: 1')"
+  # A stand-in around the real check-aide.sh logs the arguments it gets.
+  mv "$TREE/scripts/check-aide.sh" "$TREE/scripts/check-aide-real.sh"
+  cat > "$TREE/scripts/check-aide.sh" <<'EOF'
+#!/usr/bin/env bash
+{ printf 'check-aide.sh'; printf ' [%s]' "$@"; printf '\n'; } >> "$STUB_CALLS"
+exec bash "$(dirname -- "${BASH_SOURCE[0]}")/check-aide-real.sh" "$@"
+EOF
+  # The directories the TUI makes for itself are below $STUB/usertmp.
+  mkdir -p "$STUB/usertmp"
+  export TMPDIR="$STUB/usertmp"
+  run_aide_tui aide yes
+  [ "$status" -eq 0 ]
+  local logged report
+  logged="$(grep '^check-aide.sh ' "$STUB_CALLS")"
+  [[ "$logged" == *"[--json-out] ["* ]]
+  report="$(sed -E 's/.*\[--json-out\] \[([^]]*)\].*/\1/' <<< "$logged")"
+  echo "the report path check-aide.sh got: $report"
+  # Not below a directory of the user's: the TUI's work directories and the
+  # home are below $STUB.
+  [[ "$report" != "$STUB"/* ]]
+  # The directory made for the report is gone after the run.
+  [ ! -e "$(dirname -- "$report")" ]
+  # The findings still reach the box.
+  [ "$(box_title 0)" = "AIDE Check: findings" ]
+  grep -qF "[HIGH] AIDE found filesystem changes (aide.changes_detected)" "$STUB_BOXES/0"
 }
 
 @test "aide without a baseline shows the message AIDE gave" {

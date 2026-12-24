@@ -1,10 +1,14 @@
-"""Which methods of the daemon ask for the caller's authorization.
+"""Which methods of the daemon ask for the caller's authorization, and for
+which polkit action.
 
-Version tells only the version, and Preview shows the plan before the
-authentication of the consent flow (issue #86). Every other method the
+Version tells only the version and asks for nothing. Every other method the
 service exports asks for the caller's authorization
 (auth.require_authorization) before it does anything, and does nothing when
-it is refused.
+it is refused: the methods that read, Preview among them, for
+org.astrapi.linux-setup.read; the methods that change the system for
+org.astrapi.linux-setup.manage (the decision of 2026-12-24). The table is
+linux_setupd.AUTHORIZATION; ASKS_FOR below is the same table written out,
+so a change of either is a change of both.
 
 The methods are taken from the service as dbus-next exports them:
 ServiceInterface._get_methods is the list the bus looks a call up in
@@ -32,7 +36,31 @@ from backend.storage import settings
 REPO_ROOT = Path(__file__).resolve().parents[2]
 CONTRACT = REPO_ROOT / "backend" / "dbus-interfaces" / "org.astrapi.LinuxSetup1.xml"
 
-WITHOUT_AUTHORIZATION = {"Version", "Preview"}
+WITHOUT_AUTHORIZATION = {"Version"}
+
+READ = "org.astrapi.linux-setup.read"
+MANAGE = "org.astrapi.linux-setup.manage"
+
+# The polkit action each method of the service asks for, None for none. Every
+# method the service exports has exactly one entry: a method added later
+# fails test_every_method_of_the_service_has_an_entry_in_the_table until
+# its entry says what it asks for.
+ASKS_FOR = {
+    "Version": None,
+    "Preview": READ,
+    "GetLatest": READ,
+    "GetSettings": READ,
+    "ListBackups": READ,
+    "ReadBackup": READ,
+    "Audit": READ,
+    "ProcessCheck": READ,
+    "AideCheck": READ,
+    "ComplianceScan": READ,
+    "Harden": MANAGE,
+    "Fix": MANAGE,
+    "RestoreBackup": MANAGE,
+    "SetSettings": MANAGE,
+}
 
 # One argument per D-Bus type the methods take. A method that takes another
 # type needs an entry here; the test says which.
@@ -133,7 +161,32 @@ def test_the_rule_sees_every_method_of_the_contract():
     assert WITHOUT_AUTHORIZATION <= exported
 
 
-def test_every_method_but_version_and_preview_is_refused_without_authorization(refused, started):
+def test_every_method_of_the_service_has_an_entry_in_the_table():
+    svc = linux_setupd.LinuxSetupService(bus=None)
+    assert sorted(m.name for m in _exported_methods(svc)) == sorted(ASKS_FOR)
+
+
+def test_each_method_asks_for_the_action_of_its_entry_and_for_no_other(refused, started):
+    svc = linux_setupd.LinuxSetupService(bus=None)
+
+    async def run():
+        asked = {}
+        token = auth.current_sender.set(":1.42")
+        try:
+            for method in _exported_methods(svc):
+                before = len(refused)
+                await _call(svc, method)
+                asked[method.name] = refused[before:]
+        finally:
+            auth.current_sender.reset(token)
+        return asked
+
+    asked = asyncio.run(run())
+    assert asked == {name: [] if action is None else [action]
+                     for name, action in ASKS_FOR.items()}
+
+
+def test_every_method_but_version_is_refused_without_authorization(refused, started):
     svc = linux_setupd.LinuxSetupService(bus=None)
     methods = [m for m in _exported_methods(svc) if m.name not in WITHOUT_AUTHORIZATION]
 
@@ -161,20 +214,42 @@ def test_every_method_but_version_and_preview_is_refused_without_authorization(r
     assert started_work == {}
 
 
-def test_version_and_preview_answer_without_authorization(refused, started):
+def test_version_answers_without_authorization(refused, started):
     svc = linux_setupd.LinuxSetupService(bus=None)
 
     async def run():
         token = auth.current_sender.set(":1.42")
         try:
-            version = svc.Version.__wrapped__(svc)
-            plan = json.loads(await svc.Preview.__wrapped__(svc, "desktop"))
+            return svc.Version.__wrapped__(svc)
         finally:
             auth.current_sender.reset(token)
-        return version, plan
 
-    version, plan = asyncio.run(run())
-    assert version == linux_setupd.VERSION
-    assert plan == PLAN
+    assert asyncio.run(run()) == linux_setupd.VERSION
     assert refused == []
+    assert started == []
+
+
+def test_preview_returns_the_plan_once_read_is_granted(started, monkeypatch):
+    asked = []
+
+    async def grant(bus, action_id=auth.ACTION_ID):
+        asked.append(action_id)
+        return True
+
+    monkeypatch.setattr(auth, "require_authorization", grant)
+    svc = linux_setupd.LinuxSetupService(bus=None)
+
+    async def run():
+        token = auth.current_sender.set(":1.42")
+        try:
+            return json.loads(await svc.Preview.__wrapped__(svc, "desktop"))
+        finally:
+            auth.current_sender.reset(token)
+
+    assert asyncio.run(run()) == PLAN
+    assert asked == [READ]
     assert started == ["run_plan"]
+
+
+def test_the_daemon_reads_its_table_from_one_place():
+    assert linux_setupd.AUTHORIZATION == ASKS_FOR
