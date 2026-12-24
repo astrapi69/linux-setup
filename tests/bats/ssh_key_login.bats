@@ -190,8 +190,11 @@ ssh_left_alone() {
   give_the_user_a_key
   provision harden
   cmp "$REPO_ROOT/security/config/ssh/00-linux-setup.conf" "$DROPIN"
-  grep -q "^systemctl reload sshd" "$CALLS"
+  # Reloaded through the SSH unit (reload_ssh_unit, common.sh): the stub
+  # systemctl says every unit runs, so ssh.service.
+  grep -qx "systemctl reload ssh.service" "$CALLS"
   [ "$(finding ssh.baseline_not_applied | jq 'length')" -eq 0 ]
+  [ "$(finding ssh.baseline_not_reloaded | jq 'length')" -eq 0 ]
   # The log says what MaxAuthTries and the Fail2ban jail mean, and to log in
   # again in a second session before closing this one.
   [[ "$output" == *"$SECOND_SESSION_NOTE"* ]]
