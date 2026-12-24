@@ -445,8 +445,9 @@ class MainWindow(QtWidgets.QWidget):
 
     async def apply_all_safe(self):
         # Preview -> explicit consent -> apply -> outcome report (issue #86).
+        # The preview asks for the read authorization, the apply for manage.
         profile = self._default_profile()
-        self._begin_action("Preparing preview")
+        self._begin_action("Preparing preview (authentication may be required)")
         try:
             plan = await self.client.preview(profile=profile)
         except Exception as e:

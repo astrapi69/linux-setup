@@ -1,9 +1,11 @@
 """Tests for issue #62: polkit enforcement in the D-Bus daemon.
 
-TDD: written before the implementation. The daemon must check
-org.astrapi.linux-setup.manage via polkit for state-changing methods
-(Audit, Harden, Fix), fail closed when polkit is unavailable, and the
-D-Bus conf must allow unprivileged method calls (polkit then gates them).
+TDD: written before the implementation. The daemon must check the caller
+via polkit, for org.astrapi.linux-setup.read or org.astrapi.linux-setup.manage
+as linux_setupd.AUTHORIZATION says per method (the table is bound in
+test_daemon_method_authorization.py), fail closed when polkit is
+unavailable, and the D-Bus conf must allow unprivileged method calls
+(polkit then gates them).
 """
 
 import asyncio
@@ -84,6 +86,25 @@ def test_require_authorization_passes_when_polkit_authorizes():
             auth.current_sender.reset(token)
 
     asyncio.run(run())
+
+
+def test_require_authorization_asks_polkit_for_the_action_it_is_given():
+    async def run():
+        token = auth.current_sender.set(":1.42")
+        try:
+            bus = FakeBus(reply=polkit_reply(True))
+            assert await auth.require_authorization(bus, "org.astrapi.linux-setup.read") is True
+            return [msg.body[1] for msg in bus.calls]
+        finally:
+            auth.current_sender.reset(token)
+
+    assert asyncio.run(run()) == ["org.astrapi.linux-setup.read"]
+
+
+def test_the_action_asked_for_by_default_is_manage():
+    # A call that names no action is held to the stronger one.
+    assert auth.ACTION_ID == auth.MANAGE_ACTION == "org.astrapi.linux-setup.manage"
+    assert auth.READ_ACTION == "org.astrapi.linux-setup.read"
 
 
 def test_require_authorization_denies_when_polkit_refuses():
@@ -217,13 +238,19 @@ def test_daemon_state_changing_methods_require_authorization(monkeypatch):
     asyncio.run(run())
 
 
-def test_daemon_readonly_methods_do_not_require_authorization(monkeypatch):
+def test_version_answers_without_asking_for_an_authorization(monkeypatch):
+    asked = []
+
     async def deny(bus, action_id=auth.ACTION_ID):
+        asked.append(action_id)
         raise DBusError("org.freedesktop.DBus.Error.AccessDenied", "denied")
 
     monkeypatch.setattr(auth, "require_authorization", deny)
-    svc = linux_setupd.LinuxSetupService(bus=FakeBus())
+    bus = FakeBus()
+    svc = linux_setupd.LinuxSetupService(bus=bus)
     assert svc.Version.__wrapped__(svc) == linux_setupd.VERSION
+    assert asked == []
+    assert bus.calls == []
 
 
 # What counts as a grant. dbus_next's MessageBus.call hands back the reply
