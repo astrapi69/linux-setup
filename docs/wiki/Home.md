@@ -14,7 +14,7 @@ instead of reinventing them — own code is the glue: provisioning, findings, in
 - 🔒 **Hardens**: UFW (per-profile egress), Fail2ban, auditd, sysctl + SSH baselines (dev-sec), AppArmor, unattended-upgrades
 - 🦅 **Detects**: Falco runtime rules, process snapshot check, AIDE file integrity (weekly), optional OpenSCAP compliance, chkrootkit/rkhunter
 - 🔄 **Recovers**: automatic config backups + validated rollback
-- 🔐 **Consent flow**: GUI runs unprivileged; root changes need preview report → explicit consent → polkit → outcome report
+- 🔐 **Consent flow**: GUI runs unprivileged; root changes need polkit (read) → preview report → explicit consent → polkit (manage) → outcome report
 - ⚙️ **Settings**: GUI dialog (user and system level) + CLI config (user level)
 - 🎛️ **Profiles**: desktop / server (egress deny + allowlist) / minimal
 - 🖥️ **Three interfaces**: Qt GUI, unified CLI and TUI; the [capability matrix](CLI-&-Script-Reference.md#capability-matrix-issue-78) shows what each one reaches

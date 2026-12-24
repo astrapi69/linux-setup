@@ -40,16 +40,22 @@ a security issue, please report it responsibly.
   `bash -n` in CI; a non-blocking CI job lists the files `shfmt -i 2 -ci` would
   reformat.
 - Python code is tested with `pytest`; shell code with `bats` (TDD: tests first).
-- **D-Bus daemon**: state-changing methods enforce polkit
-  (`org.astrapi.linux-setup.manage`, `auth_admin_keep`) and fail closed when
-  polkit is unavailable; read-only methods are unguarded by design.
+- **D-Bus daemon**: every method but `Version` asks polkit before it does
+  anything, and fails closed when polkit is unavailable. The methods that
+  read the state or run an audit or a check (`Preview`, `GetLatest`,
+  `GetSettings`, `ListBackups`, `ReadBackup`, `Audit`, `ProcessCheck`,
+  `AideCheck`, `ComplianceScan`) ask for `org.astrapi.linux-setup.read`; the
+  methods that change the system (`Harden`, `Fix`, `RestoreBackup`,
+  `SetSettings`) ask for `org.astrapi.linux-setup.manage`. Both are
+  `auth_admin_keep`, and an authorization for manage holds for read as well
+  (`org.freedesktop.policykit.imply`); one for read does not hold for manage.
 - **Consent flow**: the GUI runs unprivileged; its root changes go through the
   daemon, and the GUI asks for explicit user consent before it calls the
   daemon, which requires polkit authentication. For `Harden` the GUI first
-  shows the read-only preview of the plan, and the daemon binds the call to
-  the previewed plan hash (refuses on plan drift). The CLI and the scripts do
-  not go through the daemon or polkit; they make root changes only when they
-  run as root.
+  shows the preview of the plan, which itself asks for the read
+  authorization, and the daemon binds the call to the previewed plan hash
+  (refuses on plan drift). The CLI and the scripts do not go through the
+  daemon or polkit; they make root changes only when they run as root.
 - **Root-owned execution**: timer-executed scripts are installed to
   `/usr/local/lib/linux-setup/scripts/` (root:root); timers never execute
   code from user-writable checkouts.
