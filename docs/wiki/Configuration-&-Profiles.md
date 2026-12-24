@@ -42,8 +42,10 @@ Full field reference with effects: [GUI Dashboard — Settings](GUI-Dashboard-(Q
 
 ## Backups
 
-Before any config change the previous file is copied to
-`/var/backups/linux-setup/` — see [🔄 Rollback & Recovery](Rollback-&-Recovery.md).
+Before harden, the SSH fix, `install-aide.sh` or `install-falco.sh` changes one
+of the config files listed in [🔄 Rollback & Recovery](Rollback-&-Recovery.md),
+the previous file is copied to
+`/var/backups/linux-setup/`.
 
 ---
 

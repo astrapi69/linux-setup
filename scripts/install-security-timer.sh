@@ -13,12 +13,10 @@ fi
 
 install -d -m 0750 -o root -g adm "$LOG_DIR"
 
-# /etc/default/linux-setup
-cat > /etc/default/linux-setup <<EOF
-LS_REPO="$LS_REPO"
-LOG_DIR="$LOG_DIR"
-EOF
-chmod 0644 /etc/default/linux-setup
+# /etc/default/linux-setup, written the same way as by harden (common.sh)
+# shellcheck source=./common.sh
+source "$SCRIPT_DIR/common.sh"
+write_defaults_file "$LS_REPO" "$LOG_DIR"
 
 install -D -m 0644 "$REPO_ROOT/security/systemd/security-check.service" /etc/systemd/system/security-check.service
 install -D -m 0644 "$REPO_ROOT/security/systemd/security-check.timer"   /etc/systemd/system/security-check.timer

@@ -107,12 +107,19 @@ def test_the_report_of_verify_processes(tmp_path):
         ("proc.root_unexpected", "medium", "104", "tool", "/home/u/tool", ""),
         ("proc.unowned_exec", "medium", "105", "bin", "/usr/local/bin/bin", ""),
         ("proc.unexpected_listener", "medium", "?", "", "", "0.0.0.0:8080"),
+        ("proc.control_characters", "high", "106", "a\tb", "/usr/bin/x\ny", ""),
     ]
-    tsv = tmp_path / "findings.tsv"
-    tsv.write_text("".join("\t".join(row) + "\n" for row in rows), encoding="utf-8")
-    doc = run_writer("verify-processes.sh", tmp_path / "out.json", tsv, 42)
+    # The script hands its findings over as fields that each end with a NUL
+    # byte, six to a finding (add_finding in verify-processes.sh).
+    handover = tmp_path / "findings"
+    handover.write_bytes(b"".join(field.encode("utf-8") + b"\0" for row in rows for field in row))
+    doc = run_writer("verify-processes.sh", tmp_path / "out.json", handover, 42)
     assert len(doc["findings"]) == len(rows)
+    assert [f["id"] for f in doc["findings"]] == [row[0] for row in rows]
     assert report_problems(doc) == []
+    # A control character in a name or a path is shown, not passed on.
+    assert doc["findings"][-1]["comm"] == "a\\tb"
+    assert doc["findings"][-1]["exe"] == "/usr/bin/x\\ny"
 
 
 @pytest.mark.parametrize("output", [
@@ -177,6 +184,7 @@ def test_the_findings_of_verify_security_json(tmp_path):
     files = {
         "sysctl_deviations.txt": "net.ipv4.ip_forward\t1\t0\n",
         "ssh_deviations.txt": "passwordauthentication\tyes\tno\nx11forwarding\tyes\tno\n",
+        "ssh_kbd_interactive_with_pam.txt": "1\n",
         "updates_deviations.txt": "APT::Periodic::Unattended-Upgrade\t0\t1\n",
         "aide_missing_db.txt": "1\n",
         "aide_report_path.txt": f"{aide_report}\n",
@@ -189,7 +197,8 @@ def test_the_findings_of_verify_security_json(tmp_path):
     for name, text in files.items():
         (tmp_path / name).write_text(text, encoding="utf-8")
     doc = run_writer("verify-security-json.sh", tmp_path / "out.json", tmp_path)
-    assert len(doc["findings"]) == 12
+    assert len(doc["findings"]) == 13
+    assert "ssh.kbd_interactive_with_pam" in [f["id"] for f in doc["findings"]]
     assert findings_problems(doc["findings"]) == []
 
 

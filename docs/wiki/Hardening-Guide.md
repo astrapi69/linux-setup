@@ -1,8 +1,8 @@
 # 🛡️ Hardening Guide — Baseline Protections
 
 What `sudo bash scripts/provision-security.sh harden [--profile desktop|server|minimal]`
-installs and configures (idempotent, apt-based; every config change is
-backed up first — see [Rollback & Recovery](Rollback-&-Recovery.md)):
+installs and configures (idempotent, apt-based; the config files listed in
+[Rollback & Recovery](Rollback-&-Recovery.md) are backed up before they change):
 
 A repeated harden skips the setup steps whose effect is still fresh and
 runs no scanner; see [What harden skips, and what always runs fresh](#what-harden-skips-and-what-always-runs-fresh).
@@ -39,6 +39,7 @@ runs no scanner; see [What harden skips, and what always runs fresh](#what-harde
 - What counts as key login (OpenSSH 10.2, sshd(8) and sshd_config(5)): the account exists, is not root, and has a home and a login shell that sshd accepts (not `nologin` or `false`); `sudo sshd -T -C user=<name>` reports `PubkeyAuthentication yes` and AuthenticationMethods that a key alone satisfies; plain names in AllowUsers, DenyUsers, AllowGroups and DenyGroups let the user in; and a file of AuthorizedKeysFile (with its `%h`, `%u`, `%U` and `%%` tokens) that sshd accepts under StrictModes holds a key that `ssh-keygen -l` reads, of a type PubkeyAcceptedAlgorithms accepts. A key line with options counts only when they switch forwarding, `~/.ssh/rc` or a pty on or off, or are `no-touch-required`; a line with `command=`, `from=`, `restrict`, `no-pty`, `expiry-time=`, `verify-required` or any other option does not. In doubt the answer is no or cannot tell: patterns and `USER@HOST` entries in the user and group lists, ForceCommand, ChrootDirectory, AuthorizedKeysCommand and TrustedUserCAKeys are not evaluated, nor Match blocks on the client's address and the expiry of the account.
 - Check it by hand: `sudo bash scripts/check-ssh-key-login.sh [USER]` prints one line, `yes: ...`, `no: ...` or `cannot tell: ...` with the reason, and exits 0 for yes, 1 otherwise and 2 for a usage error. Without USER it checks the invoking user.
 - The preview (`plan`) says it in a note on the drop-in's entry. As root (the GUI's preview through the daemon, `sudo linux-setup plan`) it runs the check: the entry shows the drop-in with what the check found, or the action `unchanged` with the reason and what to do. Without root it cannot run the check (`sshd -T` needs root) and says that harden decides. In the GUI an answer that changes between the preview and the run ends in a new preview: the daemon binds the consent to the plan.
+- Keyboard-interactive login is a second way to log in with a password: with `UsePAM yes`, sshd asks PAM, and PAM usually asks for the account's password, even with `PasswordAuthentication no` (sshd_config(5) says to disable one of the two). The drop-in leaves `KbdInteractiveAuthentication` as it is. When `sshd -T` shows `kbdinteractiveauthentication yes` together with `usepam yes`, the check reports `ssh.kbd_interactive_with_pam` (medium). It has no automatic fix: set `KbdInteractiveAuthentication no` where sshd reads it first (the files in `/etc/ssh/sshd_config.d/` come before `/etc/ssh/sshd_config` on Debian and Ubuntu, and sshd takes the first value it reads), run `sudo sshd -t`, reload sshd and confirm with `sudo sshd -T`. Ubuntu's shipped `/etc/ssh/sshd_config` sets it to no.
 
 ## 📦 Automatic security updates
 - `unattended-upgrades` + `apt-listchanges` installed and enabled via `/etc/apt/apt.conf.d/20auto-upgrades`
@@ -90,7 +91,7 @@ profiles) and the renewal of the AIDE baseline at the end.
 
 Not run by harden: the scanners. Lynis and chkrootkit run in `audit`
 (`sudo bash scripts/provision-security.sh audit`, or `linux-setup audit`);
-a quick audit (`--quick`, the GUI's Run Quick Audit) leaves chkrootkit out.
+a quick audit (`--quick`, the GUI's Run Quick Audit) leaves chkrootkit out, the GUI's Run Full Audit runs it.
 A harden run says so in its output and with the finding
 `scan.not_run_in_harden` (severity info): before, its findings held Lynis'
 warnings, and a shorter list is no improvement.
@@ -115,7 +116,7 @@ harden also deploys the GUI backend stack (issue #108):
   gets no install call
 - `linux-setupd.service` (canonical unit in `security/systemd/`) installed and enabled
 
-➡️ **Next:** [🔍 Audit & Reporting](Audit-&-Reporting.md)
+➡️ **See also:** [🔍 Audit & Reporting](Audit-&-Reporting.md)
 
 ---
 

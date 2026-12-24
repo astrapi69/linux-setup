@@ -36,7 +36,7 @@ xdg-open ~/linux-setup-report/latest.md
 you may see:
 
 ```
-gio: file:///home/astrapi69/linux-setup-report/latest.md:
+gio: file:///home/<user>/linux-setup-report/latest.md:
 Fehler beim Holen der Informationen für Datei ...
 Datei oder Verzeichnis nicht gefunden
 ```
@@ -55,7 +55,8 @@ This simply means the **first report has not been generated yet**.
    sudo bash scripts/provision-security.sh
    ```
 
-   This installs all required tools, performs the first audit,
+   This installs all required tools, runs the first checks (the baseline
+   and process checks; Lynis and chkrootkit run in `audit`),
    and generates `~/linux-setup-report/latest.md`.
 
 2. **Verify the file now exists**
@@ -68,7 +69,6 @@ This simply means the **first report has not been generated yet**.
 
    ```
    latest.md
-   security_check_2025-10-15.md
    ```
 
 3. **If the directory is missing**, create it manually:
@@ -87,11 +87,11 @@ This simply means the **first report has not been generated yet**.
 
 #### 💡 Tip
 
-To generate a report manually without re-running the full setup:
+To generate a report without re-running the full setup, run a quick audit,
+which writes the report as well:
 
 ```bash
-sudo bash scripts/verify-security-json.sh
-jq -r '.summary' ~/tmp/linux_setup_security_report.json > ~/linux-setup-report/latest.md
+sudo bash scripts/provision-security.sh audit --quick
 ```
 
 ---

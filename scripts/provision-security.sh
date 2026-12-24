@@ -785,25 +785,24 @@ EOF
   install -d -m 0750 -o root -g adm "$LOG_DIR"
 
   log "Writing /etc/default/linux-setup"
-  cat >/etc/default/linux-setup <<EOF
-LS_REPO="${REPO_ROOT}"
-LOG_DIR="${LOG_DIR}"
-LS_PROFILE="${PROFILE}"
-EOF
-  chmod 0644 /etc/default/linux-setup
+  write_defaults_file "$REPO_ROOT" "$LOG_DIR" "$PROFILE"
 
   # Fail2ban
   if [[ -f "${CFG_DIR}/fail2ban/jail.local" ]]; then
     log "Installing Fail2ban jail.local"
-    backup_config /etc/fail2ban/jail.d/linux-setup.local >/dev/null
-    install -D -m 0644 "${CFG_DIR}/fail2ban/jail.local" /etc/fail2ban/jail.d/linux-setup.local
+    # This drop-in and the three below are backed up as the other files
+    # harden backs up: only when the content changes (issue #70), so a
+    # repeated harden adds no copy. install -C leaves a file whose content,
+    # mode and owner are already right untouched (install(1), --compare).
+    backup_config_if_changed /etc/fail2ban/jail.d/linux-setup.local "${CFG_DIR}/fail2ban/jail.local"
+    install -C -D -m 0644 -o root -g root "${CFG_DIR}/fail2ban/jail.local" /etc/fail2ban/jail.d/linux-setup.local
   fi
 
   # auditd
   if [[ -f "${CFG_DIR}/audit.rules" ]]; then
     log "Installing audit rules"
-    backup_config /etc/audit/rules.d/linux-setup.rules >/dev/null
-    install -D -m 0640 "${CFG_DIR}/audit.rules" /etc/audit/rules.d/linux-setup.rules
+    backup_config_if_changed /etc/audit/rules.d/linux-setup.rules "${CFG_DIR}/audit.rules"
+    install -C -D -m 0640 -o root -g root "${CFG_DIR}/audit.rules" /etc/audit/rules.d/linux-setup.rules
     # An older install-auditd.sh wrote the same rules under this name; both
     # files would be merged by augenrules (augenrules(8)).
     rm -f /etc/audit/rules.d/99-linux-setup.rules
@@ -812,8 +811,8 @@ EOF
   # sysctl baseline (issue #65; values follow dev-sec os-hardening, see #74)
   if [[ -f "${CFG_DIR}/sysctl-hardening.conf" ]]; then
     log "Installing sysctl hardening baseline"
-    backup_config /etc/sysctl.d/99-linux-setup.conf >/dev/null
-    install -D -m 0644 "${CFG_DIR}/sysctl-hardening.conf" /etc/sysctl.d/99-linux-setup.conf
+    backup_config_if_changed /etc/sysctl.d/99-linux-setup.conf "${CFG_DIR}/sysctl-hardening.conf"
+    install -C -D -m 0644 -o root -g root "${CFG_DIR}/sysctl-hardening.conf" /etc/sysctl.d/99-linux-setup.conf
     sysctl --system || true
   fi
 
@@ -829,8 +828,8 @@ EOF
     apply | keep)
       if [[ "$SSH_BASELINE_START" == "apply" ]] && ssh_key_login_check; then
         log "Installing SSH baseline drop-in (${SSH_KEY_LOGIN_LINE})"
-        backup_config /etc/ssh/sshd_config.d/00-linux-setup.conf >/dev/null
-        install -D -m 0644 "${CFG_DIR}/ssh/00-linux-setup.conf" /etc/ssh/sshd_config.d/00-linux-setup.conf
+        backup_config_if_changed /etc/ssh/sshd_config.d/00-linux-setup.conf "${CFG_DIR}/ssh/00-linux-setup.conf"
+        install -C -D -m 0644 -o root -g root "${CFG_DIR}/ssh/00-linux-setup.conf" /etc/ssh/sshd_config.d/00-linux-setup.conf
         if sshd -t; then
           systemctl reload sshd || true
         else

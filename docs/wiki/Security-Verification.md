@@ -12,7 +12,7 @@ After cloning, run:
 sudo bash scripts/provision-security.sh
 ```
 
-What it does (idempotent, backups before every config change):
+What it does (idempotent; backs up the config files listed in [Rollback & Recovery](Rollback-&-Recovery.md) before it changes them):
 
 * Installs: `lynis rkhunter chkrootkit ufw fail2ban lsof iproute2 logrotate mailutils auditd audispd-plugins unattended-upgrades apt-listchanges apparmor apparmor-utils`, plus Falco (`install-falco.sh`) and AIDE (`install-aide.sh`) in the desktop/server profiles
 * Writes `/etc/default/linux-setup` with `LS_REPO`, `LOG_DIR`, `LS_PROFILE`
@@ -28,7 +28,7 @@ What it does (idempotent, backups before every config change):
 * Installs the canonical units from `security/systemd/` (daily @ 07:00) and
   the verify scripts to `/usr/local/lib/linux-setup/scripts/` (root-owned);
   AIDE adds a weekly `aide-check.timer` (Sun 04:00)
-* Prefers `falco-modern-bpf` (disables conflicting drivers)
+* Prefers `falco-modern-bpf` (`install-falco.sh` stops the Falco units first, then enables and starts the preferred one; it disables none)
 * Runs the process snapshot check and merges its findings into the report
 
 Status & logs:
@@ -61,6 +61,10 @@ sudo dnf install -y newt jq         # 'newt' provides whiptail
 sudo zypper install -y dialog jq
 ```
 
+On Fedora and openSUSE the menu starts, but the package checks and the
+installers (apart from `install-jq.sh`) support only apt and pacman; see
+[Supported Distributions](Supported-Distributions.md).
+
 ### Start
 
 ```bash
@@ -71,7 +75,7 @@ bash scripts/linux-setup-ui.sh
 
 * **Verify** — runs `verify-security-json.sh` → JSON report
 * **Summary** — compact ✅/⚠/❌ view from last JSON
-* **Apply** — suggests install/enable/start commands from the JSON
+* **Apply**: shows the install/enable/start commands from the JSON and runs them after a yes
 * **Install** — full stack installer (auto-installs `jq` if missing)
 * **Single** — install one component (ufw, fail2ban, chkrootkit, rkhunter, lynis, falco, auditd, jq…)
 * **Services** — manage systemd units
@@ -99,7 +103,7 @@ The JSON report includes **ready-to-run commands** under `.commands` (install pa
 bash scripts/install-security.sh
 ```
 
-Installs **Lynis**, **RKHunter/Chkrootkit**, **Falco** (if available), **auditd**, **UFW & Fail2ban**, **logrotate**, and configures the **daily** `security-check.timer` (07:00).
+Installs `jq` (when missing), **Lynis**, **auditd** with the audit rules, **Falco**, **UFW & Fail2ban** (`install-firewall.sh`: deny incoming, allow outgoing, allow 22/tcp), **RKHunter/Chkrootkit** and helper tools, the logrotate entry, and the **daily** `security-check.timer` (07:00) with its root-owned verify scripts. At the end it asks whether to install `mailutils`. It does not write `/etc/default/linux-setup`, which `security-check.service` reads; `harden` and `install-security-timer.sh` write it.
 
 ---
 
@@ -111,7 +115,7 @@ Installs **Lynis**, **RKHunter/Chkrootkit**, **Falco** (if available), **auditd*
 systemctl status falco-modern-bpf.service falco-bpf.service falco.service --no-pager
 ```
 
-✅ Exactly **one** driver should be running. `falco-modern-bpf` is preferred; `falco-bpf` is disabled.
+✅ Exactly **one** driver should be running. `falco-modern-bpf` is preferred; `install-falco.sh` disables no unit, so disable `falco-bpf` yourself if it is enabled.
 
 **Validate local rules:**
 
@@ -136,13 +140,14 @@ sudo systemctl start security-check.service
 ls -1t /var/log/linux-setup/security_check_*.log 2>/dev/null | head -n 1 | xargs -r cat
 ```
 
-Includes:
+The service runs `verify-security.sh`, which runs `verify-security-json.sh`
+and then prints a findings summary. The log includes:
 
-* Lynis highlights
-* RKHunter/Chkrootkit warnings
-* Open ports (`ss -tulpn`) and active network processes (`lsof`)
+* Packages, key binaries and services (the Falco units when the profile expects Falco)
+* Falco local rules validation
+* sysctl and SSH baselines, automatic updates, AIDE database, AppArmor, USBGuard
 * UFW status
-* Falco service health
+* The findings summary; the JSON report goes to `/var/lib/linux-setup/reports/security_report.json`
 
 ---
 
@@ -191,7 +196,8 @@ jq -r '.commands.install_packages // empty' /tmp/security_report.json | xargs -r
 jq -r '.commands.enable_services[]? '        /tmp/security_report.json | xargs -r -I{} bash -lc "{}"
 jq -r '.commands.start_services[]? '         /tmp/security_report.json | xargs -r -I{} bash -lc "{}"
 
-# 3) Full stack (idempotent)
+# 3) Full stack (idempotent); it ends with a mailutils prompt and exits
+#    non-zero when standard input is at end of file
 bash scripts/install-security.sh
 ```
 
@@ -199,14 +205,19 @@ bash scripts/install-security.sh
 
 ## 🧭 Troubleshooting
 
-* **`status=203/EXEC` on service start**
-  Your unit pointed to a non-existent/non-executable script. In this setup:
+* **`security-check.service` fails to start or to run**
+  The unit reads `/etc/default/linux-setup` (`EnvironmentFile=` without the
+  `-` prefix, so the service does not start when the file is missing,
+  systemd.exec(5)) and runs the root-owned script, appending its output to
+  `$LOG_DIR/security_check_<date>.log`:
 
   ```
-  ExecStart=/usr/bin/env bash ${LS_REPO}/scripts/verify-security.sh
+  ExecStart=/usr/bin/env bash -c 'exec bash /usr/local/lib/linux-setup/scripts/verify-security.sh >>"$${LOG_DIR:-/var/log/linux-setup}/security_check_$$(date +%%F).log" 2>&1'
   ```
 
-  Ensure `/etc/default/linux-setup` exists and `LS_REPO` is correct.
+  Ensure both files exist: `harden` and `install-security-timer.sh` install
+  both; `install-security.sh` installs only the script. The unit does not
+  use `LS_REPO`.
 
 * **zsh “no matches found” on log globs**
   Use a safe pattern:
@@ -229,7 +240,7 @@ bash scripts/install-security.sh
 - Services: falco units, auditd, fail2ban, security-check.timer
 - Falco local rules validation (`falco --validate`)
 - **sysctl baseline** vs `sysctl-hardening.conf` (deviations → `sysctl.*` findings)
-- **SSH effective config** via `sshd -T` (deviations → `ssh.*` findings)
+- **SSH effective config** via `sshd -T` (deviations → `ssh.*` findings; keyboard-interactive login together with PAM → `ssh.kbd_interactive_with_pam`, see SSH baseline in the [Hardening Guide](Hardening-Guide.md))
 - **Automatic updates** via `apt-config` (`updates.*` findings)
 - **AppArmor** via `aa-status` (disabled → high, complain-mode → medium)
 - **USBGuard** (optional): installed-but-not-running → finding

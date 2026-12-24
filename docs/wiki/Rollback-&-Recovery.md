@@ -1,18 +1,22 @@
 # 🔄 Rollback & Recovery — Undo or Restore Changes
 
-Before any config change, `provision-security.sh` copies the previous file
-to `/var/backups/linux-setup/<name>_<timestamp>` (root-owned, mode 0700)
+Before it changes one of the config files listed below, `provision-security.sh`
+(or, for their files, `install-aide.sh` and `install-falco.sh`) copies the previous file to
+`/var/backups/linux-setup/<name>_<timestamp>` (root-owned, mode 0700)
 via the `backup_config` helper.
 
 ## What is backed up
 
-Before `harden`, `fix` or an installer overwrites it, a copy is made of:
+Before `harden`, the SSH fix, `install-aide.sh` or `install-falco.sh`
+overwrites it, a copy is made of:
 
 | File | Changed by |
 |---|---|
 | `/etc/ssh/sshd_config` | the SSH fix |
 | `/etc/ssh/sshd_config.d/00-linux-setup.conf` | the SSH baseline |
 | `/etc/sysctl.d/99-linux-setup.conf` | the sysctl baseline |
+| `/etc/ufw/sysctl.conf` | aligning UFW's sysctl file with the sysctl baseline (only when a value differs) |
+| `/etc/aide/aide.conf` | `install-aide.sh` |
 | `/etc/fail2ban/jail.d/linux-setup.local` | the Fail2ban jail |
 | `/etc/audit/rules.d/linux-setup.rules` | the audit rules |
 | `/etc/apt/apt.conf.d/20auto-upgrades` | the automatic updates step |
@@ -22,8 +26,11 @@ Before `harden`, `fix` or an installer overwrites it, a copy is made of:
 | `/etc/aide/aide.conf` | `install-aide.sh` |
 | `/etc/systemd/system/linux-setup-audit.timer`, `/etc/systemd/system/linux-setup-audit.service`, `/usr/bin/linux-setup-backend`, `/usr/bin/linux-setupd` | `harden`, which removes the units and launchers of an earlier layout (see Scheduling & Automation); a restore only puts the file back, it does not enable or start a unit, and the next `audit` reports the file again |
 
-A file whose content the step leaves as it is gets no backup, so running
-`harden` again does not pile up copies of the same content.
+The automatic updates file, the UFW files, UFW's sysctl file, the Falco
+rules and `aide.conf` get no backup when the step leaves their content as
+it is. The SSH baseline, the sysctl baseline, the Fail2ban jail and the
+audit rules are backed up on every `harden` run that finds them, so each
+run adds one copy, also when the content stays the same.
 
 This table is the list `BACKED_UP_FILES` in `scripts/common.sh`: the files
 a restore writes. A backup is named after its file:
@@ -39,10 +46,36 @@ rules, the SSH baseline) therefore cannot be "restored" away: to undo them,
 delete the file yourself. Only a second `harden` run, or a change you make
 yourself, leaves a backup of them.
 
+Written without a backup:
+
+- by `harden`: `/etc/default/linux-setup`, the units `security-check.service`,
+  `security-check.timer` and `linux-setupd.service` in `/etc/systemd/system/`,
+  the timer override `security-check.timer.d/override.conf`, the polkit
+  policy, the D-Bus configuration, `/etc/logrotate.d/linux-setup` and the
+  `CHKROOTKIT_MAIL_TO` line in `/etc/linux-setup/security.env`; it also deletes
+  `/etc/audit/rules.d/99-linux-setup.rules`, the name an older
+  `install-auditd.sh` gave the same rules;
+- by `install-falco.sh`, when the Falco package is not installed yet: Falco's
+  apt source list and keyring;
+- by `install-aide.sh`: the `aide-check` service and timer;
+- by `install-auditd.sh`: the audit rules `/etc/audit/rules.d/linux-setup.rules`;
+- by `install-firewall.sh`: the UFW files it changes, and the Fail2ban jail
+  as `/etc/fail2ban/jail.d/jail.local`;
+- by `install-security.sh` and `install-security-timer.sh`: the
+  `security-check` service and timer and `/etc/logrotate.d/linux-setup`;
+  `install-security-timer.sh` also writes `/etc/default/linux-setup` and
+  replaces `/etc/linux-setup/security.env` with the repository's copy;
+- by the firewall fix (`firewall.disabled`): the UFW files it changes when it
+  adds the SSH rule and enables UFW;
+- by a change of a System setting in the GUI: `20auto-upgrades`, the timer
+  override and `security.env`.
+
 ## List backups
 
-Backups are created **automatically** by `harden`/`fix` before every
-config change (issue #70) — you do not need to create them yourself.
+Backups are created **automatically** by `harden`, the SSH fix,
+`install-aide.sh` and `install-falco.sh` before they change one of the
+files in the first table (issue #70);
+you do not need to create them yourself.
 In the GUI, the Backups browser shows the full path, lets you inspect
 the backup content ("Show Details" in the restore confirmation) and
 restores with consent.
