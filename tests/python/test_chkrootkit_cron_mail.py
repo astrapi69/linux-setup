@@ -80,21 +80,21 @@ def _mailed(tmp_path, name):
             (tmp_path / f"{name}.body").read_text(encoding="utf-8"))
 
 
-# PIN: /usr/bin/mail is there and no "mail" is in PATH. The test looks in
-# PATH, finds none, and the output is discarded.
+# /usr/bin/mail is there and no "mail" is in PATH: the output is mailed with
+# /usr/bin/mail.
 def test_mail_at_the_path_the_script_calls_but_none_in_path(tmp_path):
     proc = run_cron_script(tmp_path, fixed_mail=True, mail_in_path=False)
     assert proc.returncode == 0, proc.stderr
-    assert _mailed(tmp_path, "fixed") is None
+    assert _mailed(tmp_path, "fixed") == (["-s", SUBJECT, RECIPIENT], OUTPUT)
 
 
-# PIN: /usr/bin/mail is missing and another "mail" is in PATH. The test finds
-# that one, the pipe calls the missing /usr/bin/mail: the shell reports it
-# as not found, the script ends with 127, and the output is lost.
+# /usr/bin/mail is missing and another "mail" is in PATH: nothing is piped
+# into the missing program, the other one is not called, and the scan runs
+# as without a mail program.
 def test_a_mail_elsewhere_in_path_but_none_at_the_path_the_script_calls(tmp_path):
     proc = run_cron_script(tmp_path, fixed_mail=False, mail_in_path=True)
-    assert proc.returncode == 127
-    assert "not found" in proc.stderr
+    assert proc.returncode == 0, proc.stderr
+    assert proc.stderr == ""
     assert _mailed(tmp_path, "path-mail") is None
 
 
