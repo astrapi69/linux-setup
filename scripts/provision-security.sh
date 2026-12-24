@@ -316,6 +316,113 @@ record_earlier_layout() {
   fi
 }
 
+# --- the SSH baseline and key login
+#
+# The SSH baseline sets PasswordAuthentication no and PermitRootLogin no;
+# with no, root cannot log in over SSH at all, with a key neither
+# (sshd_config(5)). On a machine reached over SSH only with a password or
+# only as root that ends the access. So harden applies it only when
+# check-ssh-key-login.sh says that the invoking user (REPORT_USER, else
+# root) can log in over SSH with a key, and otherwise leaves SSH exactly as
+# it is: no drop-in written or removed, no reload. A drop-in of an earlier
+# run stays in place and in force then, and the plan and the finding say so.
+SSH_DROPIN_SRC="${CFG_DIR}/ssh/00-linux-setup.conf"
+SSH_DROPIN_DST=/etc/ssh/sshd_config.d/00-linux-setup.conf
+SSH_BASELINE_NOTE="Switches off password login and root login over SSH (PasswordAuthentication no, PermitRootLogin no). Key login as a user other than root must work before applying: on a machine reached over SSH only with a password or only as root, applying ends that access."
+SSH_DROPIN_KEPT_NOTE="The drop-in ${SSH_DROPIN_DST} of an earlier run stays in place and in force; harden does not remove it."
+SSH_KEY_LOGIN_LINE=""
+# Seconds the check may take, each time it is asked (LS_SSH_KEY_LOGIN_TIME_LIMIT,
+# 1 to 9999, default 60).
+SSH_KEY_LOGIN_TIME_LIMIT="${LS_SSH_KEY_LOGIN_TIME_LIMIT:-60}"
+if [[ ! "$SSH_KEY_LOGIN_TIME_LIMIT" =~ ^[1-9][0-9]{0,3}$ ]]; then
+  SSH_KEY_LOGIN_TIME_LIMIT=60
+fi
+
+# kill_session <sid>: ends every process of session <sid> with SIGKILL.
+# The check runs in a session of its own; a process group is not enough,
+# because the check's own timeout puts the reading of the key files in a
+# process group of its own (timeout(1) without --foreground). Repeats until
+# a pass finds no process, at most ten times.
+kill_session() {
+  local sid="$1" stat pid rest found pass
+  local -a fields
+  for pass in 1 2 3 4 5 6 7 8 9 10; do
+    found=0
+    for stat in /proc/[0-9]*/stat; do
+      pid="${stat#/proc/}"
+      pid="${pid%/stat}"
+      rest=""
+      { read -r rest <"$stat"; } 2>/dev/null || true
+      # The fields after the command name in parentheses: state, ppid,
+      # pgrp, session (proc(5)).
+      rest="${rest##*) }"
+      read -ra fields <<<"$rest"
+      if [[ "${fields[3]:-}" == "$sid" ]]; then
+        kill -KILL "$pid" 2>/dev/null || true
+        found=1
+      fi
+    done
+    if ((found == 0)); then
+      return 0
+    fi
+  done
+  warn "processes of the key login check (session $sid) were still there after ${pass} passes"
+}
+
+# Ask check-ssh-key-login.sh whether the invoking user can log in over SSH
+# with a key, within SSH_KEY_LOGIN_TIME_LIMIT seconds. Leaves its line (yes,
+# no or cannot tell, and why) in SSH_KEY_LOGIN_LINE and succeeds only on
+# yes. The check runs in a session of its own (setsid), which prints its
+# session id first; when the time limit strikes, the answer is "cannot
+# tell" and no process of that session is left.
+ssh_key_login_check() {
+  local rc=0 out sid
+  out="$(setsid -w bash -c 'printf "%s\n" "$$" && exec timeout -k 5 "$@"' check-ssh-key-login \
+    "$SSH_KEY_LOGIN_TIME_LIMIT" bash "${SCRIPT_DIR}/check-ssh-key-login.sh" \
+    ${REPORT_USER:+"$REPORT_USER"} </dev/null)" || rc=$?
+  sid="${out%%$'\n'*}"
+  if [[ "$out" == *$'\n'* ]]; then
+    out="${out#*$'\n'}"
+  else
+    out=""
+  fi
+  if [[ "$rc" -eq 124 || "$rc" -eq 137 ]]; then
+    if [[ "$sid" =~ ^[1-9][0-9]*$ ]]; then
+      kill_session "$sid"
+    fi
+    SSH_KEY_LOGIN_LINE="cannot tell: check-ssh-key-login.sh did not answer within ${SSH_KEY_LOGIN_TIME_LIMIT} s"
+    return 1
+  fi
+  SSH_KEY_LOGIN_LINE="${out%%$'\n'*}"
+  SSH_KEY_LOGIN_LINE="${SSH_KEY_LOGIN_LINE//$'\t'/ }"
+  SSH_KEY_LOGIN_LINE="${SSH_KEY_LOGIN_LINE//[[:cntrl:]]/?}"
+  if [[ -z "$SSH_KEY_LOGIN_LINE" ]]; then
+    SSH_KEY_LOGIN_LINE="cannot tell: check-ssh-key-login.sh answered nothing (exit $rc)"
+  fi
+  [[ "$rc" -eq 0 && "$SSH_KEY_LOGIN_LINE" == "yes: "* ]]
+}
+
+# Why the baseline is not applied, from SSH_KEY_LOGIN_LINE.
+ssh_key_login_reason() {
+  printf 'key login over SSH as %s is not confirmed (%s)' "${REPORT_USER:-root}" "$SSH_KEY_LOGIN_LINE"
+}
+
+# What makes a later harden apply the baseline.
+ssh_key_login_advice() {
+  if [[ -n "$REPORT_USER" ]]; then
+    printf 'To apply it, make key login over SSH as %s work (for example with a public key in ~%s/.ssh/authorized_keys), check it with sudo bash scripts/check-ssh-key-login.sh %s and run harden again.' \
+      "$REPORT_USER" "$REPORT_USER" "$REPORT_USER"
+  else
+    printf 'To apply it, run harden through sudo as the user who logs in over SSH with a key, not as root (the baseline switches root login off), after checking that login with sudo bash scripts/check-ssh-key-login.sh USER.'
+  fi
+}
+
+# The finding of a harden run that left SSH as it was because key login
+# over SSH is not confirmed; $1 is its title.
+ssh_baseline_not_applied_finding() {
+  jq -n -c --arg title "$1" '{id: "ssh.baseline_not_applied", title: $title, severity: "high", status: "unfixed", source: "ssh", detail: "The SSH baseline switches off password login and root login over SSH (PasswordAuthentication no, PermitRootLogin no). harden applies it only when scripts/check-ssh-key-login.sh confirms that the invoking user can log in over SSH with a key. This run did not confirm it, so harden did not apply the baseline: it wrote no drop-in, removed none and did not reload sshd. The separate fix for ssh.password_auth_enabled still switches password login off without this check when it is applied."}'
+}
+
 # --- plan mode (issue #86): read-only preview of what harden would do.
 # Emits a JSON action plan for the GUI/CLI consent flow; changes nothing.
 if [[ "$MODE" == "plan" ]]; then
@@ -367,13 +474,31 @@ if [[ "$MODE" == "plan" ]]; then
   plan_config "${CFG_DIR}/fail2ban/jail.local" /etc/fail2ban/jail.d/linux-setup.local
   plan_config "${CFG_DIR}/audit.rules" /etc/audit/rules.d/linux-setup.rules
   plan_config "${CFG_DIR}/sysctl-hardening.conf" /etc/sysctl.d/99-linux-setup.conf
-  # The SSH baseline sets PasswordAuthentication no and PermitRootLogin no;
-  # with no, root cannot log in over SSH at all, with a key neither
-  # (sshd_config(5)). On a machine reached over SSH only with a password or
-  # only as root that ends the access, so the preview says it in words. A
-  # fixed text: the daemon binds the consent to this plan.
-  plan_config "${CFG_DIR}/ssh/00-linux-setup.conf" /etc/ssh/sshd_config.d/00-linux-setup.conf \
-    "Switches off password login and root login over SSH (PasswordAuthentication no, PermitRootLogin no). Key login as a user other than root must work before applying: on a machine reached over SSH only with a password or only as root, applying ends that access."
+  # The SSH baseline (see ssh_key_login_check): the preview says in words
+  # what it switches off and whether harden applies it. Without root it
+  # cannot ask (sshd -T needs root) and says that harden decides; where
+  # harden will leave SSH as it is, the entry is unchanged and its note says
+  # why. The texts change only with the machine: the daemon binds the
+  # consent to this plan, so a changed answer ends in a new preview.
+  if [[ -f "$SSH_DROPIN_SRC" ]]; then
+    if ! command -v sshd >/dev/null 2>&1; then
+      plan_add config "$SSH_DROPIN_DST" unchanged "$SSH_DROPIN_SRC" \
+        "Not applied: no SSH server is installed here (sshd not found), so harden leaves SSH as it is and there is no SSH login to change. Run harden again after installing openssh-server to apply the SSH baseline."
+    elif [[ ${EUID:-$(id -u)} -ne 0 ]]; then
+      plan_config "$SSH_DROPIN_SRC" "$SSH_DROPIN_DST" \
+        "${SSH_BASELINE_NOTE} harden applies it only when the invoking user can log in over SSH with a key (scripts/check-ssh-key-login.sh) and leaves SSH as it is otherwise; this preview ran without root and could not check that."
+    elif ssh_key_login_check; then
+      plan_config "$SSH_DROPIN_SRC" "$SSH_DROPIN_DST" \
+        "${SSH_BASELINE_NOTE} Checked for this preview: ${SSH_KEY_LOGIN_LINE#yes: }."
+    else
+      ssh_kept_note=""
+      if [[ -e "$SSH_DROPIN_DST" ]]; then
+        ssh_kept_note=" ${SSH_DROPIN_KEPT_NOTE}"
+      fi
+      plan_add config "$SSH_DROPIN_DST" unchanged "$SSH_DROPIN_SRC" \
+        "Not applied: harden leaves SSH as it is, because $(ssh_key_login_reason). The SSH baseline switches off password login and root login over SSH, so applying it could end SSH access. $(ssh_key_login_advice)${ssh_kept_note}"
+    fi
+  fi
   if [[ "$ENABLE_FALCO" == "true" ]]; then
     plan_config "${CFG_DIR}/falco_rules_local.yaml" /etc/falco/falco_rules.local.yaml
     plan_add service falco enable "install-falco.sh selects the unit"
@@ -662,6 +787,24 @@ record_aide_renewal() {
 
 # --- provisioning: only harden changes the system; audit is read-only
 if [[ "$MODE" == "harden" ]]; then
+  # Whether the SSH baseline is applied (see ssh_key_login_check) is asked
+  # here, before this run changes anything, as the preview asked it, and
+  # again just before the drop-in would be written. It is applied only when
+  # both answers are yes, so a run never applies it after a preview that
+  # said it would not.
+  SSH_BASELINE_START=""
+  if [[ -f "$SSH_DROPIN_SRC" ]]; then
+    if ! command -v sshd >/dev/null 2>&1; then
+      SSH_BASELINE_START=no-server
+    elif ssh_key_login_check; then
+      SSH_BASELINE_START=apply
+    else
+      SSH_BASELINE_START=keep
+    fi
+    log "SSH key login: ${SSH_KEY_LOGIN_LINE:-no SSH server}"
+  fi
+  SSH_KEY_LOGIN_START="$SSH_KEY_LOGIN_LINE"
+
   log "Installing packages…"
   install_apt
 
@@ -773,18 +916,40 @@ EOF
     sysctl --system || true
   fi
 
-  # SSH baseline drop-in (issue #66; follows dev-sec ssh-hardening, see #74)
-  if [[ -f "${CFG_DIR}/ssh/00-linux-setup.conf" ]]; then
-    log "Installing SSH baseline drop-in"
-    backup_config_if_changed /etc/ssh/sshd_config.d/00-linux-setup.conf "${CFG_DIR}/ssh/00-linux-setup.conf"
-    install -C -D -m 0644 -o root -g root "${CFG_DIR}/ssh/00-linux-setup.conf" /etc/ssh/sshd_config.d/00-linux-setup.conf
-    if sshd -t; then
-      systemctl reload sshd || true
-    else
-      warn "sshd -t failed with baseline drop-in; removing it again"
-      rm -f /etc/ssh/sshd_config.d/00-linux-setup.conf
-    fi
-  fi
+  # SSH baseline drop-in (issue #66; follows dev-sec ssh-hardening, see #74),
+  # only where the invoking user can log in over SSH with a key: asked at
+  # the start of this run (SSH_BASELINE_START) and again now. Otherwise SSH
+  # stays exactly as it is, and a finding says why and what to do.
+  case "$SSH_BASELINE_START" in
+    no-server)
+      log "No SSH server was installed when this run started: the SSH baseline is not applied"
+      json_append "findings" '{"id":"ssh.baseline_not_applied","title":"SSH baseline not applied: no SSH server was installed when harden started (sshd not found), so there was no SSH login to change; run harden again after installing openssh-server","severity":"info","status":"ok","source":"ssh"}'
+      ;;
+    apply | keep)
+      if [[ "$SSH_BASELINE_START" == "apply" ]] && ssh_key_login_check; then
+        log "Installing SSH baseline drop-in (${SSH_KEY_LOGIN_LINE})"
+        backup_config_if_changed /etc/ssh/sshd_config.d/00-linux-setup.conf "${CFG_DIR}/ssh/00-linux-setup.conf"
+        install -C -D -m 0644 -o root -g root "${CFG_DIR}/ssh/00-linux-setup.conf" /etc/ssh/sshd_config.d/00-linux-setup.conf
+        if sshd -t; then
+          systemctl reload sshd || true
+        else
+          warn "sshd -t failed with baseline drop-in; removing it again"
+          rm -f /etc/ssh/sshd_config.d/00-linux-setup.conf
+        fi
+      else
+        if [[ "$SSH_BASELINE_START" == "keep" ]]; then
+          SSH_KEY_LOGIN_LINE="$SSH_KEY_LOGIN_START"
+        fi
+        ssh_kept_note=""
+        if [[ -e "$SSH_DROPIN_DST" ]]; then
+          ssh_kept_note=" ${SSH_DROPIN_KEPT_NOTE}"
+        fi
+        warn "SSH baseline not applied, SSH left as it was: $(ssh_key_login_reason)"
+        json_append "findings" "$(ssh_baseline_not_applied_finding \
+          "SSH baseline not applied, SSH left as it was: $(ssh_key_login_reason). $(ssh_key_login_advice)${ssh_kept_note}")"
+      fi
+      ;;
+  esac
 
   # Falco runtime detection (issue #68): install-falco.sh installs the
   # package, then deploys the local rules and restarts Falco. The rules file

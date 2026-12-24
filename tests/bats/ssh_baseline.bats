@@ -7,7 +7,9 @@
 # SSH with a key (scripts/check-ssh-key-login.sh, tests/bats/ssh_key_login.bats).
 # So the harden tests here give the user who runs them a key, made at test
 # time: getent names a home below $STUB for that user, and the key goes into
-# its ~/.ssh/authorized_keys, so no test writes into a real home.
+# its ~/.ssh/authorized_keys, so no test writes into a real home. The check
+# reads the Match and Include lines of the sshd_config LS_SSHD_CONFIG names,
+# here one below $STUB, not the runner's own.
 
 setup() {
   REPO_ROOT="$(cd "$BATS_TEST_DIRNAME/../.." && pwd)"
@@ -46,6 +48,7 @@ fi
 exec /usr/bin/getent "\$@"
 EOF
   chmod +x "$STUB/getent"
+  printf 'PubkeyAuthentication yes\n' > "$STUB/sshd_config"
 }
 
 teardown() {
@@ -79,7 +82,8 @@ DROPIN="$BATS_TEST_DIRNAME/../../security/config/ssh/00-linux-setup.conf"
 @test "harden installs the drop-in and validates before reload" {
   [ -n "${GITHUB_ACTIONS:-}" ] || skip "runs as root, only on the CI runner"
   give_the_user_a_key
-  run sudo env PATH="$STUB:$PATH" bash "$REPO_ROOT/scripts/provision-security.sh" harden
+  run sudo env PATH="$STUB:$PATH" LS_SSHD_CONFIG="$STUB/sshd_config" \
+    bash "$REPO_ROOT/scripts/provision-security.sh" harden
   [ "$status" -eq 0 ]
   [ -f /etc/ssh/sshd_config.d/00-linux-setup.conf ]
   local t_line reload_line
@@ -103,7 +107,8 @@ exit 0
 EOF
   chmod +x "$STUB/sshd"
   give_the_user_a_key
-  run sudo env PATH="$STUB:$PATH" bash "$REPO_ROOT/scripts/provision-security.sh" harden
+  run sudo env PATH="$STUB:$PATH" LS_SSHD_CONFIG="$STUB/sshd_config" \
+    bash "$REPO_ROOT/scripts/provision-security.sh" harden
   [ "$status" -eq 0 ]
   [ ! -f /etc/ssh/sshd_config.d/00-linux-setup.conf ]
   ! grep -q "^systemctl reload sshd" "$CALLS"

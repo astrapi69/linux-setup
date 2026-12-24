@@ -71,6 +71,20 @@ def test_the_lynis_summary_finding_of_provision_security():
     assert finding_problems(finding) == []
 
 
+def test_the_ssh_baseline_finding_of_provision_security():
+    """harden left SSH as it was: key login over SSH is not confirmed."""
+    program = _jq_program(
+        r"ssh_baseline_not_applied_finding\(\) \{\n  jq -n -c --arg title \"\$1\" '(.*?)'\n\}")
+    title = ("SSH baseline not applied, SSH left as it was: key login over SSH as alice "
+             "is not confirmed (no: alice has no usable public key in "
+             "/home/alice/.ssh/authorized_keys, /home/alice/.ssh/authorized_keys2).")
+    (finding,) = _jq("-n", "-c", "--arg", "title", title, program)
+    assert (finding["id"], finding["title"], finding["severity"], finding["status"],
+            finding["source"]) == ("ssh.baseline_not_applied", title, "high", "unfixed", "ssh")
+    assert "did not reload sshd" in finding["detail"]
+    assert finding_problems(finding) == []
+
+
 def test_the_aide_renewal_finding_of_provision_security(tmp_path):
     program = _jq_program(r"jq -c --arg report \"\$report\" '(.*?)' \"\$report\"")
     report = tmp_path / "aide_pre_renew_report.json"

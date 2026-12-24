@@ -7,6 +7,12 @@
 # copy of content that is already in place.
 # Runs as root on the disposable CI runner with a stubbed PATH; skipped
 # everywhere else, because the drop-ins live below /etc.
+#
+# harden installs the SSH baseline only where the invoking user can log in
+# over SSH with a key (scripts/check-ssh-key-login.sh, ssh_key_login.bats).
+# So sshd -T prints fixtures/sshd-T-key-login.txt, getent names a home below
+# $STUB for the user who runs the tests, and that home gets a key made at
+# test time; LS_SSHD_CONFIG names an sshd_config below $STUB.
 
 setup() {
   [ -n "${GITHUB_ACTIONS:-}" ] || skip "runs as root, only on the CI runner"
@@ -18,10 +24,38 @@ setup() {
   SAVE="$STUB/saved"
   mkdir -p "$SAVE"
   local cmd
-  for cmd in apt apt-get ufw systemctl rkhunter chkrootkit lynis sshd sysctl curl gpg aide augenrules; do
+  for cmd in apt apt-get ufw systemctl rkhunter chkrootkit lynis sysctl curl gpg aide augenrules; do
     printf '#!/usr/bin/env bash\necho "%s $*" >> "%s"\nexit 0\n' "$cmd" "$CALLS" > "$STUB/$cmd"
     chmod +x "$STUB/$cmd"
   done
+  cat > "$STUB/sshd" <<EOF
+#!/usr/bin/env bash
+echo "sshd \$*" >> "$CALLS"
+if [ "\$1" = "-T" ]; then
+  cat "$BATS_TEST_DIRNAME/fixtures/sshd-T-key-login.txt"
+fi
+exit 0
+EOF
+  chmod +x "$STUB/sshd"
+  # Key login over SSH for the user who runs the tests, in a home below
+  # $STUB, so that harden applies the SSH baseline.
+  local user_name fake_home
+  user_name="$(id -un)"
+  fake_home="$STUB/home"
+  mkdir -m 0755 "$fake_home"
+  cat > "$STUB/getent" <<EOF
+#!/usr/bin/env bash
+if [ "\$#" -eq 3 ] && [ "\$1" = passwd ] && [ "\$2" = -- ] && [ "\$3" = "$user_name" ]; then
+  printf '%s:x:%s:%s::%s:/bin/bash\n' "$user_name" "$(id -u)" "$(id -g)" "$fake_home"
+  exit 0
+fi
+exec /usr/bin/getent "\$@"
+EOF
+  chmod +x "$STUB/getent"
+  ssh-keygen -q -t ed25519 -N "" -C "drop-in-backups-test" -f "$STUB/key"
+  install -d -m 0700 "$fake_home/.ssh"
+  install -m 0600 "$STUB/key.pub" "$fake_home/.ssh/authorized_keys"
+  printf 'PubkeyAuthentication yes\n' > "$STUB/sshd_config"
   # No venv and no pip install, but the real python3 for the report writers.
   cat > "$STUB/python3" <<'EOF'
 #!/usr/bin/env bash
@@ -85,7 +119,7 @@ plant_all() {
 
 run_harden() {
   run sudo env PATH="$STUB:$PATH" LS_BACKUP_DIR="$BACKUPS" \
-    LS_SETTINGS_FILE="$STUB/settings.json" \
+    LS_SETTINGS_FILE="$STUB/settings.json" LS_SSHD_CONFIG="$STUB/sshd_config" \
     bash "$REPO_ROOT/scripts/provision-security.sh" harden
   if [ "$status" -ne 0 ]; then
     printf '%s\n' "$output" >&2
