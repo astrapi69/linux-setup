@@ -13,6 +13,15 @@ from backend.core.texts import format_applied, format_fix_plan, format_plan
 # What each targeted fix changes (issue #113), shown before consent.
 FIX_DESCRIPTIONS = {fix_id: fix["description"] for fix_id, fix in FIXES.items()}
 
+SSH_PASSWORD_FIX = "ssh.password_auth_enabled"
+# Apply All Fixes never agrees to the SSH password fix without key login:
+# the fix handler leaves it out then, and its result says why.
+APPLY_ALL_SSH_FIX_NOTE = (
+    f"{SSH_PASSWORD_FIX} is applied only when the key login check confirms "
+    "that you can log in over SSH with a key. Otherwise it is left out, and "
+    "its result gives the check's answer and how to apply it deliberately."
+)
+
 __all__ = [
     "FIX_DESCRIPTIONS",
     "format_applied",
@@ -31,6 +40,8 @@ def format_apply_all_plan(fixable):
         "Each fix is reported as applied or not applied. Config changes of the "
         "SSH fix are backed up and validated first; the firewall fix makes no "
         "backup."
+        + (f"\n\n{APPLY_ALL_SSH_FIX_NOTE}"
+           if any(f.get("id") == SSH_PASSWORD_FIX for f in fixable) else "")
     )
 
 

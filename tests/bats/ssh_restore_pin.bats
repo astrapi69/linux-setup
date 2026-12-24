@@ -4,7 +4,10 @@
 # TDD: written before the fix. The date stub returns a NEW timestamp on
 # every call, deterministically simulating the second-boundary crossing
 # that breaks the restore in the buggy version.
-# Runs under sudo on the disposable CI runner with a stubbed PATH.
+# Runs under sudo on the disposable CI runner with a stubbed PATH. The fix
+# asks the key login check first; key_login_yes.bash gives it a yes.
+
+load key_login_yes
 
 setup() {
   [ -n "${GITHUB_ACTIONS:-}" ] || skip "runs as root, only on the CI runner"
@@ -19,11 +22,17 @@ setup() {
   done
   printf '#!/usr/bin/env bash\nexec "$@"\n' > "$STUB/sudo"
   chmod +x "$STUB/sudo"
+  give_the_check_a_yes "$STUB" "$CALLS"
 
-  # sshd -t always fails validation; other calls are logged
+  # sshd -t always fails validation; -T -C answers the key login check;
+  # other calls are logged
   cat > "$STUB/sshd" <<EOF
 #!/usr/bin/env bash
 echo "sshd \$*" >> "$CALLS"
+if [ "\$1" = "-T" ] && [ "\${2:-}" = "-C" ]; then
+  cat "$BATS_TEST_DIRNAME/fixtures/sshd-T-key-login.txt"
+  exit 0
+fi
 for a in "\$@"; do [ "\$a" = "-t" ] && exit 1; done
 exit 0
 EOF
@@ -62,7 +71,8 @@ teardown() {
 }
 
 run_provision() {
-  run sudo env PATH="$STUB:$PATH" bash "$REPO_ROOT/scripts/provision-security.sh" "$@"
+  run sudo env PATH="$STUB:$PATH" LS_SSHD_CONFIG="$STUB/sshd_config" \
+    bash "$REPO_ROOT/scripts/provision-security.sh" "$@"
 }
 
 # The JSON of the run that just finished, taken from that run's own output

@@ -98,6 +98,32 @@ def _confirm_fix(fix_id):
     return True
 
 
+# The variable that hands the fix handler of provision-security.sh the
+# consent text a person agreed to (fix_consent of the run that left the fix
+# out). The handler applies the fix only when it is the text of its own
+# answer of now.
+FIX_CONSENT_ENV = "LS_SSH_FIX_CONSENT"
+
+
+def _fix_with_consent(fix_id, meta):
+    """A fix the handler left out for want of consent (fix_consent): ask on
+    the terminal whether to apply it all the same, and run it once more with
+    the text that was agreed to. Without a terminal nobody can agree, and
+    --yes does not stand for this consent: the result stays as it is, its
+    error says how to apply the fix deliberately. Returns the result to
+    report."""
+    text = meta.get("fix_consent")
+    if not text or not sys.stdin.isatty():
+        return meta
+    print(f"Fix: {fix_id}\n\n{text}\n")
+    answer = input("Apply this fix all the same? [y/N] ")
+    if answer.strip().lower() not in ("y", "yes"):
+        print("Cancelled: the fix stays left out, nothing was changed.")
+        return meta
+    _, meta = run_provision("fix", profile=fix_id, quick=False, extra_env={FIX_CONSENT_ENV: text})
+    return meta
+
+
 def _require_terminal(cmd):
     """End the run with exit code 2 when nobody can be asked.
 
@@ -218,6 +244,7 @@ def main():
         if not args.yes and not _confirm_fix(args.fix_id):
             return
         ok, meta = run_provision("fix", profile=args.fix_id, quick=False)
+        meta = _fix_with_consent(args.fix_id, meta)
     else:
         print(json.dumps(get_latest(), indent=2)); return
 

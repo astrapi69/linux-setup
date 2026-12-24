@@ -1,7 +1,11 @@
 #!/usr/bin/env bats
 # The SSH password fix (ssh.password_auth_enabled) and key login over SSH.
 # The fix sets PasswordAuthentication no in /etc/ssh/sshd_config: on a
-# machine reached over SSH only with a password that ends the access.
+# machine reached over SSH only with a password that ends the access. So it
+# asks scripts/check-ssh-key-login.sh first; without a yes it changes
+# nothing unless LS_SSH_FIX_CONSENT holds the consent text of the answer of
+# now, which the CLI hands it after a person agreed on a terminal
+# (tests/python/test_ssh_fix_consent.py).
 #
 # sshd is a stub: -t succeeds, -T -C (the question of
 # scripts/check-ssh-key-login.sh) prints fixtures/sshd-T-key-login.txt, -T
@@ -124,15 +128,63 @@ PasswordAuthentication no" ]
   [ "$(calls 'systemctl reload sshd')" = "1" ]
 }
 
-# Today: the fix does not ask the check, so it switches password login off
-# for a user without a key as well.
-@test "PIN: the SSH password fix switches password login off without asking the key login check" {
+# The consent text of the fix for the user without a key, and what the
+# result adds to it (ssh_fix_consent_text, SSH_FIX_DELIBERATELY).
+consent_text() {
+  printf 'Key login over SSH as %s is not confirmed (%s). This fix switches password login over SSH off although no working key login was found: a machine reached only over SSH can then no longer be entered.' \
+    "$USER_NAME" "${1:-no: $USER_NAME has no usable public key in $KEYS, ${KEYS}2}"
+}
+DELIBERATELY="To apply it all the same, run sudo linux-setup fix ssh.password_auth_enabled on a terminal and agree to this text there."
+
+# sshd_config as setup wrote it, no sshd -t and no reload: the fix changed
+# nothing.
+nothing_changed() {
+  run sudo cat /etc/ssh/sshd_config
+  [ "$output" = "$SSHD_FIXTURE" ]
+  [ "$(calls 'sshd -t')" = "0" ]
+  [ "$(calls 'systemctl reload')" = "0" ]
+}
+
+@test "the SSH password fix asks the key login check and leaves sshd_config as it is without a yes" {
   run_fix
   [ "$status" -eq 0 ]
+  [ "$(calls 'sshd -T -C')" -ge 1 ]
+  nothing_changed
+  [ "$(key fix_applied)" = "false" ]
+  [ "$(key fix_note)" = "absent" ]
+  [ "$(key fix_consent)" = "$(consent_text)" ]
+  [ "$(key fix_error)" = "Left out: $(consent_text) $DELIBERATELY" ]
+}
+
+@test "the SSH password fix is applied without a yes only with consent to the text of the answer of now" {
+  run_fix "LS_SSH_FIX_CONSENT=$(consent_text)"
+  [ "$status" -eq 0 ]
   [ "$(key fix_applied)" = "true" ]
+  [ "$(key fix_consent)" = "absent" ]
   run sudo cat /etc/ssh/sshd_config
   [ "$output" = "Include /etc/ssh/sshd_config.d/*.conf
 PasswordAuthentication no" ]
   [ "$(calls 'systemctl reload sshd')" = "1" ]
-  [ "$(calls 'sshd -T -C')" = "0" ]
+}
+
+@test "consent to the text of another answer leaves the SSH password fix out" {
+  local given
+  for given in "$(consent_text 'cannot tell: a file system that may be gone at the next login')" \
+    "Left out: $(consent_text) $DELIBERATELY" "yes"; do
+    : > "$CALLS"
+    run_fix "LS_SSH_FIX_CONSENT=$given"
+    [ "$status" -eq 0 ]
+    nothing_changed
+    [ "$(key fix_applied)" = "false" ]
+    [ "$(key fix_consent)" = "$(consent_text)" ]
+  done
+}
+
+@test "a key that is gone when the SSH password fix runs leaves it out" {
+  give_the_user_a_key
+  rm -f "$KEYS"
+  run_fix
+  [ "$status" -eq 0 ]
+  nothing_changed
+  [ "$(key fix_applied)" = "false" ]
 }

@@ -2,26 +2,45 @@
 
 ssh.password_auth_enabled sets PasswordAuthentication no. On a machine
 reached over SSH only with a password that ends the access. The fix
-handler of provision-security.sh decides it (tests/bats/ssh_fix_key_login.bats);
-these tests cover what the backend and the CLI make of its result.
+handler of provision-security.sh asks scripts/check-ssh-key-login.sh first
+and, without a yes, leaves the fix out unless LS_SSH_FIX_CONSENT holds the
+consent text of its answer of now (tests/bats/ssh_fix_key_login.bats). These
+tests cover what the backend and the CLI make of its result: the backend
+passes the text on as fix_consent, and the CLI asks on a terminal and runs
+the fix once more with the text that was agreed to.
 """
 
 import json
+import re
 import sys
+
+import pytest
 
 from backend import linux_setup_cli as cli
 from backend import services as backend
+from gui import consent
+from script_producers import script_text
 
 FIX = "ssh.password_auth_enabled"
 CONSENT = ("Key login over SSH as alice is not confirmed (no: alice has no usable "
-           "public key in /home/alice/.ssh/authorized_keys).")
+           "public key in /home/alice/.ssh/authorized_keys). This fix switches "
+           "password login over SSH off although no working key login was found: "
+           "a machine reached only over SSH can then no longer be entered.")
+DELIBERATELY = ("To apply it all the same, run sudo linux-setup fix "
+                "ssh.password_auth_enabled on a terminal and agree to this text there.")
 LEFT_OUT = {"ok": False, "mode": "fix", "profile": FIX, "fix_id": FIX, "returncode": 0,
-            "fix_applied": False, "fix_error": "Left out: " + CONSENT,
-            "error": "Left out: " + CONSENT, "fix_consent": CONSENT,
+            "fix_applied": False, "fix_error": f"Left out: {CONSENT} {DELIBERATELY}",
+            "error": f"Left out: {CONSENT} {DELIBERATELY}", "fix_consent": CONSENT,
             "findings": [], "artifacts": {}}
 APPLIED = {"ok": True, "mode": "fix", "profile": FIX, "fix_id": FIX, "returncode": 0,
            "fix_applied": True, "fix_note": "SSH password auth disabled",
            "findings": [], "artifacts": {}}
+NOT_VALID = {"ok": False, "mode": "fix", "profile": FIX, "fix_id": FIX, "returncode": 0,
+             "fix_applied": False, "fix_error": "sshd validation failed",
+             "error": "sshd validation failed", "findings": [], "artifacts": {}}
+OTHER_ANSWER = dict(LEFT_OUT, fix_consent=CONSENT.replace("no: alice has no usable public "
+                                                          "key in /home/alice/.ssh/authorized_keys",
+                                                          "cannot tell: a file system that may be gone"))
 
 
 class Run:
@@ -67,25 +86,100 @@ def _cli(monkeypatch, capsys, argv, stdin_tty, answers, results):
     return run
 
 
-def test_pin_the_cli_runs_the_fix_once_and_asks_nothing_more(monkeypatch, capsys):
-    """Today: the CLI runs the fix once after its consent; a result that
-    asks for consent is reported as not applied."""
-    run = _cli(monkeypatch, capsys, ["fix", FIX], stdin_tty=True, answers=["y"],
+# --- the CLI -------------------------------------------------------------------
+
+def test_on_a_terminal_the_cli_shows_the_consent_text_and_runs_the_fix_with_it(monkeypatch, capsys):
+    run = _cli(monkeypatch, capsys, ["fix", FIX], stdin_tty=True, answers=["y", "y"],
+               results=[LEFT_OUT, APPLIED])
+    assert run.provisions == [("fix", FIX, None), ("fix", FIX, {"LS_SSH_FIX_CONSENT": CONSENT})]
+    assert len(run.prompts) == 2
+    assert run.prompts[1] == "Apply this fix all the same? [y/N] "
+    # The text stands before the question, whole.
+    assert CONSENT in run.out.split("Status:")[0]
+    assert "Status: ok" in run.out
+    assert run.code == 0
+
+
+def test_a_no_to_the_consent_text_leaves_the_fix_out(monkeypatch, capsys):
+    run = _cli(monkeypatch, capsys, ["fix", FIX], stdin_tty=True, answers=["y", "n"],
                results=[LEFT_OUT])
-    assert [p[:2] for p in run.provisions] == [("fix", FIX)]
-    assert len(run.prompts) == 1
+    assert run.provisions == [("fix", FIX, None)]
+    assert "Cancelled: the fix stays left out, nothing was changed." in run.out
     assert run.code == 1
 
 
-def test_pin_run_provision_does_not_pass_on_fix_consent(monkeypatch, tmp_path):
-    """Today: the backend's result of a fix has no fix_consent."""
+def test_yes_without_a_terminal_does_not_agree_and_says_how_to_apply_it(monkeypatch, capsys):
+    run = _cli(monkeypatch, capsys, ["fix", FIX, "--yes"], stdin_tty=False, answers=[],
+               results=[LEFT_OUT])
+    assert run.provisions == [("fix", FIX, None)]
+    assert run.prompts == []
+    assert f"Error: Left out: {CONSENT} {DELIBERATELY}" in run.out
+    assert run.code == 1
+
+
+def test_yes_on_a_terminal_still_asks_for_the_consent_text(monkeypatch, capsys):
+    """--yes skips the question before the fix; it does not stand for the
+    consent to a text it has not seen."""
+    run = _cli(monkeypatch, capsys, ["fix", FIX, "--yes"], stdin_tty=True, answers=["y"],
+               results=[LEFT_OUT, APPLIED])
+    assert run.prompts == ["Apply this fix all the same? [y/N] "]
+    assert run.provisions[1] == ("fix", FIX, {"LS_SSH_FIX_CONSENT": CONSENT})
+    assert run.code == 0
+
+
+def test_an_answer_that_changed_before_the_second_run_is_not_asked_again(monkeypatch, capsys):
+    run = _cli(monkeypatch, capsys, ["fix", FIX], stdin_tty=True, answers=["y", "y"],
+               results=[LEFT_OUT, OTHER_ANSWER])
+    # The second run gave another text: it is reported, not asked about.
+    assert len(run.provisions) == 2
+    assert len(run.prompts) == 2
+    assert "Status: failed" in run.out
+    assert run.code == 1
+
+
+@pytest.mark.parametrize("result", [APPLIED, NOT_VALID], ids=["applied", "not-valid"])
+def test_a_result_without_a_consent_text_is_not_asked_about(monkeypatch, capsys, result):
+    run = _cli(monkeypatch, capsys, ["fix", FIX], stdin_tty=True, answers=["y"],
+               results=[result])
+    assert [p[2] for p in run.provisions] == [None]
+    assert len(run.prompts) == 1
+
+
+def test_the_cli_hands_the_text_in_the_variable_the_fix_handler_reads():
+    script = script_text("provision-security.sh")
+    assert cli.FIX_CONSENT_ENV == "LS_SSH_FIX_CONSENT"
+    assert re.search(r'"\$\{LS_SSH_FIX_CONSENT:-\}" == "\$SSH_FIX_CONSENT"', script)
+    assert 'json_add "fix_consent" "$SSH_FIX_CONSENT"' in script
+
+
+# --- the backend ---------------------------------------------------------------
+
+def test_run_provision_passes_the_consent_text_of_a_fix_left_out_on(monkeypatch, tmp_path):
     _stand_in_script(monkeypatch, tmp_path, {"mode": "fix", "fix_applied": "false",
-                                              "fix_error": "Left out: " + CONSENT,
+                                              "fix_error": f"Left out: {CONSENT} {DELIBERATELY}",
                                               "fix_consent": CONSENT})
     ok, meta = backend.run_provision("fix", profile=FIX)
     assert ok is False
-    assert meta["fix_error"] == "Left out: " + CONSENT
+    assert meta["fix_error"] == f"Left out: {CONSENT} {DELIBERATELY}"
+    assert meta["fix_consent"] == CONSENT
+
+
+def test_an_applied_fix_has_no_consent_text(monkeypatch, tmp_path):
+    _stand_in_script(monkeypatch, tmp_path, {"mode": "fix", "fix_applied": "true",
+                                              "fix_note": "SSH password auth disabled",
+                                              "fix_consent": CONSENT})
+    ok, meta = backend.run_provision("fix", profile=FIX)
+    assert ok is True
     assert "fix_consent" not in meta
+
+
+# --- the GUI -------------------------------------------------------------------
+
+def test_apply_all_fixes_says_that_it_never_agrees_for_you():
+    text = consent.format_apply_all_plan([{"id": FIX, "title": "SSH password login"}])
+    assert consent.APPLY_ALL_SSH_FIX_NOTE in text
+    other = consent.format_apply_all_plan([{"id": "firewall.disabled", "title": "Firewall"}])
+    assert consent.APPLY_ALL_SSH_FIX_NOTE not in other
 
 
 def _stand_in_script(monkeypatch, tmp_path, run_json):
