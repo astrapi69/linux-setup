@@ -11,7 +11,7 @@ these functions; the scripts do the work.
 import datetime, json, os, pathlib, pwd, subprocess, tempfile
 
 from .core.texts import format_run_report
-from .storage import reports, runs, state
+from .storage import files, reports, runs, state
 from .validation.names import check_profile_name
 from .validation.settings import MAIL_ADDRESS_ERROR, is_mail_address
 
@@ -208,20 +208,73 @@ def restore_backup(backup, target):
         return {"ok": False, "error": str(e)}
 
 
+def setting_file(key):
+    """The file apply_system_setting rewrites for the setting key, or None.
+
+    Each one is in BACKED_UP_FILES (scripts/common.sh), so that rollback.sh
+    restores the backup a change takes. Path seams (env):
+    LS_APT_PERIODIC_FILE, LS_SECURITY_ENV, LS_TIMER_OVERRIDE_DIR.
+    """
+    if key == "updates.auto":
+        return os.environ.get("LS_APT_PERIODIC_FILE", "/etc/apt/apt.conf.d/20auto-upgrades")
+    if key == "mail.recipient":
+        return os.environ.get("LS_SECURITY_ENV", "/etc/linux-setup/security.env")
+    if key == "timer.schedule":
+        directory = os.environ.get("LS_TIMER_OVERRIDE_DIR", "/etc/systemd/system/security-check.timer.d")
+        return os.path.join(directory, "override.conf")
+    return None
+
+
+def _back_up(path, new_text):
+    """Back up the file at path before a setting replaces it with new_text,
+    or removes it (new_text None), by the scripts' own rule.
+
+    The shell functions of scripts/common.sh run, so a backup gets the name,
+    place and mode of one the scripts take, and the rule is stated once:
+    backup_config_if_changed (a backup when the file exists and new_text
+    differs from it; its step without the hand-over to sudo, since this
+    process writes the file itself) and, before a removal, backup_config.
+    A backup that fails raises OSError, and the caller writes nothing.
+    """
+    if not os.path.isfile(path):
+        return
+    if new_text is None:
+        command = 'source "$1" && backup_config "$2" >/dev/null'
+        stdin = None
+    else:
+        command = 'source "$1" && backup_config_if_changed_as_root "$2" /dev/stdin'
+        stdin = new_text.encode("utf-8")
+    common = pathlib.Path(__file__).resolve().parents[1] / "scripts" / "common.sh"
+    proc = subprocess.run(["bash", "-c", command, "_", str(common), path],
+                          input=stdin, capture_output=True, timeout=60)
+    if proc.returncode != 0:
+        reason = proc.stderr.decode("utf-8", errors="replace").strip()[-300:]
+        raise OSError(f"no backup of {path} could be taken, so it is left as it was: {reason}")
+
+
+def _replace(path, text):
+    """Put text at path after a backup of the file there (_back_up): whole
+    (write_whole), with the owner and mode the file had; a new file gets
+    them as open() gave them before."""
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    _back_up(path, text)
+    files.write_whole(path, text, keep_owner_and_mode=True)
+
+
 def apply_system_setting(key, value):
     """Apply a system-level setting to the live system (issue #109).
 
-    Path seams (env): LS_APT_PERIODIC_FILE, LS_SECURITY_ENV,
-    LS_TIMER_OVERRIDE_DIR. process.allowlist / listeners.expected are
-    consumed directly by verify-processes.sh from the settings store.
+    The file a setting rewrites (setting_file) is backed up first when it
+    exists and its content changes, as the scripts back up a file
+    (decision E5), and is then replaced whole. process.allowlist /
+    listeners.expected are consumed directly by verify-processes.sh from
+    the settings store.
     """
+    path = setting_file(key)
     if key == "updates.auto":
-        path = os.environ.get("LS_APT_PERIODIC_FILE", "/etc/apt/apt.conf.d/20auto-upgrades")
         v = "1" if value else "0"
-        os.makedirs(os.path.dirname(path), exist_ok=True)
-        with open(path, "w", encoding="utf-8") as f:
-            f.write(f'APT::Periodic::Update-Package-Lists "{v}";\n')
-            f.write(f'APT::Periodic::Unattended-Upgrade "{v}";\n')
+        _replace(path, f'APT::Periodic::Update-Package-Lists "{v}";\n'
+                       f'APT::Periodic::Unattended-Upgrade "{v}";\n')
     elif key == "mail.recipient":
         # security.env is sourced by root shells (etc/cron.daily/chkrootkit.sh):
         # only an empty value or one address is written, so the line is plain
@@ -229,8 +282,6 @@ def apply_system_setting(key, value):
         # scripts/common.sh writes.
         if value != "" and not is_mail_address(value):
             raise ValueError(f"mail.recipient {MAIL_ADDRESS_ERROR}")
-        path = os.environ.get("LS_SECURITY_ENV", "/etc/linux-setup/security.env")
-        os.makedirs(os.path.dirname(path), exist_ok=True)
         lines = []
         if os.path.exists(path):
             with open(path, encoding="utf-8") as f:
@@ -244,18 +295,14 @@ def apply_system_setting(key, value):
                 out.append(line)
         if not found:
             out.append(f'CHKROOTKIT_MAIL_TO="{value}"')
-        with open(path, "w", encoding="utf-8") as f:
-            f.write("\n".join(out) + "\n")
+        _replace(path, "\n".join(out) + "\n")
     elif key == "timer.schedule":
-        d = os.environ.get("LS_TIMER_OVERRIDE_DIR", "/etc/systemd/system/security-check.timer.d")
-        override = os.path.join(d, "override.conf")
         if value == "weekly-sun-03:00":
-            os.makedirs(d, exist_ok=True)
-            with open(override, "w", encoding="utf-8") as f:
-                f.write("[Timer]\nOnCalendar=\nOnCalendar=Sun *-*-* 03:00:00\n")
+            _replace(path, "[Timer]\nOnCalendar=\nOnCalendar=Sun *-*-* 03:00:00\n")
         else:
+            _back_up(path, None)
             try:
-                os.unlink(override)
+                os.unlink(path)
             except OSError:
                 pass
         try:

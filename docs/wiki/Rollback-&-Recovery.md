@@ -1,14 +1,16 @@
 # 🔄 Rollback & Recovery — Undo or Restore Changes
 
 Before it changes one of the config files listed below, `provision-security.sh`
-(or, for their files, `install-aide.sh`, `install-auditd.sh` and `install-falco.sh`) copies the previous file to
+(or, for their files, `install-aide.sh`, `install-auditd.sh`, `install-falco.sh`
+and the daemon when a System setting changes) copies the previous file to
 `/var/backups/linux-setup/<name>_<timestamp>` (root-owned, mode 0700)
-via the `backup_config` helper.
+via the `backup_config` helper. A backup that exists is never overwritten.
 
 ## What is backed up
 
 Before `harden`, the SSH fix, the firewall fix, `install-aide.sh`,
-`install-auditd.sh` or `install-falco.sh` overwrites it, a copy is made of:
+`install-auditd.sh`, `install-falco.sh` or a change of a System setting in
+the GUI overwrites or removes it, a copy is made of:
 
 | File | Changed by |
 |---|---|
@@ -19,22 +21,28 @@ Before `harden`, the SSH fix, the firewall fix, `install-aide.sh`,
 | `/etc/aide/aide.conf` | `install-aide.sh` |
 | `/etc/fail2ban/jail.d/linux-setup.local` | the Fail2ban jail |
 | `/etc/audit/rules.d/linux-setup.rules` | the audit rules, by `harden` and by `install-auditd.sh` |
-| `/etc/apt/apt.conf.d/20auto-upgrades` | the automatic updates step |
-| `/etc/ufw/sysctl.conf` | setting the values of the sysctl baseline in UFW's own sysctl file |
+| `/etc/apt/apt.conf.d/20auto-upgrades` | the automatic updates step, and a change of the System setting Automatic security updates |
+| `/etc/linux-setup/security.env` | the mail recipient (`CHKROOTKIT_MAIL_TO`), by `harden` and by a change of the System setting Mail recipient |
+| `/etc/systemd/system/security-check.timer.d/override.conf` | the timer schedule of `security-check.timer`, by `harden` (weekly schedule) and by a change of the System setting Timer schedule, which writes it for the weekly schedule and removes it for the daily one; its backups are named `override.conf_...` |
 | `/etc/ufw/ufw.conf`, `/etc/default/ufw`, `/etc/ufw/user.rules`, `/etc/ufw/user6.rules` | enabling UFW, its default policies and its rules, by `harden` and by the firewall fix (`firewall.disabled`; only the files UFW really changed) |
 | `/etc/falco/falco_rules.local.yaml` | `install-falco.sh` |
-| `/etc/aide/aide.conf` | `install-aide.sh` |
 | `/etc/systemd/system/linux-setup-audit.timer`, `/etc/systemd/system/linux-setup-audit.service`, `/usr/bin/linux-setup-backend`, `/usr/bin/linux-setupd` | `harden`, which removes the units and launchers of an earlier layout (see Scheduling & Automation); a restore only puts the file back, it does not enable or start a unit, and the next `audit` reports the file again |
 
 A file gets no backup when the step leaves its content as it is, so a
-repeated run adds no copy of content that is already in place. Two
+repeated run adds no copy of content that is already in place. Three
 exceptions: the SSH fix backs up `/etc/ssh/sshd_config` every time it runs,
-and `harden` backs up each file of an earlier layout before it removes it.
+`harden` backs up each file of an earlier layout before it removes it, and
+a change of the Timer schedule to the daily one backs up the override
+before it removes it.
 
 This table is the list `BACKED_UP_FILES` in `scripts/common.sh`: the files
 a restore writes. A backup is named after its file:
 `<file name>_<YYYY-MM-DD>_<HHMMSS>`, for example
-`sshd_config_2026-01-01_070000` for `/etc/ssh/sshd_config`.
+`sshd_config_2026-01-01_070000` for `/etc/ssh/sshd_config`. A second backup
+of the same file in the same second, from the same run or from one that runs
+at the same time, gets `.1` after the time, a third `.2`, and so on:
+`sshd_config_2026-01-01_070000.1`. The name binds the backup to its file:
+a restore takes it onto that file only.
 
 ## What is not backed up
 
@@ -49,9 +57,8 @@ Written without a backup:
 
 - by `harden`: `/etc/default/linux-setup`, the units `security-check.service`,
   `security-check.timer` and `linux-setupd.service` in `/etc/systemd/system/`,
-  the timer override `security-check.timer.d/override.conf`, the polkit
-  policy, the D-Bus configuration, `/etc/logrotate.d/linux-setup` and the
-  `CHKROOTKIT_MAIL_TO` line in `/etc/linux-setup/security.env`; it also deletes
+  the polkit policy, the D-Bus configuration and
+  `/etc/logrotate.d/linux-setup`; it also deletes
   `/etc/audit/rules.d/99-linux-setup.rules`, the name an older
   `install-auditd.sh` gave the same rules. Started in a checkout, it installs
   the code the daemon and the timers run below `/usr/local/lib/linux-setup/`
@@ -63,10 +70,12 @@ Written without a backup:
 - by `install-firewall.sh`: the UFW files it changes (an earlier version
   also copied the Fail2ban jail, see below);
 - by `install-security-timer.sh`: the `security-check` service and timer,
-  `/etc/logrotate.d/linux-setup` and `/etc/default/linux-setup`; it also
-  replaces `/etc/linux-setup/security.env` with the repository's copy;
-- by a change of a System setting in the GUI: `20auto-upgrades`, the timer
-  override and `security.env`.
+  `/etc/logrotate.d/linux-setup` and `/etc/default/linux-setup`, in which it
+  keeps the profile a `harden` run recorded (`LS_PROFILE`); it installs the
+  repository's copy of `/etc/linux-setup/security.env` only where there is
+  none, and leaves one that is there as it is;
+- by a change of a System setting in the GUI: `/etc/linux-setup/settings.json`,
+  where the settings are stored.
 
 ### A second Fail2ban jail file from an earlier version
 
@@ -90,8 +99,9 @@ sudo systemctl restart fail2ban
 ## List backups
 
 Backups are created **automatically** by `harden`, the SSH fix, the
-firewall fix, `install-aide.sh`, `install-auditd.sh` and `install-falco.sh`
-before they change one of the files in the first table (issue #70);
+firewall fix, `install-aide.sh`, `install-auditd.sh`, `install-falco.sh`
+and a change of a System setting before they change one of the files in
+the first table (issue #70);
 you do not need to create them yourself.
 In the GUI, the Backups browser shows the full path, lets you inspect
 the backup content ("Show Details" in the restore confirmation) and
@@ -128,13 +138,34 @@ A restore also applies the file it copied back, chosen by the target path:
 | `/etc/sysctl.d/99-linux-setup.conf` | `sysctl --system` |
 | `/etc/fail2ban/jail.d/linux-setup.local` | `fail2ban-client reload` |
 | `/etc/audit/rules.d/linux-setup.rules` | `augenrules --load` |
-| `/etc/ssh/sshd_config` | `sshd -t`, then the SSH service is reloaded |
+| `/etc/ssh/sshd_config`, `/etc/ssh/sshd_config.d/00-linux-setup.conf` | `sshd -t`, then the SSH service is reloaded |
+| `/etc/systemd/system/security-check.timer.d/override.conf` | `systemctl daemon-reload`, then `systemctl try-restart security-check.timer`, as a change of the Timer schedule does |
 
 The command prints a line `Applied: ...` when it ran. If it fails, the
 restore exits non-zero and says so on stderr; the restored file stays in
 place, it is what you asked for, but it is not in effect yet. Fix the cause
 and run the command from the table by hand. Any other file of the list is
-only copied back.
+only copied back: apt reads `20auto-upgrades` and the chkrootkit job
+sources `security.env` anew at their next run.
+
+### A restored settings file and the stored setting
+
+A restore of `20auto-upgrades`, `security.env` or the timer override does
+not change the System settings stored in `/etc/linux-setup/settings.json`:
+the GUI's System tab still shows the stored value, which may now differ
+from the restored file. The restored file is in effect until one of these
+writes the stored value again:
+
+| File | The next `harden` | A change of the setting |
+|---|---|---|
+| `20auto-upgrades` | writes it from Automatic security updates, always | writes it |
+| `security.env` | writes the `CHKROOTKIT_MAIL_TO` line from Mail recipient when one is stored (empties it when the stored value is not an address); leaves the file as restored when the setting is empty; every other line stays as restored | writes the `CHKROOTKIT_MAIL_TO` line |
+| timer override | writes it when Timer schedule is weekly-sun-03:00; leaves it as restored when the schedule is daily-07:00 | writes it for the weekly schedule, removes it for the daily one |
+
+Each of these writes backs up the restored file first when it changes its
+content. To keep what a restored file says, set the stored setting to the
+same value. A restored override of your own, which no setting writes, stays
+while the schedule is daily-07:00 and the setting is not changed.
 
 ➡️ Verify integrity after a restore:
 

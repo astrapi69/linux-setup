@@ -66,6 +66,8 @@ restore() {
     "/etc/fail2ban/jail.d/linux-setup.local|fail2ban-client reload," \
     "/etc/audit/rules.d/linux-setup.rules|augenrules --load," \
     "/etc/apt/apt.conf.d/20auto-upgrades|" \
+    "/etc/linux-setup/security.env|" \
+    "/etc/systemd/system/security-check.timer.d/override.conf|systemctl daemon-reload,systemctl try-restart security-check.timer," \
     "/etc/ufw/sysctl.conf|" \
     "/etc/ufw/ufw.conf|" \
     "/etc/default/ufw|" \
@@ -98,6 +100,26 @@ restore() {
   restore 20auto-upgrades_2026-01-01_000000 "$AUTO"
   [ "$status" -eq 0 ]
   [ "$(cat "$AUTO")" = "from-backup" ]
+}
+
+@test "the second and later backup of one second is restored onto the file it was taken from" {
+  local entry name target apply
+  # <backup name>|<target>|<the calls of the apply step, each followed by a comma>
+  for entry in \
+    "20auto-upgrades_2026-01-01_000000.1|$AUTO|" \
+    "20auto-upgrades_2026-01-01_000000.12|$AUTO|" \
+    "sshd_config_2026-01-01_000000.1|$SSHD|sshd -t,systemctl reload sshd,"; do
+    IFS='|' read -r name target apply <<< "$entry"
+    echo "case: $name"
+    fresh
+    printf 'from-the-numbered-backup\n' > "$BACKUPS/$name"
+    restore "$name" "$target"
+    [ "$status" -eq 0 ]
+    [ "$(cat "$target")" = "from-the-numbered-backup" ]
+    [ "$(tr '\n' ',' < "$CALLS")" = "$apply" ]
+    # The backup without a number, of the same second, is left as it was.
+    [ "$(cat "$BACKUPS/${name%.*}")" = "from-backup" ]
+  done
 }
 
 # Nothing was written: the marker, the other listed file and the place
@@ -134,6 +156,11 @@ nothing_written() {
     "the backup name ..|..|$AUTO|$by_name" \
     "a backup name that does not exist|20auto-upgrades_2026-01-03_000000|$AUTO|no such backup in $BACKUPS" \
     "a backup whose name only begins like one of the target|20auto-upgrades_2026-01-01_000000.bak|$AUTO|$not_its" \
+    "a backup name with the number 0 after the stamp|20auto-upgrades_2026-01-01_000000.0|$AUTO|$not_its" \
+    "a backup name with a leading zero in the number|20auto-upgrades_2026-01-01_000000.01|$AUTO|$not_its" \
+    "a backup name with a dot and no number|20auto-upgrades_2026-01-01_000000.|$AUTO|$not_its" \
+    "a backup name with a number and a letter|20auto-upgrades_2026-01-01_000000.1a|$AUTO|$not_its" \
+    "a backup name with the number after an underscore|20auto-upgrades_2026-01-01_000000_1|$AUTO|$not_its" \
     "a backup of one listed file onto another|sshd_config_2026-01-01_000000|$AUTO|$not_its" \
     "a target outside the list|20auto-upgrades_2026-01-01_000000|$MARKER|$not_listed" \
     "a target outside the list that does not exist yet|20auto-upgrades_2026-01-01_000000|$ELSEWHERE|$not_listed" \

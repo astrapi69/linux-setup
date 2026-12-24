@@ -181,6 +181,9 @@ def env_file(tmp_path, monkeypatch):
     path = tmp_path / "security.env"
     path.write_text('EMAIL="x@y.z"\nCHKROOTKIT_MAIL_TO="old@example.org"\n', encoding="utf-8")
     monkeypatch.setenv("LS_SECURITY_ENV", str(path))
+    # A change may back up the file first: never into the system's backup
+    # directory from a test.
+    monkeypatch.setenv("LS_BACKUP_DIR", str(tmp_path / "backups"))
     return path
 
 
