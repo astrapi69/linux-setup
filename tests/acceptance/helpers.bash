@@ -444,7 +444,15 @@ acc_quickstart_run() {
         wait "$pid" || true
         ;;
       *)
-        (cd "$REPO_ROOT" && DISPLAY=:99 bash -c "$cmd") > "$ACC_DIR/logs/quickstart-$name-$n.log" 2>&1 < /dev/null || rc=$?
+        # The page's reader has no CI variables. The test suite runs its
+        # root tests (a stubbed harden as root, among others) only where
+        # GITHUB_ACTIONS is set, on a disposable CI runner, and skips them
+        # elsewhere; with it set, make test ran them against the machine
+        # the Quick Start had just hardened (run 51594919241). So the
+        # commands run without GITHUB_ACTIONS and CI, as on the reader's
+        # machine.
+        (cd "$REPO_ROOT" && DISPLAY=:99 env -u GITHUB_ACTIONS -u CI bash -c "$cmd") \
+          > "$ACC_DIR/logs/quickstart-$name-$n.log" 2>&1 < /dev/null || rc=$?
         # verify-processes.sh exits 1 when it has findings ("Exit codes: 0 =
         # no findings, 1 = findings, 2 = usage/environment error", its
         # header): it worked. make reports that as "Error 1" and exits 2.
