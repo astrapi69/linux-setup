@@ -105,7 +105,9 @@ Opens the backup browser:
    changes one of the files listed in
    [Rollback & Recovery](Rollback-&-Recovery.md); you never need to
    create them yourself. With no backup yet, the browser names harden,
-   each fix that makes a backup and each of these installers.
+   each fix that makes a backup, each of these installers and each System
+   setting whose change rewrites a file (Automatic security updates, Timer
+   schedule, Mail recipient).
 2. Select one → the content is fetched (`ReadBackup`) and shown in the
    restore confirmation via **Show Details** — inspect before restoring.
 3. **Restore** (consent) → `RestoreBackup` as root; `sshd_config`

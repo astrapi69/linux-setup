@@ -2,9 +2,12 @@
 
 harden copies a file to /var/backups/linux-setup/ before it changes it, and
 so do the fixes whose catalog entry has "backup": True
-(backend/core/fixes.py) and the installers that call a backup function of
-scripts/common.sh. The text comes from gui/backup_texts.py: the fixes from
-the catalog, the installers from a list this file binds to the scripts.
+(backend/core/fixes.py), the installers that call a backup function of
+scripts/common.sh and a change of a System setting that rewrites a file
+(backend/services.py, setting_file). The text comes from
+gui/backup_texts.py: the fixes from the catalog, the installers and the
+System settings from lists this file binds to the scripts, to
+setting_file and to the labels of gui/settings_dialog.py.
 """
 
 import ast
@@ -73,13 +76,25 @@ def test_a_fix_that_starts_to_back_up_is_named_without_an_edit(monkeypatch):
     assert "- the fix example.new_fix" in backup_texts.empty_backups_text().splitlines()
 
 
-def test_the_text_names_no_system_setting():
-    # PIN: a change of one of these System settings backs up the file it
-    # rewrites, and the text does not name the setting.
+def _settings_dialog_strings():
+    """Every string constant of gui/settings_dialog.py, the labels among them."""
+    tree = ast.parse((REPO_ROOT / "gui" / "settings_dialog.py").read_text(encoding="utf-8"))
+    return {n.value for n in ast.walk(tree) if isinstance(n, ast.Constant) and isinstance(n.value, str)}
+
+
+def test_the_text_names_each_system_setting_that_backs_up():
+    # A change of one of these System settings backs up the file it
+    # rewrites, so the text names it, with its label on the System tab.
     from gui import backup_texts
 
-    assert _system_settings_that_back_up() == ["updates.auto", "timer.schedule", "mail.recipient"]
-    assert not any("System setting" in line for line in backup_texts.empty_backups_text().splitlines())
+    keys = _system_settings_that_back_up()
+    assert keys == ["updates.auto", "timer.schedule", "mail.recipient"]
+    assert [key for key, _ in backup_texts.SYSTEM_SETTINGS] == keys
+    labels = _settings_dialog_strings()
+    lines = backup_texts.empty_backups_text().splitlines()
+    for key, label in backup_texts.SYSTEM_SETTINGS:
+        assert label in labels, key
+        assert f"- the System setting {label}" in lines, key
 
 
 def test_the_window_shows_the_text_of_the_logic_module():
