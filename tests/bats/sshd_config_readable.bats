@@ -205,6 +205,30 @@ key() {
   [ "$status" -eq 0 ]
 }
 
+# restore_sshd_config: rollback.sh --restore, as root, of a backup of an
+# sshd_config below $STUB/root (LS_RESTORE_ROOT), so that the runner's own
+# file stays as it is. RESTORED is the restored file.
+restore_sshd_config() {
+  RESTORED="$STUB/root/etc/ssh/sshd_config"
+  mkdir -p "$STUB/root/etc/ssh" "$STUB/backups"
+  printf 'current\n' > "$RESTORED"
+  printf 'from-backup\n' > "$STUB/backups/sshd_config_2026-01-01_000000"
+  run sudo env PATH="$STUB:$PATH" LS_SSHD_RUNTIME_DIR="$RUNDIR" \
+    LS_BACKUP_DIR="$STUB/backups" LS_RESTORE_ROOT="$STUB/root" \
+    bash "$REPO_ROOT/scripts/rollback.sh" --restore sshd_config_2026-01-01_000000 "$RESTORED"
+}
+
+@test "PIN: a restore of sshd_config where the directory is missing fails sshd -t and puts the file back" {
+  restore_sshd_config
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"sshd -t validation failed; reverting restore"* ]]
+  [ ! -e "$RUNDIR" ]
+  [ "$(first_call '^sshd ')" = "sshd -t dir=no" ]
+  [ "$(cat "$RESTORED")" = "current" ]
+  run grep "^systemctl reload" "$CALLS"
+  [ "$status" -ne 0 ]
+}
+
 @test "the firewall fix creates the missing directory and allows the port the configuration names" {
   provision fix --fix firewall.disabled
   [ "$(sudo stat -c '%U %G %a' "$RUNDIR")" = "root root 755" ]
