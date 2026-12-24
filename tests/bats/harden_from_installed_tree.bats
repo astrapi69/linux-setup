@@ -103,9 +103,19 @@ install_tree() {
   echo "$output" | tail -n 15
   [ "$status" -eq 0 ]
   cmp "$REPO_ROOT/gui/consent.py" "$LS_BASE/gui/consent.py"
-  # PIN: the cache is copied along, and the retired file stays.
-  [ -f "$LS_BASE/gui/__pycache__/consent.cpython-312.pyc" ] # PIN
-  [ -f "$LS_BASE/gui/retired_view.py" ] # PIN
+  # The installed gui tree is the checkout's without its byte-code cache:
+  # the cache is not copied, and the retired file is removed. Directories
+  # 0755, files 0644, everything owned by root.
+  local installed expected
+  installed="$(cd "$LS_BASE/gui" && find . -type f | sed 's|^\./||' | sort)"
+  expected="$(cd "$checkout/gui" && find . -name __pycache__ -prune -o -type f -print | sed 's|^\./||' | sort)"
+  [[ "$expected" == *"consent.py"* ]]
+  [ "$installed" = "$expected" ]
+  [ ! -e "$LS_BASE/gui/retired_view.py" ]
+  [ ! -e "$LS_BASE/gui/__pycache__" ]
+  run find "$LS_BASE/gui" \( -type d ! -perm 0755 \) -o \( -type f ! -perm 0644 \) -o ! -user root -o ! -group root
+  [ "$status" -eq 0 ]
+  [ -z "$output" ]
 }
 
 @test "the installed tree holds every source that harden installs from" {
