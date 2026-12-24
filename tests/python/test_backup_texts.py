@@ -36,6 +36,15 @@ def _installers_that_back_up():
     return [p.name for p in scripts if BACKUP_CALL.search(p.read_text(encoding="utf-8"))]
 
 
+def _system_settings_that_back_up():
+    """The System settings whose change rewrites a file: backend/services.py
+    backs that file up first (setting_file, _back_up)."""
+    from backend import services
+    from backend.core.settings_schema import SYSTEM_SCHEMA
+
+    return [key for key in SYSTEM_SCHEMA if services.setting_file(key)]
+
+
 def test_the_installers_named_are_those_that_back_up():
     from gui import backup_texts
 
@@ -62,6 +71,15 @@ def test_a_fix_that_starts_to_back_up_is_named_without_an_edit(monkeypatch):
 
     monkeypatch.setitem(FIXES, "example.new_fix", {"description": "", "backup": True})
     assert "- the fix example.new_fix" in backup_texts.empty_backups_text().splitlines()
+
+
+def test_the_text_names_no_system_setting():
+    # PIN: a change of one of these System settings backs up the file it
+    # rewrites, and the text does not name the setting.
+    from gui import backup_texts
+
+    assert _system_settings_that_back_up() == ["updates.auto", "timer.schedule", "mail.recipient"]
+    assert not any("System setting" in line for line in backup_texts.empty_backups_text().splitlines())
 
 
 def test_the_window_shows_the_text_of_the_logic_module():
