@@ -72,6 +72,92 @@ suggest_install_line() {
     esac
 }
 
+# --- apt update only when the package lists are not fresh (issue #151).
+# harden and install-aide.sh follow this one rule. The paths and the limit
+# are seams for tests.
+#
+# apt touches update-success-stamp after every successful update, through
+# APT::Update::Post-Invoke-Success in /etc/apt/apt.conf.d/15update-stamp
+# (package update-notifier-common). Without that file the newest list in
+# the lists directory gives the age; apt dates a downloaded list with the
+# server's time, so that age errs towards one update too many. No lists at
+# all are not fresh.
+APT_UPDATE_STAMP="${LS_APT_UPDATE_STAMP:-/var/lib/apt/periodic/update-success-stamp}"
+APT_LISTS_DIR="${LS_APT_LISTS_DIR:-/var/lib/apt/lists}"
+APT_LISTS_MAX_AGE="${LS_APT_LISTS_MAX_AGE:-21600}"
+
+# "<n> <unit>" or "<n> <unit>s".
+count_text() {
+  if [[ "$1" == "1" ]]; then printf '1 %s\n' "$2"; else printf '%s %ss\n' "$1" "$2"; fi
+}
+
+# A limit in seconds as words, in whole hours or minutes where it has them.
+limit_text() {
+  local s="$1"
+  if (( s > 0 && s % 3600 == 0 )); then
+    count_text $((s / 3600)) hour
+  elif (( s > 0 && s % 60 == 0 )); then
+    count_text $((s / 60)) minute
+  else
+    count_text "$s" second
+  fi
+}
+
+# An age in seconds as words, in minutes from one minute on.
+age_text() {
+  if (( $1 >= 60 )); then count_text $(($1 / 60)) minute; else count_text "$1" second; fi
+}
+
+# Set APT_LISTS_AGE to the age of the package lists in seconds and
+# APT_LISTS_AGE_FROM to the file it was read from; both stay empty when
+# there are no lists.
+apt_lists_age() {
+  APT_LISTS_AGE=""
+  APT_LISTS_AGE_FROM=""
+  local mtime="" from="" newest=""
+  if [[ -f "$APT_UPDATE_STAMP" ]]; then
+    mtime="$(stat -c %Y -- "$APT_UPDATE_STAMP" 2>/dev/null || true)"
+    from="$APT_UPDATE_STAMP"
+  elif [[ -d "$APT_LISTS_DIR" ]]; then
+    # The lists themselves: apt's lock file and the partial directory are
+    # none. %T@ is the modification time in seconds with a fractional part
+    # (find(1)).
+    newest="$(find "$APT_LISTS_DIR" -maxdepth 1 -type f ! -name lock -printf '%T@ %p\n' 2>/dev/null \
+      | sort -n | tail -n 1 || true)"
+    mtime="${newest%%.*}"
+    from="${newest#* }"
+  fi
+  [[ "$mtime" =~ ^[0-9]+$ ]] || return 0
+  APT_LISTS_AGE=$(( $(date +%s) - mtime ))
+  APT_LISTS_AGE_FROM="$from"
+}
+
+# True when the package lists are younger than the limit. Says whether apt
+# update runs or is skipped, and why. A limit that is not a number of
+# seconds is no limit to keep: apt update runs.
+apt_lists_fresh() {
+  if [[ ! "$APT_LISTS_MAX_AGE" =~ ^(0|[1-9][0-9]*)$ ]]; then
+    log "apt update runs: LS_APT_LISTS_MAX_AGE must be a number of seconds, not: $APT_LISTS_MAX_AGE"
+    return 1
+  fi
+  apt_lists_age
+  local limit
+  limit="$(limit_text "$APT_LISTS_MAX_AGE")"
+  if [[ -z "$APT_LISTS_AGE" ]]; then
+    log "apt update runs: no package lists found (neither $APT_UPDATE_STAMP nor a list in $APT_LISTS_DIR)"
+    return 1
+  fi
+  if (( APT_LISTS_AGE < 0 )); then
+    log "apt update runs: the package lists are dated in the future ($APT_LISTS_AGE_FROM), which does not count as fresh"
+    return 1
+  fi
+  if (( APT_LISTS_AGE >= APT_LISTS_MAX_AGE )); then
+    log "apt update runs: the package lists are $(age_text "$APT_LISTS_AGE") old, the limit is $limit (age of $APT_LISTS_AGE_FROM)"
+    return 1
+  fi
+  log "apt update skipped: the package lists are $(age_text "$APT_LISTS_AGE") old, the limit is $limit (age of $APT_LISTS_AGE_FROM)"
+}
+
 # Shared target lists
 declare -a PKGS_BASE=(lynis rkhunter chkrootkit ufw fail2ban lsof iproute2 logrotate mailutils falco)
 case "$(pm_detect)" in
@@ -364,6 +450,57 @@ reload_ssh_unit() {
   return 0
 }
 
+# --- Files and directories that root owns: written only when they differ
+# (issue #151). A step that has nothing to change writes nothing, so a
+# repeated harden leaves the status change time of what it installs as it
+# was, and the AIDE baseline has nothing of harden's own to take in.
+# install -C is not enough for that: it leaves the content alone, but sets
+# owner and mode again, and chown and chmod mark the status change time for
+# update even when nothing changes (GNU coreutils 9.4, src/install.c:
+# install_file_in_file calls change_attributes after a copy it skipped;
+# POSIX.1-2017, chown() and chmod()).
+
+# root_file_differs <mode> <source> <destination>: true unless <destination>
+# is a regular file, not a link, owned by root:root with the octal <mode>
+# and the content of <source>. A destination that cannot be read counts as
+# different, so that the caller installs it.
+root_file_differs() {
+  local mode="$1" src="$2" dst="$3" st
+  [[ -f "$dst" && ! -L "$dst" ]] || return 0
+  st="$(stat -c '%u %g %a' -- "$dst" 2>/dev/null)" || return 0
+  [[ "$st" == "0 0 $(printf '%o' "$((8#$mode))")" ]] || return 0
+  ! cmp -s -- "$src" "$dst"
+}
+
+# install_root_file <mode> <source> <destination>: install <source> at
+# <destination>, root:root with <mode>, with the directories above it, when
+# root_file_differs says that it differs; otherwise leave it untouched. As
+# root, and through sudo as a normal user (the installers call sudo
+# themselves).
+install_root_file() {
+  root_file_differs "$1" "$2" "$3" || return 0
+  if [[ ${EUID:-$(id -u)} -eq 0 ]]; then
+    install -D -m "$1" -o root -g root "$2" "$3"
+  else
+    sudo install -D -m "$1" -o root -g root "$2" "$3"
+  fi
+}
+
+# install_root_dir <mode> <directory>: create <directory>, root:root with
+# <mode>, or set them, unless it is a directory, not a link, that has them.
+install_root_dir() {
+  local st
+  if [[ -d "$2" && ! -L "$2" ]] && st="$(stat -c '%u %g %a' -- "$2" 2>/dev/null)" \
+    && [[ "$st" == "0 0 $(printf '%o' "$((8#$1))")" ]]; then
+    return 0
+  fi
+  if [[ ${EUID:-$(id -u)} -eq 0 ]]; then
+    install -d -m "$1" -o root -g root "$2"
+  else
+    sudo install -d -m "$1" -o root -g root "$2"
+  fi
+}
+
 # write_defaults_file <repo> <log_dir> [<profile>]: write
 # /etc/default/linux-setup, the EnvironmentFile= of security-check.service,
 # root-owned with mode 0644, one KEY="value" line per key. The unit's
@@ -372,7 +509,8 @@ reload_ssh_unit() {
 # applies; install-security-timer.sh applies none and passes the one harden
 # recorded, if any. Its callers, harden and
 # install-security-timer.sh, run as root; a normal user's call writes
-# through sudo.
+# through sudo. A file that already holds these lines is left untouched
+# (install_root_file).
 write_defaults_file() {
   local tmp rc=0
   tmp="$(mktemp)" || return 1
@@ -384,11 +522,7 @@ write_defaults_file() {
     fi
   } > "$tmp" || rc=$?
   if [[ "$rc" -eq 0 ]]; then
-    if [[ ${EUID:-$(id -u)} -eq 0 ]]; then
-      install -m 0644 -o root -g root "$tmp" /etc/default/linux-setup || rc=$?
-    else
-      sudo install -m 0644 -o root -g root "$tmp" /etc/default/linux-setup || rc=$?
-    fi
+    install_root_file 0644 "$tmp" /etc/default/linux-setup || rc=$?
   fi
   rm -f -- "$tmp"
   return "$rc"

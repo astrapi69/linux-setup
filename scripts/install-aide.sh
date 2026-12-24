@@ -100,8 +100,20 @@ fi
 log "Installing AIDE..."
 case "$(pm_detect)" in
   apt)
-    sudo apt-get update
-    sudo apt-get install -y aide aide-common
+    # apt-get update only when the package lists are not fresh, by the rule
+    # harden follows (apt_lists_fresh in common.sh, issue #151). When the
+    # install fails with lists that were not updated, they are updated and
+    # the install is tried once more.
+    if apt_lists_fresh; then
+      if ! sudo apt-get install -y aide aide-common; then
+        warn "apt-get install failed with package lists that were not updated; running apt-get update and installing again"
+        sudo apt-get update
+        sudo apt-get install -y aide aide-common
+      fi
+    else
+      sudo apt-get update
+      sudo apt-get install -y aide aide-common
+    fi
     ;;
   pacman)
     sudo pacman -S --needed --noconfirm aide
@@ -118,7 +130,8 @@ if [[ -f "${REPO_ROOT}/security/config/aide.conf" ]]; then
   # The distribution's file is a conffile; keep its content (or the user's
   # edits) as a backup unless the tuned file is already in place (issue #70).
   backup_config_if_changed "$AIDE_CONF" "${REPO_ROOT}/security/config/aide.conf"
-  sudo install -D -m 0644 "${REPO_ROOT}/security/config/aide.conf" "$AIDE_CONF"
+  # Written only when it differs, so a repeated run leaves it untouched.
+  install_root_file 0644 "${REPO_ROOT}/security/config/aide.conf" "$AIDE_CONF"
   # AIDE 0.19 removed the 'database' directive; validate before use (#140).
   if command -v aide >/dev/null 2>&1; then
     sudo aide --config-check --config "$AIDE_CONF" || warn "aide config validation failed"
@@ -134,15 +147,16 @@ fi
 # Weekly check timer (issue #75): install check-aide.sh root-owned (#63
 # pattern) and enable the canonical weekly unit from security/systemd/.
 LS_LIB="/usr/local/lib/linux-setup/scripts"
-sudo install -d -m 0755 -o root -g root "$LS_LIB"
+install_root_dir 0755 "$LS_LIB"
 # Started from the installed tree (a harden through the daemon), the script
 # is already where it belongs; install refuses a source that is its own
-# destination.
+# destination. A script and units that are already as installed are left
+# untouched (install_root_file).
 if [[ ! "${SCRIPT_DIR}/check-aide.sh" -ef "$LS_LIB/check-aide.sh" ]]; then
-  sudo install -m 0755 -o root -g root "${SCRIPT_DIR}/check-aide.sh" "$LS_LIB/check-aide.sh"
+  install_root_file 0755 "${SCRIPT_DIR}/check-aide.sh" "$LS_LIB/check-aide.sh"
 fi
-sudo install -D -m 0644 "${REPO_ROOT}/security/systemd/aide-check.service" /etc/systemd/system/aide-check.service
-sudo install -D -m 0644 "${REPO_ROOT}/security/systemd/aide-check.timer" /etc/systemd/system/aide-check.timer
+install_root_file 0644 "${REPO_ROOT}/security/systemd/aide-check.service" /etc/systemd/system/aide-check.service
+install_root_file 0644 "${REPO_ROOT}/security/systemd/aide-check.timer" /etc/systemd/system/aide-check.timer
 sudo systemctl daemon-reload
 sudo systemctl enable --now aide-check.timer
 log "✅ Weekly AIDE check timer enabled (Sun 04:00)"

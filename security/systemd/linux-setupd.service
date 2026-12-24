@@ -8,6 +8,10 @@ Type=simple
 # The daemon is the module backend.linux_setupd of the installed tree:
 # python's -m puts the working directory first on sys.path.
 WorkingDirectory=/usr/local/lib/linux-setup
+# No byte-code caches in the installed tree: harden installs it without
+# them, and a daemon that wrote them at each start would change files below
+# /usr after every harden (issue #151). Python reads the variable as -B.
+Environment=PYTHONDONTWRITEBYTECODE=1
 ExecStart=/usr/local/lib/linux-setup/venv/bin/python -m backend.linux_setupd
 Restart=on-failure
 RestartSec=5
