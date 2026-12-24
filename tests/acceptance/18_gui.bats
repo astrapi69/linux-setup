@@ -9,10 +9,10 @@
 # without it is not asserted (it changes with polkit's read action).
 # AC-4.10: it starts and its main window appears.
 # AC-4.11: each GUI control the capability matrix names is in the window
-#   (Apply Fix, shown per finding, in 19_gui_authorized.bats).
-# AC-4.12: a change of the machine asks for consent first, and nothing
-#   changes when the consent is declined.
+#   (Apply Fix, shown per finding, needs the authorized run of AC-4.14).
 # AC-4.13: the Settings dialog writes a value linux-setup config get reads.
+# AC-4.12 (consent) needs the read authorization for its preview since
+# #213, so it runs with authorization, as AC-4.14 does.
 
 setup_file() {
   load helpers
@@ -52,14 +52,12 @@ teardown_file() {
   kill -0 "$pid"
   kill "$pid"
   wait "$pid" || true
-  # Driven: the main window, the declined consent, the Settings dialog.
+  # Driven: the main window and the Settings dialog.
   rc=0
-  acc_config_snapshot "$ACC_DIR/state/gui-before.sha256"
   # The driver ends itself after 300 s (--timeout); timeout(1) ends it
   # should its event loop no longer run.
   (cd "$REPO_ROOT" && DISPLAY=:99 timeout --kill-after=30 600 poetry run python -I tests/acceptance/drive.py gui --scenario basic \
     --out "$ACC_DIR/state/gui-basic.json") > "$ACC_DIR/logs/gui-basic.log" 2>&1 || rc=$?
-  acc_config_snapshot "$ACC_DIR/state/gui-after.sha256"
   cat "$ACC_DIR/logs/gui-basic.log"
   cat "$ACC_DIR/state/gui-basic.json"
   [ "$rc" -eq 0 ]
@@ -72,7 +70,8 @@ teardown_file() {
   python3 -I "$ACC_DRIVE" matrix-entries --column gui > "$ACC_DIR/state/gui-controls"
   while IFS= read -r c; do
     # Lower-case items say when something happens (shown before Apply,
-    # loads on start); Apply Fix is shown per finding (19_gui_authorized).
+    # loads on start); Apply Fix is shown per finding (the authorized run
+    # of AC-4.14).
     [[ "$c" =~ ^[A-Z] ]] || continue
     [ "$c" != "Apply Fix" ] || continue
     if ! jq -e --arg c "$c" '.buttons | index($c) != null' "$ACC_DIR/state/gui-basic.json" > /dev/null; then
@@ -84,14 +83,9 @@ teardown_file() {
   [ "$missing" -eq 0 ]
 }
 
-@test "AC-4.12: Apply All Safe Fixes asks for consent first, and nothing changes when it is declined" {
-  jq -e '.consent_dialog == true' "$ACC_DIR/state/gui-basic.json"
-  jq -e '.status_after_decline | contains("nothing was changed")' "$ACC_DIR/state/gui-basic.json"
-  jq -e '.errors == []' "$ACC_DIR/state/gui-basic.json"
-  acc_diff "$ACC_DIR/state/gui-before.sha256" "$ACC_DIR/state/gui-after.sha256"
-}
-
 @test "AC-4.13: the Settings dialog writes a value that linux-setup config get then reads" {
+  jq -c '{errors, message_boxes, steps}' "$ACC_DIR/state/gui-basic.json"
+  jq -e '.errors == []' "$ACC_DIR/state/gui-basic.json"
   jq -e '.settings_saved == true and .settings_set == 137' "$ACC_DIR/state/gui-basic.json"
   [ "$(cd "$REPO_ROOT" && poetry run linux-setup config get gui.refresh_interval_sec)" = 137 ]
 }

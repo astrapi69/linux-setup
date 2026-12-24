@@ -567,6 +567,11 @@ def cmd_gui(args):
     class, title and text, clicks with QAbstractButton.click() and answers
     modal dialogs, all from Qt timer callbacks, so that a modal dialog's own
     event loop never waits for the driver. The outcome goes to --out as JSON.
+
+    The scenarios: basic saves a value in Settings (AC-4.13), consent
+    declines the consent of Apply All Safe Fixes (AC-4.12; its preview needs
+    the read authorization since #213), authorized runs a quick audit
+    (AC-4.14). Each reads the window on start (AC-4.10, AC-4.11).
     """
     import asyncio
 
@@ -613,6 +618,35 @@ def cmd_gui(args):
     def elapsed():
         return time.time() - state["since"]
 
+    # Each scenario is a list of independent blocks, named by their first
+    # step. A block that fails records its error and the next block still
+    # runs, so one failure does not hide the outcome of another criterion.
+    blocks = {"basic": ["settings_click"],
+              "consent": ["consent_click"],
+              "authorized": ["audit_click"]}[args.scenario]
+
+    def next_block():
+        if blocks:
+            go(blocks.pop(0))
+        else:
+            finish()
+
+    def click_when_enabled(text):
+        # The window disables its run buttons while a call is pending; wait
+        # for the button to be enabled before clicking it.
+        b = button(state["window"], text)
+        if b is None:
+            out["errors"].append(f"no button {text}")
+            next_block()
+            return False
+        if not b.isEnabled():
+            if elapsed() > 60:
+                out["errors"].append(f"button {text} still disabled after 60 s")
+                next_block()
+            return False
+        QtCore.QTimer.singleShot(0, b.click)
+        return True
+
     def tick():
         try:
             _tick()
@@ -654,14 +688,10 @@ def cmd_gui(args):
             w = state["window"]
             out["status_on_start"] = status_text(w)
             out["buttons"] = sorted({b.text() for b in w.findChildren(QtWidgets.QPushButton)})
-            go("consent_click" if args.scenario == "basic" else "audit_click")
+            next_block()
         elif step == "consent_click":
-            b = button(state["window"], "Apply All Safe Fixes")
-            if b is None:
-                out["errors"].append("no button Apply All Safe Fixes")
-                finish()
+            if not click_when_enabled("Apply All Safe Fixes"):
                 return
-            QtCore.QTimer.singleShot(0, b.click)
             go("wait_consent")
         elif step == "wait_consent":
             if isinstance(modal, QtWidgets.QDialog) and modal.windowTitle() == "Confirm system changes":
@@ -673,24 +703,24 @@ def cmd_gui(args):
                     cancel = box.button(QtWidgets.QDialogButtonBox.StandardButton.Cancel)
                 if cancel is None:
                     out["errors"].append("consent dialog without Cancel")
-                    finish()
+                    next_block()
                     return
                 QtCore.QTimer.singleShot(0, cancel.click)
                 go("wait_cancelled")
             elif elapsed() > 120:
                 out["errors"].append("no consent dialog within 120 s; status: " + status_text(state["window"]))
-                finish()
+                next_block()
         elif step == "wait_cancelled":
             text = status_text(state["window"])
             if "nothing was changed" in text:
                 out["status_after_decline"] = text
-                go("settings_click")
+                next_block()
             elif elapsed() > 30:
                 out["errors"].append("no cancel status within 30 s: " + text)
-                finish()
+                next_block()
         elif step == "settings_click":
-            b = button(state["window"], "Settings")
-            QtCore.QTimer.singleShot(0, b.click)
+            if not click_when_enabled("Settings"):
+                return
             go("wait_settings")
         elif step == "wait_settings":
             if isinstance(modal, QtWidgets.QDialog) and type(modal).__name__ == "SettingsDialog":
@@ -700,7 +730,8 @@ def cmd_gui(args):
                          if s.minimum() == 5 and s.maximum() == 3600]
                 if len(spins) != 1:
                     out["errors"].append(f"{len(spins)} refresh interval fields in Settings")
-                    finish()
+                    QtCore.QTimer.singleShot(0, modal.reject)
+                    next_block()
                     return
                 spins[0].setValue(args.refresh)
                 out["settings_set"] = args.refresh
@@ -711,29 +742,33 @@ def cmd_gui(args):
                 go("wait_settings_closed")
             elif elapsed() > 30:
                 out["errors"].append("no Settings dialog within 30 s")
-                finish()
+                next_block()
         elif step == "wait_settings_closed":
             if modal is None or type(modal).__name__ != "SettingsDialog":
                 out["settings_saved"] = True
-                finish()
+                next_block()
             elif elapsed() > 30:
                 out["errors"].append("Settings dialog still open after Save")
-                finish()
+                next_block()
         elif step == "audit_click":
-            b = button(state["window"], "Run Quick Audit")
             out["status_before_audit"] = status_text(state["window"])
-            QtCore.QTimer.singleShot(0, b.click)
+            if not click_when_enabled("Run Quick Audit"):
+                return
             go("wait_audit")
         elif step == "wait_audit":
             text = status_text(state["window"])
-            if elapsed() > 3 and "\u23f3" not in text:
+            # Done when no label shows the hourglass of a pending action and
+            # the button is enabled again (the window disables it meanwhile).
+            b = button(state["window"], "Run Quick Audit")
+            idle = b is None or b.isEnabled()
+            if elapsed() > 3 and "\u23f3" not in text and idle:
                 out["status_after_audit"] = text
                 out["buttons_after_audit"] = sorted(
                     {b.text() for b in state["window"].findChildren(QtWidgets.QPushButton)})
-                finish()
+                next_block()
             elif elapsed() > args.timeout:
                 out["errors"].append("audit did not end")
-                finish()
+                next_block()
 
     timer = QtCore.QTimer()
     timer.setInterval(100)
@@ -903,7 +938,7 @@ def main(argv=None):
     p.set_defaults(func=cmd_tui)
 
     p = sub.add_parser("gui")
-    p.add_argument("--scenario", choices=["basic", "authorized"], required=True)
+    p.add_argument("--scenario", choices=["basic", "consent", "authorized"], required=True)
     p.add_argument("--out", required=True)
     p.add_argument("--timeout", type=float, default=300)
     p.add_argument("--settle", type=float, default=5)
