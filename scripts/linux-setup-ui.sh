@@ -506,17 +506,28 @@ action_fix() {
   rm -rf -- "$work"
 }
 
+# AIDE_AS_ROOT: what action_aide_check runs as root (bash -c, $1 being
+# check-aide.sh). Root writes the report where only root can write: into a
+# directory it makes for it (mktemp, mode 0700, below /tmp, whose sticky
+# bit keeps other users from renaming it), and removes it afterwards. The
+# report goes on through standard output and what the script says through
+# standard error, to files the user's shell opens; the exit code is the
+# script's, 70 when the directory could not be made. The single quotes are
+# meant: the bash that sudo starts expands it.
+# shellcheck disable=SC2016
+AIDE_AS_ROOT='d="$(mktemp -d /tmp/linux-setup-aide.XXXXXX)" || exit 70; rc=0; bash "$1" --json-out "$d/report.json" >&2 || rc=$?; cat -- "$d/report.json" 2>/dev/null; rm -rf -- "$d"; exit "$rc"'
+
 # action_aide_check: check-aide.sh as the GUI's AIDE Check runs it (the
 # daemon runs it as root, with --json-out), here as root through sudo after
 # a yes. A box says how it ended, what the script said (that AIDE is not
 # installed, for one) and the findings of its report (without a baseline
 # the finding aide.check_failed holds AIDE's message).
 action_aide_check() {
-  "$WHIPTAIL_BIN" --title "AIDE Check" --yesno "Run the AIDE check now?\n\nIt runs as root through sudo:\n  check-aide.sh --json-out <a temporary file>\n\nIt compares the files AIDE watches with the AIDE baseline and changes nothing. It can take some minutes." 14 90 || return 0
+  "$WHIPTAIL_BIN" --title "AIDE Check" --yesno "Run the AIDE check now?\n\nIt runs as root through sudo:\n  check-aide.sh --json-out <a file in a directory of root's>\n\nIt compares the files AIDE watches with the AIDE baseline and changes nothing. It can take some minutes." 14 90 || return 0
   local work rc=0 title ended
   work="$(mktemp -d)"
   printf '\n== AIDE Check: running, this can take some minutes\n\n'
-  sudo bash "$SCRIPT_DIR/check-aide.sh" --json-out "$work/report.json" > "$work/output" 2>&1 || rc=$?
+  sudo bash -c "$AIDE_AS_ROOT" _ "$SCRIPT_DIR/check-aide.sh" > "$work/report.json" 2> "$work/output" || rc=$?
   case "$rc" in
     0) title="AIDE Check: no differences"; ended="No differences to the AIDE baseline (exit code 0)." ;;
     1) title="AIDE Check: findings"; ended="AIDE found differences, or its check gave no result the script recognizes (exit code 1); the findings below say which." ;;
@@ -596,7 +607,7 @@ action_restore() {
     rm -rf -- "$work"
     return 0
   fi
-  if "$WHIPTAIL_BIN" --title "Restore a config backup" --yesno "Restore the backup\n  $choice\nonto\n  $target\n?\n\nrollback.sh --restore runs as root through sudo. It restores a backup only onto the file it was taken from and refuses anything else. An sshd_config is checked with sshd -t before sshd reloads; the sysctl, Fail2ban and audit files are applied after the copy." 18 90; then
+  if "$WHIPTAIL_BIN" --title "Restore a config backup" --yesno "Restore the backup\n  $choice\nonto\n  $target\n?\n\nrollback.sh --restore runs as root through sudo. It restores a backup only onto the file it was taken from and refuses anything else, and applies the restored file where the file needs it (an sshd_config is checked with sshd -t before sshd reloads)." 18 90; then
     rc=0
     sudo bash "$SCRIPT_DIR/rollback.sh" --restore "$choice" "$target" > "$work/output" 2>&1 || rc=$?
     [[ -s "$work/output" ]] || printf '(no output)\n' > "$work/output"
