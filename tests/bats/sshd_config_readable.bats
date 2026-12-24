@@ -9,8 +9,9 @@
 # while it is missing, -t and -T write sshd's message to stderr and exit
 # 255; once it is there, -T prints $STUB/sshd.config. -G prints it whether
 # the directory is there or not. With $STUB/sshd.unreadable every call
-# fails, as with a configuration sshd cannot read. Each call is logged with
-# dir=yes or dir=no.
+# fails, as with a configuration sshd cannot read. With $STUB/sshd.no-G,
+# -G fails as in an sshd older than OpenSSH 9.3, which does not have it.
+# Each call is logged with dir=yes or dir=no.
 #
 # harden and the fixes create the directory before they ask sshd
 # (ensure_sshd_runtime_dir, common.sh; the runs pass LS_SSHD_RUNTIME_DIR,
@@ -55,6 +56,10 @@ echo "sshd \$* dir=\$dir" >> "$CALLS"
 if [ -f "$STUB/sshd.unreadable" ]; then
   echo "$STUB/sshd_config: line 1: Bad configuration option: Nonsense" >&2
   exit 255
+fi
+if [ "\$1" = -G ] && [ -f "$STUB/sshd.no-G" ]; then
+  echo "sshd: invalid option -- 'G'" >&2
+  exit 1
 fi
 case "\$1" in
   -t | -T)
@@ -107,12 +112,13 @@ teardown() {
   sudo rm -rf "$STUB"
 }
 
-# Run provision-security.sh as root and leave the path of that run's JSON
-# in RUN_JSON, taken from the run's own output.
+# Run provision-security.sh as root, from the tree in TREE (the checkout
+# unless a case sets it), and leave the path of that run's JSON in
+# RUN_JSON, taken from the run's own output.
 provision() {
   run sudo env PATH="$STUB:$PATH" LS_SSHD_RUNTIME_DIR="$RUNDIR" \
     LS_SSHD_CONFIG_D="$STUB/sshd_config.d" LS_BACKUP_DIR="$STUB/backups" \
-    bash "$REPO_ROOT/scripts/provision-security.sh" "$@"
+    bash "${TREE:-$REPO_ROOT}/scripts/provision-security.sh" "$@"
   [ "$status" -eq 0 ]
   RUN_JSON="$(printf '%s\n' "$output" | grep -oE '/var/log/linux-setup/provision-security_[0-9_-]+\.json' | tail -n 1)"
   [ -n "$RUN_JSON" ]
@@ -154,6 +160,31 @@ key() {
   [ "$allow" -lt "$enable" ]
   run grep "^ufw allow OpenSSH" "$CALLS"
   [ "$status" -ne 0 ]
+}
+
+@test "harden's firewall step creates the missing directory itself when the SSH baseline is not applied" {
+  # A tree without the baseline drop-in: harden skips its SSH block, which
+  # would otherwise have created the directory before the firewall step.
+  TREE="$STUB/tree"
+  mkdir -p "$TREE"
+  cp -a "$REPO_ROOT/." "$TREE/"
+  rm -f "$TREE/security/config/ssh/00-linux-setup.conf"
+  # An sshd without -G: only sshd -T, which needs the directory, can name
+  # the ports.
+  touch "$STUB/sshd.no-G"
+  provision harden
+  [ ! -e /etc/ssh/sshd_config.d/00-linux-setup.conf ]
+  run grep "^sshd -t" "$CALLS"
+  [ "$status" -ne 0 ]
+  [ "$(sudo stat -c '%U %G %a' "$RUNDIR")" = "root root 755" ]
+  [ "$(first_call '^sshd ')" = "sshd -T dir=yes" ]
+  local allow enable
+  allow="$(line_of '^ufw allow 2222/tcp')"
+  enable="$(line_of '^ufw --force enable')"
+  [ -n "$allow" ]
+  [ -n "$enable" ]
+  [ "$allow" -lt "$enable" ]
+  [ "$(finding firewall.ssh_rule_missing | jq 'length')" -eq 0 ]
 }
 
 @test "harden leaves a directory that is there as it is" {

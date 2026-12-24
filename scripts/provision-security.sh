@@ -898,6 +898,10 @@ EOF
   # aligned first (even when UFW is left as it is below: a later reload
   # reads it).
   align_ufw_sysctl
+  # sshd -T, which names the ports for the rule, needs its privilege
+  # separation directory (ensure_sshd_runtime_dir, common.sh). Created here
+  # as well, not only in the SSH block above, which does not always run.
+  ensure_sshd_runtime_dir
   if ufw_allow_ssh; then
     ufw --force enable || true
     ufw default deny incoming
