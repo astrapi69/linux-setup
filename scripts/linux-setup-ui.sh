@@ -33,7 +33,8 @@ fi
 # jq is used to read JSON report; offer to install
 if ! need_cmd jq; then
   if "$WHIPTAIL_BIN" --yesno "jq is required to parse JSON reports. Install jq now?" 10 60; then
-    if [[ -x "./install-jq.sh" ]]; then
+    # bash reads the installer: it needs to be there, not executable.
+    if [[ -f "./install-jq.sh" ]]; then
       bash ./install-jq.sh || die "jq installation failed"
     else
       die "install-jq.sh not found. Please run your package manager to install jq."
@@ -214,6 +215,18 @@ action_install_stack() {
   fi
 }
 
+# run_installer <component> <script>: run a component installer of this
+# directory through bash. bash reads the file, so it needs to be there, not
+# executable: git keeps most installers as mode 100644, and a copy keeps
+# the mode it was given. A missing installer ends the TUI.
+run_installer() {
+  if [[ -f "./$2" ]]; then
+    run_cmd "Install $1" bash "./$2"
+  else
+    die "$2 missing"
+  fi
+}
+
 action_install_single() {
   local choice
   choice=$("$WHIPTAIL_BIN" --title "Install Single Component" --menu "Select component to install:" 20 70 10 \
@@ -226,18 +239,24 @@ action_install_single() {
     "falco"        "Runtime threat detection" \
     "auditd"       "Linux audit daemon" \
     "mailutils"    "The mail command (Debian/Ubuntu)" \
-    "back"         "Back to main menu" 3>&1 1>&2 2>&3) || return
+    "back"         "Back to main menu" 3>&1 1>&2 2>&3) || return 0
 
   case "$choice" in
-    jq)         [[ -x ./install-jq.sh ]]         && run_cmd "Install jq"         bash ./install-jq.sh         || die "install-jq.sh missing" ;;
-    ufw)        [[ -x ./install-ufw.sh ]]        && run_cmd "Install ufw"        bash ./install-ufw.sh        || die "install-ufw.sh missing" ;;
-    fail2ban)   [[ -x ./install-fail2ban.sh ]]   && run_cmd "Install fail2ban"   bash ./install-fail2ban.sh   || die "install-fail2ban.sh missing" ;;
-    chkrootkit) [[ -x ./install-chkrootkit.sh ]] && run_cmd "Install chkrootkit" bash ./install-chkrootkit.sh || die "install-chkrootkit.sh missing" ;;
-    rkhunter)   [[ -x ./install-rootkit-rkhunter.sh ]] && run_cmd "Install rkhunter" bash ./install-rootkit-rkhunter.sh || die "install-rootkit-rkhunter.sh missing" ;;
-    lynis)      [[ -x ./install-lynis.sh ]]      && run_cmd "Install lynis"      bash ./install-lynis.sh      || die "install-lynis.sh missing" ;;
-    falco)      [[ -x ./install-falco.sh ]]      && run_cmd "Install falco"      bash ./install-falco.sh      || die "install-falco.sh missing" ;;
-    auditd)     [[ -x ./install-auditd.sh ]]     && run_cmd "Install auditd"     bash ./install-auditd.sh     || die "install-auditd.sh missing" ;;
-    mailutils)  [[ -x ./install-mailutils.sh ]]  && run_cmd "Install mailutils"  bash ./install-mailutils.sh  || run_cmd "Install mailutils" bash -lc 'echo "No helper script. Using package manager..."; if command -v apt-get>/dev/null; then sudo apt-get update && sudo apt-get install -y mailutils; elif command -v pacman>/dev/null; then echo "mailutils not available on Arch; skipping"; else echo "Unsupported OS"; fi' ;;
+    jq)         run_installer jq         install-jq.sh ;;
+    ufw)        run_installer ufw        install-ufw.sh ;;
+    fail2ban)   run_installer fail2ban   install-fail2ban.sh ;;
+    chkrootkit) run_installer chkrootkit install-chkrootkit.sh ;;
+    rkhunter)   run_installer rkhunter   install-rootkit-rkhunter.sh ;;
+    lynis)      run_installer lynis      install-lynis.sh ;;
+    falco)      run_installer falco      install-falco.sh ;;
+    auditd)     run_installer auditd     install-auditd.sh ;;
+    mailutils)
+      if [[ -f ./install-mailutils.sh ]]; then
+        run_installer mailutils install-mailutils.sh
+      else
+        run_cmd "Install mailutils" bash -lc 'echo "No helper script. Using package manager..."; if command -v apt-get>/dev/null; then sudo apt-get update && sudo apt-get install -y mailutils; elif command -v pacman>/dev/null; then echo "mailutils not available on Arch; skipping"; else echo "Unsupported OS"; fi'
+      fi
+      ;;
     back) : ;;
   esac
 }
@@ -250,7 +269,7 @@ action_services_menu() {
     "stop"    "Stop a service" \
     "enable"  "Enable a service at boot" \
     "disable" "Disable a service at boot" \
-    "back"    "Back to main menu" 3>&1 1>&2 2>&3) || return
+    "back"    "Back to main menu" 3>&1 1>&2 2>&3) || return 0
 
   local svc
   case "$choice" in
@@ -258,7 +277,7 @@ action_services_menu() {
       run_cmd "Services Status" bash -lc 'systemctl --no-pager --plain status falco.service falco-bpf.service falco-modern-bpf.service auditd.service fail2ban.service 2>&1'
       ;;
     start|stop|enable|disable)
-      svc=$("$WHIPTAIL_BIN" --inputbox "Enter systemd unit (e.g., fail2ban.service):" 10 70 "" 3>&1 1>&2 2>&3) || return
+      svc=$("$WHIPTAIL_BIN" --inputbox "Enter systemd unit (e.g., fail2ban.service):" 10 70 "" 3>&1 1>&2 2>&3) || return 0
       [[ -z "$svc" ]] && return
       if ! safe_unit "$svc"; then
         "$WHIPTAIL_BIN" --title "Invalid unit name" --msgbox "Not a unit name, nothing was run:\n${svc}\n\nA unit name starts with a letter or digit and contains only ASCII letters, digits, the characters : - _ . @ and the backslash, at most 255 characters, with or without a type suffix such as .service or .timer." 14 80
@@ -275,21 +294,29 @@ action_services_menu() {
 action_logs_menu() {
   local choice
   choice=$("$WHIPTAIL_BIN" --title "Logs & Reports" --menu "View logs" 18 70 10 \
-    "security_report" "Show last weekly security report (if exists)" \
+    "security_report" "Show the last daily security report (if there is one)" \
     "falco"           "journalctl -u falco*" \
     "fail2ban"        "journalctl -u fail2ban" \
     "auditd"          "journalctl -u auditd" \
-    "back"            "Back to main menu" 3>&1 1>&2 2>&3) || return
+    "back"            "Back to main menu" 3>&1 1>&2 2>&3) || return 0
 
   case "$choice" in
     security_report)
-      # Show most recent linux-setup report
-      local last
-      last="$(ls -1 /var/log/linux-setup/security_check_*.log 2>/dev/null | tail -n1 || true)"
-      if [[ -n "$last" ]]; then
-        tail_file_box "Security Report: $(basename "$last")" "$last"
+      # The daily security check (security-check.service, started by its
+      # timer at 07:00) appends to $LOG_DIR/security_check_<date>.log, LOG_DIR
+      # being /var/log/linux-setup; the newest name is the newest report.
+      # harden makes that directory readable for root and the group adm
+      # only. LS_LOG_DIR stands in for it (test seam).
+      local dir="${LS_LOG_DIR:-/var/log/linux-setup}" last
+      if [[ -d "$dir" ]] && ! [[ -r "$dir" && -x "$dir" ]]; then
+        "$WHIPTAIL_BIN" --title "Daily security report" --msgbox "This user cannot read ${dir}: harden makes it readable for root and the group adm only.\nList the daily reports with:\n  sudo ls -1 ${dir}" 12 90 || true
       else
-        "$WHIPTAIL_BIN" --msgbox "No reports found in /var/log/linux-setup/ yet.\nRun the report script:\n  sudo bash /usr/local/lib/linux-setup/scripts/verify-security.sh" 12 90
+        last="$(ls -1 "$dir"/security_check_*.log 2>/dev/null | tail -n1 || true)"
+        if [[ -n "$last" ]]; then
+          tail_file_box "Security Report: $(basename "$last")" "$last"
+        else
+          "$WHIPTAIL_BIN" --title "Daily security report" --msgbox "No daily security report in ${dir} yet.\nThe daily security check writes one every day at 07:00. To run it now:\n  sudo systemctl start security-check.service" 12 90 || true
+        fi
       fi
       ;;
     falco)    run_cmd "Falco logs"    bash -lc 'journalctl -u "falco*" --no-pager -n 300' ;;
