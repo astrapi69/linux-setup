@@ -6,6 +6,13 @@ Apply Fix only for a finding whose id has a fix (gui/findings_logic.py), and
 the one SSH fix is ssh.password_auth_enabled. The check runs here with a
 stub sshd first in PATH that prints the effective configuration in the shape
 sshd -T writes it: a lowercase keyword, a space, the value (sshd(8)).
+
+Password login has a second way in: with UsePAM yes, keyboard-interactive
+authentication asks PAM, which usually asks for the password, so "you
+should disable either PasswordAuthentication or KbdInteractiveAuthentication"
+(sshd_config(5), OpenSSH 10.2p1). sshd -T prints kbdinteractiveauthentication
+always and usepam only when sshd was built with PAM (servconf.c, dump_config,
+OpenSSH 10.2p1). The check reports nothing for it today.
 """
 
 import json
@@ -13,10 +20,15 @@ import os
 import subprocess
 from pathlib import Path
 
+import pytest
+
 from gui import findings_logic
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 CHECK = REPO_ROOT / "scripts" / "verify-security-json.sh"
+
+# The four keys of the baseline, as the baseline sets them.
+BASELINE = "permitrootlogin no\npasswordauthentication no\nmaxauthtries 3\nx11forwarding no\n"
 
 
 def _ssh_findings(tmp_path, effective):
@@ -88,3 +100,32 @@ def test_no_password_login_finding_when_password_login_is_off(tmp_path):
         "permitrootlogin no\npasswordauthentication no\nmaxauthtries 3\nx11forwarding no\n",
     )
     assert found == {}
+
+
+# --- keyboard-interactive login through PAM -----------------------------------
+
+def test_keyboard_interactive_login_with_pam(tmp_path):
+    found = _ssh_findings(tmp_path, BASELINE + "usepam yes\nkbdinteractiveauthentication yes\n")
+    # Pin: the check reports nothing for it today.
+    assert found == {}
+
+
+def test_password_login_and_keyboard_interactive_login_with_pam(tmp_path):
+    found = _ssh_findings(
+        tmp_path,
+        "permitrootlogin no\npasswordauthentication yes\nmaxauthtries 3\nx11forwarding no\n"
+        "usepam yes\nkbdinteractiveauthentication yes\n",
+    )
+    # Pin: only password login is reported today.
+    assert sorted(found) == ["ssh.password_auth_enabled"]
+
+
+@pytest.mark.parametrize("effective", [
+    "usepam yes\nkbdinteractiveauthentication no\n",
+    "usepam no\nkbdinteractiveauthentication yes\n",
+    # An sshd built without PAM prints no usepam line.
+    "kbdinteractiveauthentication yes\n",
+    "usepam yes\n",
+], ids=["kbd-off", "pam-off", "no-pam-in-sshd", "kbd-not-reported"])
+def test_no_keyboard_interactive_finding_unless_both_are_on(tmp_path, effective):
+    assert _ssh_findings(tmp_path, BASELINE + effective) == {}
