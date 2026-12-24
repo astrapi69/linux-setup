@@ -84,8 +84,8 @@ error card with the fix hint.
 Opens the backup browser:
 1. Lists backups **with their full path** in `/var/backups/linux-setup/`.
    Backups are created **automatically** before harden, the SSH fix, the
-   firewall fix, `install-aide.sh`, `install-auditd.sh` or `install-falco.sh`
-   changes one of the files listed in
+   firewall fix, `install-aide.sh`, `install-auditd.sh`, `install-falco.sh`,
+   `install-firewall.sh` or `install-ufw.sh` changes one of the files listed in
    [Rollback & Recovery](Rollback-&-Recovery.md); you never need to
    create them yourself.
 2. Select one → the content is fetched (`ReadBackup`) and shown in the

@@ -286,3 +286,48 @@ write_defaults_file() {
   rm -f -- "$tmp"
   return "$rc"
 }
+
+# ufw writes these itself (ufw/backend.py, backend_iptables.py), so what a
+# step that runs ufw changes in them cannot be compared beforehand. Before
+# the step, backup_config_ufw_files backs up each of them that is there and
+# keeps the backups' paths in UFW_BACKUPS (empty for a missing file); after
+# it, backup_drop_unchanged_ufw_files removes the backups of the files the
+# step left as they were. harden's firewall step, the fix firewall.disabled,
+# install-ufw.sh and install-firewall.sh run ufw between the two. Both work
+# as root and, through sudo, as a normal user (the installers call sudo
+# themselves): a normal user hands the step to a root shell that sources
+# this file again, as backup_config_if_changed does, since ufw keeps its
+# rules files readable by root only.
+UFW_FILES=(/etc/ufw/ufw.conf /etc/default/ufw /etc/ufw/user.rules /etc/ufw/user6.rules)
+UFW_BACKUPS=()
+backup_config_ufw_files() {
+  local f
+  UFW_BACKUPS=()
+  if [[ ${EUID:-$(id -u)} -ne 0 ]]; then
+    local envarg=() out
+    [[ -z "${LS_BACKUP_DIR:-}" ]] || envarg=(LS_BACKUP_DIR="$LS_BACKUP_DIR")
+    # One line per file, each after a "+", so that the empty path of a
+    # missing file is a line too.
+    out="$(sudo env "${envarg[@]+"${envarg[@]}"}" \
+      bash -c 'source "$1" && backup_config_ufw_files && printf "+%s\n" "${UFW_BACKUPS[@]}"' _ "${BASH_SOURCE[0]}")" || return 1
+    while IFS= read -r f; do
+      UFW_BACKUPS+=("${f#+}")
+    done <<< "$out"
+    return 0
+  fi
+  for f in "${UFW_FILES[@]}"; do
+    UFW_BACKUPS+=("$(backup_config "$f")") || return 1
+  done
+}
+
+backup_drop_unchanged_ufw_files() {
+  if [[ ${EUID:-$(id -u)} -ne 0 ]]; then
+    sudo bash -c 'source "$1" && shift && UFW_BACKUPS=("$@") && backup_drop_unchanged_ufw_files' \
+      _ "${BASH_SOURCE[0]}" "${UFW_BACKUPS[@]+"${UFW_BACKUPS[@]}"}"
+    return
+  fi
+  local i
+  for i in "${!UFW_FILES[@]}"; do
+    backup_drop_unchanged "${UFW_BACKUPS[$i]:-}" "${UFW_FILES[$i]}"
+  done
+}

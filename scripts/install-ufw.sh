@@ -181,6 +181,14 @@ info "✅ ufw package is installed."
 
 # Optional: configure & enable
 if [[ "$UFW_ENABLE" == "true" ]]; then
+  # ufw writes its own files (UFW_FILES, common.sh). Each that is there is
+  # backed up before the first ufw call below, and the backups of the files
+  # the calls left as they were are dropped after the last, as harden and
+  # the fix firewall.disabled do. This script runs as a user other than
+  # root; the two functions call sudo themselves.
+  # shellcheck source=./common.sh
+  source "$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)/common.sh"
+  backup_config_ufw_files
   info "Applying UFW defaults: incoming=$UFW_DEFAULT_IN, outgoing=$UFW_DEFAULT_OUT"
   sudo ufw --force default "${UFW_DEFAULT_IN}"
   sudo ufw --force default "${UFW_DEFAULT_OUT}"
@@ -203,6 +211,7 @@ if [[ "$UFW_ENABLE" == "true" ]]; then
   info "Enabling UFW now…"
   # --force skips the interactive prompt
   sudo ufw --force enable
+  backup_drop_unchanged_ufw_files
 
   # Show status
   sudo ufw status verbose || true

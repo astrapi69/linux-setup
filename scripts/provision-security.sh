@@ -568,30 +568,6 @@ ufw_allow_ssh() {
   return 0
 }
 
-# ufw writes these itself (ufw/backend.py, backend_iptables.py), so what a
-# step that runs ufw changes in them cannot be compared beforehand. Before
-# the step, backup_config_ufw_files backs up each of them that is there and
-# keeps the backups' paths in UFW_BACKUPS (empty for a missing file); after
-# it, backup_drop_unchanged_ufw_files removes the backups of the files the
-# step left as they were. harden's firewall step and the fix
-# firewall.disabled both run ufw between the two.
-UFW_FILES=(/etc/ufw/ufw.conf /etc/default/ufw /etc/ufw/user.rules /etc/ufw/user6.rules)
-UFW_BACKUPS=()
-backup_config_ufw_files() {
-  local f
-  UFW_BACKUPS=()
-  for f in "${UFW_FILES[@]}"; do
-    UFW_BACKUPS+=("$(backup_config "$f")")
-  done
-}
-
-backup_drop_unchanged_ufw_files() {
-  local i
-  for i in "${!UFW_FILES[@]}"; do
-    backup_drop_unchanged "${UFW_BACKUPS[$i]}" "${UFW_FILES[$i]}"
-  done
-}
-
 # True when UFW is active. ufw status prints "Status: active" then;
 # LC_ALL=C keeps the line in English whatever the locale.
 ufw_is_active() {

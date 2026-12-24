@@ -1,14 +1,16 @@
 # 🔄 Rollback & Recovery — Undo or Restore Changes
 
 Before it changes one of the config files listed below, `provision-security.sh`
-(or, for their files, `install-aide.sh`, `install-auditd.sh` and `install-falco.sh`) copies the previous file to
+(or, for their files, `install-aide.sh`, `install-auditd.sh`, `install-falco.sh`,
+`install-firewall.sh` and `install-ufw.sh`) copies the previous file to
 `/var/backups/linux-setup/<name>_<timestamp>` (root-owned, mode 0700)
 via the `backup_config` helper.
 
 ## What is backed up
 
 Before `harden`, the SSH fix, the firewall fix, `install-aide.sh`,
-`install-auditd.sh` or `install-falco.sh` overwrites it, a copy is made of:
+`install-auditd.sh`, `install-falco.sh`, `install-firewall.sh` or
+`install-ufw.sh` overwrites it, a copy is made of:
 
 | File | Changed by |
 |---|---|
@@ -21,7 +23,7 @@ Before `harden`, the SSH fix, the firewall fix, `install-aide.sh`,
 | `/etc/audit/rules.d/linux-setup.rules` | the audit rules, by `harden` and by `install-auditd.sh` |
 | `/etc/apt/apt.conf.d/20auto-upgrades` | the automatic updates step |
 | `/etc/ufw/sysctl.conf` | setting the values of the sysctl baseline in UFW's own sysctl file |
-| `/etc/ufw/ufw.conf`, `/etc/default/ufw`, `/etc/ufw/user.rules`, `/etc/ufw/user6.rules` | enabling UFW, its default policies and its rules, by `harden` and by the firewall fix (`firewall.disabled`; only the files UFW really changed) |
+| `/etc/ufw/ufw.conf`, `/etc/default/ufw`, `/etc/ufw/user.rules`, `/etc/ufw/user6.rules` | enabling UFW, its default policies and its rules, by `harden`, by the firewall fix (`firewall.disabled`), by `install-firewall.sh` and by `install-ufw.sh` with `UFW_ENABLE=true` (only the files UFW really changed) |
 | `/etc/falco/falco_rules.local.yaml` | `install-falco.sh` |
 | `/etc/aide/aide.conf` | `install-aide.sh` |
 | `/etc/systemd/system/linux-setup-audit.timer`, `/etc/systemd/system/linux-setup-audit.service`, `/usr/bin/linux-setup-backend`, `/usr/bin/linux-setupd` | `harden`, which removes the units and launchers of an earlier layout (see Scheduling & Automation); a restore only puts the file back, it does not enable or start a unit, and the next `audit` reports the file again |
@@ -60,8 +62,6 @@ Written without a backup:
 - by `install-falco.sh`, when the Falco package is not installed yet: Falco's
   apt source list and keyring;
 - by `install-aide.sh`: the `aide-check` service and timer;
-- by `install-firewall.sh`: the UFW files it changes (an earlier version
-  also copied the Fail2ban jail, see below);
 - by `install-security-timer.sh`: the `security-check` service and timer,
   `/etc/logrotate.d/linux-setup` and `/etc/default/linux-setup`; it also
   replaces `/etc/linux-setup/security.env` with the repository's copy;

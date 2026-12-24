@@ -507,17 +507,20 @@ run_firewall_installer() {
   [ "$status" -eq 0 ]
 }
 
-# PIN: install-ufw.sh changes the UFW files without a backup.
-@test "install-ufw.sh run by a user changes the UFW files and backs up none of them" {
+@test "install-ufw.sh run by a user backs up each UFW file it changes once, with the content from before" {
   [ "$(id -u)" -ne 0 ] || skip "needs a user other than root"
   plant_ufw_files
   run_ufw_installer_as_user UFW_ENABLE=true UFW_ALLOW_SSH=true
   sudo grep -q 'ENABLED=yes' /etc/ufw/ufw.conf
   sudo grep -q '^# default' /etc/default/ufw
   sudo grep -q '# rule OpenSSH' /etc/ufw/user.rules
-  [ "$(backup_count ufw.conf)" -eq 0 ]
-  [ "$(backup_count ufw)" -eq 0 ]
-  [ "$(backup_count user.rules)" -eq 0 ]
+  [ "$(backup_count ufw.conf)" -eq 1 ]
+  [ "$(backup_content ufw.conf)" = 'ENABLED=no' ]
+  [ "$(backup_count ufw)" -eq 1 ]
+  [ "$(backup_content ufw)" = 'DEFAULT_INPUT_POLICY="ACCEPT"' ]
+  [ "$(backup_count user.rules)" -eq 1 ]
+  [ "$(backup_content user.rules)" = '# user rules before' ]
+  # user6.rules was left as it was: its backup is dropped again.
   [ "$(backup_count user6.rules)" -eq 0 ]
 }
 
@@ -541,16 +544,31 @@ run_firewall_installer() {
   [ "$(backup_count user6.rules)" -eq 0 ]
 }
 
-# PIN: install-firewall.sh changes the UFW files without a backup.
-@test "install-firewall.sh changes the UFW files and backs up none of them" {
+@test "install-firewall.sh backs up each UFW file it changes once, with the content from before" {
   plant_ufw_files
   run_firewall_installer
   sudo grep -q 'ENABLED=yes' /etc/ufw/ufw.conf
   sudo grep -q '^# default deny incoming' /etc/default/ufw
   sudo grep -q '# rule 22/tcp' /etc/ufw/user.rules
-  [ "$(backup_count ufw.conf)" -eq 0 ]
-  [ "$(backup_count ufw)" -eq 0 ]
-  [ "$(backup_count user.rules)" -eq 0 ]
+  [ "$(backup_count ufw.conf)" -eq 1 ]
+  [ "$(backup_content ufw.conf)" = 'ENABLED=no' ]
+  [ "$(backup_count ufw)" -eq 1 ]
+  [ "$(backup_content ufw)" = 'DEFAULT_INPUT_POLICY="ACCEPT"' ]
+  [ "$(backup_count user.rules)" -eq 1 ]
+  [ "$(backup_content user.rules)" = '# user rules before' ]
+  [ "$(backup_count user6.rules)" -eq 0 ]
+}
+
+@test "install-firewall.sh run by a user through sudo backs up the UFW files it changes" {
+  [ "$(id -u)" -ne 0 ] || skip "needs a user other than root"
+  plant_ufw_files
+  run env PATH="$STUB/user-bin:$STUB:$PATH" LS_BACKUP_DIR="$BACKUPS" \
+    bash "$REPO_ROOT/scripts/install-firewall.sh"
+  printf '%s\n' "$output"
+  [ "$status" -eq 0 ]
+  [ "$(backup_count ufw.conf)" -eq 1 ]
+  [ "$(backup_content ufw.conf)" = 'ENABLED=no' ]
+  [ "$(backup_count user.rules)" -eq 1 ]
   [ "$(backup_count user6.rules)" -eq 0 ]
 }
 
