@@ -53,7 +53,7 @@ run_provision() {
   [ "$output" -ge 1 ]
   local check_line reload_line
   check_line="$(grep -n "^sshd -t" "$CALLS" | head -n 1 | cut -d: -f1)"
-  reload_line="$(grep -n "^systemctl reload sshd" "$CALLS" | head -n 1 | cut -d: -f1)"
+  reload_line="$(grep -n "^systemctl reload ssh.service$" "$CALLS" | head -n 1 | cut -d: -f1)"
   [ -n "$reload_line" ]
   [ "$check_line" -lt "$reload_line" ]
 }

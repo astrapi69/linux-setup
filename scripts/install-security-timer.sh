@@ -28,16 +28,18 @@ fi
 is_profile_name "$RECORDED_PROFILE" || RECORDED_PROFILE=""
 write_defaults_file "$LS_REPO" "$LOG_DIR" "$RECORDED_PROFILE"
 
-install -D -m 0644 "$REPO_ROOT/security/systemd/security-check.service" /etc/systemd/system/security-check.service
-install -D -m 0644 "$REPO_ROOT/security/systemd/security-check.timer"   /etc/systemd/system/security-check.timer
-install -D -m 0644 -o root -g root "$REPO_ROOT/etc/logrotate.d/linux-setup" /etc/logrotate.d/linux-setup
+# Units, logrotate entry and scripts as harden installs them: each is
+# written only when it differs (install_root_file, common.sh).
+install_root_file 0644 "$REPO_ROOT/security/systemd/security-check.service" /etc/systemd/system/security-check.service
+install_root_file 0644 "$REPO_ROOT/security/systemd/security-check.timer" /etc/systemd/system/security-check.timer
+install_root_file 0644 "$REPO_ROOT/etc/logrotate.d/linux-setup" /etc/logrotate.d/linux-setup
 
 # Canonical timer design (issue #69): install the verify scripts to the
 # root-owned location the unit executes (#63).
-install -d -m 0755 -o root -g root /usr/local/lib/linux-setup/scripts
-install -m 0755 -o root -g root "$REPO_ROOT/scripts/verify-security.sh" /usr/local/lib/linux-setup/scripts/verify-security.sh
-install -m 0755 -o root -g root "$REPO_ROOT/scripts/verify-security-json.sh" /usr/local/lib/linux-setup/scripts/verify-security-json.sh
-install -m 0644 -o root -g root "$REPO_ROOT/scripts/common.sh" /usr/local/lib/linux-setup/scripts/common.sh
+install_root_dir 0755 /usr/local/lib/linux-setup/scripts
+install_root_file 0755 "$REPO_ROOT/scripts/verify-security.sh" /usr/local/lib/linux-setup/scripts/verify-security.sh
+install_root_file 0755 "$REPO_ROOT/scripts/verify-security-json.sh" /usr/local/lib/linux-setup/scripts/verify-security-json.sh
+install_root_file 0644 "$REPO_ROOT/scripts/common.sh" /usr/local/lib/linux-setup/scripts/common.sh
 
 # /etc/linux-setup/security.env (issue #10 / C6): the settings that
 # etc/cron.daily/chkrootkit.sh reads (CHKROOTKIT_MAIL_TO). The daily check

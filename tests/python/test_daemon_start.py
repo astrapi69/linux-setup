@@ -7,7 +7,7 @@ the backend below it (scripts/provision-security.sh). The test copies
 backend/ into a temporary tree of that layout and runs the unit's
 ExecStart= there, with this interpreter in place of the tree's venv and in
 the unit's WorkingDirectory=, which is the root directory when the unit
-sets none (systemd.exec(5)).
+sets none (systemd.exec(5)), and with the variables of its Environment=.
 
 No system bus is reachable: DBUS_SYSTEM_BUS_ADDRESS names a socket that
 does not exist (dbus_next reads the variable for the system bus), so a
@@ -48,6 +48,18 @@ def _install(tmp_path, leave_out=()):
     return tree
 
 
+def _unit_environment():
+    """The variables the unit's Environment= lines set: assignments
+    separated by spaces, an assignment with spaces in quotes
+    (systemd.exec(5))."""
+    variables = {}
+    for value in _unit_values("Environment"):
+        for assignment in shlex.split(value):
+            name, _, word = assignment.partition("=")
+            variables[name] = word
+    return variables
+
+
 def _start_as_the_unit_does(tree, tmp_path):
     (exec_start,) = _unit_values("ExecStart")
     argv = shlex.split(exec_start)
@@ -56,8 +68,10 @@ def _start_as_the_unit_does(tree, tmp_path):
     cwd = _in_tree(working_dirs[0], tree) if working_dirs else "/"
     env = dict(os.environ)
     env["DBUS_SYSTEM_BUS_ADDRESS"] = f"unix:path={tmp_path / 'no-bus-socket'}"
-    for name in ("PYTHONPATH", "PYTHONSAFEPATH"):
+    # systemd does not pass these on from anywhere; only the unit sets them.
+    for name in ("PYTHONPATH", "PYTHONSAFEPATH", "PYTHONDONTWRITEBYTECODE"):
         env.pop(name, None)
+    env.update(_unit_environment())
     return subprocess.run(argv, cwd=cwd, env=env, capture_output=True, text=True, timeout=60)
 
 
@@ -83,3 +97,14 @@ def _how_far(proc):
 def test_the_units_command_gets_the_daemon_past_its_imports(tmp_path, leave_out, expected):
     proc = _start_as_the_unit_does(_install(tmp_path, leave_out), tmp_path)
     assert _how_far(proc) == expected, proc.stderr
+
+
+def test_a_daemon_start_leaves_no_byte_code_caches_in_the_installed_tree(tmp_path):
+    """harden installs the tree without byte-code caches and writes on each
+    run only what differs from the checkout (install_code_tree in
+    provision-security.sh). A daemon that wrote caches at its start would
+    give every harden files below /usr to remove (issue #151)."""
+    tree = _install(tmp_path)
+    proc = _start_as_the_unit_does(tree, tmp_path)
+    assert _how_far(proc) == "main", proc.stderr
+    assert sorted(str(path.relative_to(tree)) for path in tree.rglob("__pycache__")) == []

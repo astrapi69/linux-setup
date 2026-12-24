@@ -13,11 +13,14 @@ should disable either PasswordAuthentication or KbdInteractiveAuthentication"
 (sshd_config(5), OpenSSH 10.2p1). sshd -T prints kbdinteractiveauthentication
 always and usepam only when sshd was built with PAM (servconf.c, dump_config,
 OpenSSH 10.2p1). The check reports ssh.kbd_interactive_with_pam when both are
-yes; it has no fix.
+yes; it has no fix. Its detail says how to reload sshd: with the SSH unit
+systemd has loaded on the host, ssh.service or sshd.service, which a stub
+systemctl reports here (systemctl show -p LoadState --value, systemctl(1)).
 """
 
 import json
 import os
+import shutil
 import subprocess
 from pathlib import Path
 
@@ -31,26 +34,35 @@ CHECK = REPO_ROOT / "scripts" / "verify-security-json.sh"
 # The four keys of the baseline, as the baseline sets them.
 BASELINE = "permitrootlogin no\npasswordauthentication no\nmaxauthtries 3\nx11forwarding no\n"
 
-KBD_PAM_FINDING = {
-    "id": "ssh.kbd_interactive_with_pam",
-    "title": ("sshd allows password login through PAM: kbdinteractiveauthentication=yes "
-              "with usepam=yes (expected kbdinteractiveauthentication no)"),
-    "detail": ("With UsePAM yes, keyboard-interactive authentication asks PAM, and PAM "
-               "usually asks for the account's password, so a password login over SSH "
-               "stays possible even with PasswordAuthentication no (sshd_config(5)). "
-               "Set KbdInteractiveAuthentication no in the sshd configuration: sshd takes "
-               "the first value it reads, and on Debian and Ubuntu the files in "
-               "/etc/ssh/sshd_config.d/ are read before /etc/ssh/sshd_config. Then run "
-               "sudo sshd -t, reload sshd and confirm with sudo sshd -T. Ubuntu's shipped "
-               "/etc/ssh/sshd_config sets KbdInteractiveAuthentication no."),
-    "severity": "medium",
-    "status": "unfixed",
-    "source": "ssh",
-}
+def kbd_pam_finding(reload="sudo systemctl reload ssh.service"):
+    """The keyboard-interactive finding, its detail with the reload command."""
+    return {
+        "id": "ssh.kbd_interactive_with_pam",
+        "title": ("sshd allows password login through PAM: kbdinteractiveauthentication=yes "
+                  "with usepam=yes (expected kbdinteractiveauthentication no)"),
+        "detail": ("With UsePAM yes, keyboard-interactive authentication asks PAM, and PAM "
+                   "usually asks for the account's password, so a password login over SSH "
+                   "stays possible even with PasswordAuthentication no (sshd_config(5)). "
+                   "Set KbdInteractiveAuthentication no in the sshd configuration: sshd takes "
+                   "the first value it reads, and on Debian and Ubuntu the files in "
+                   "/etc/ssh/sshd_config.d/ are read before /etc/ssh/sshd_config. Then run "
+                   f"sudo sshd -t, {reload} and confirm with sudo sshd -T. Ubuntu's shipped "
+                   "/etc/ssh/sshd_config sets KbdInteractiveAuthentication no."),
+        "severity": "medium",
+        "status": "unfixed",
+        "source": "ssh",
+    }
 
 
-def _ssh_findings(tmp_path, effective):
-    """The findings of source ssh of one check run, by id."""
+KBD_PAM_FINDING = kbd_pam_finding()
+
+# The real systemctl, for every call the stub does not answer itself.
+REAL_SYSTEMCTL = shutil.which("systemctl")
+
+
+def _ssh_findings(tmp_path, effective, ssh_unit="ssh.service"):
+    """The findings of source ssh of one check run, by id. systemd has
+    loaded the unit ssh_unit, and no SSH unit when it is empty."""
     stub = tmp_path / "stub"
     stub.mkdir()
     effective_file = tmp_path / "sshd-T.txt"
@@ -63,6 +75,18 @@ def _ssh_findings(tmp_path, effective):
         encoding="utf-8",
     )
     sshd.chmod(0o755)
+    other = f'exec "{REAL_SYSTEMCTL}" "$@"\n' if REAL_SYSTEMCTL else "exit 3\n"
+    systemctl = stub / "systemctl"
+    systemctl.write_text(
+        "#!/usr/bin/env bash\n"
+        'if [ "$1" = show ] && [ "$2" = -p ] && [ "$3" = LoadState ]; then\n'
+        f'  if [ "${{@: -1}}" = "{ssh_unit}" ]; then echo loaded; else echo not-found; fi\n'
+        "  exit 0\n"
+        "fi\n"
+        + other,
+        encoding="utf-8",
+    )
+    systemctl.chmod(0o755)
     out = tmp_path / "report.json"
     env = dict(os.environ)
     env["PATH"] = f"{stub}:{env.get('PATH', '')}"
@@ -127,6 +151,19 @@ def test_keyboard_interactive_login_with_pam(tmp_path):
     assert found == {"ssh.kbd_interactive_with_pam": KBD_PAM_FINDING}
     # The decision is a finding only: the GUI offers Details, not Apply Fix.
     assert not findings_logic.is_fixable("ssh.kbd_interactive_with_pam")
+
+
+@pytest.mark.parametrize("ssh_unit, reload", [
+    ("ssh.service", "sudo systemctl reload ssh.service"),
+    ("sshd.service", "sudo systemctl reload sshd.service"),
+    # Without an SSH unit systemd knows, the detail names no unit.
+    ("", "reload sshd"),
+], ids=["ssh.service", "sshd.service", "no-unit"])
+def test_the_keyboard_interactive_finding_names_the_reload_of_the_hosts_ssh_unit(
+        tmp_path, ssh_unit, reload):
+    found = _ssh_findings(tmp_path, BASELINE + "usepam yes\nkbdinteractiveauthentication yes\n",
+                          ssh_unit=ssh_unit)
+    assert found == {"ssh.kbd_interactive_with_pam": kbd_pam_finding(reload)}
 
 
 def test_password_login_and_keyboard_interactive_login_with_pam(tmp_path):

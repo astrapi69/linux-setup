@@ -8,7 +8,10 @@ setup() {
   FIXTURE="$(mktemp -d)"
   BACKUPS="$FIXTURE/backups"
   STUB="$FIXTURE/bin"
-  mkdir -p "$STUB"
+  # The runtime directory sshd -t needs is there, so a restore of
+  # sshd_config creates none (ensure_sshd_runtime_dir, common.sh).
+  RUNDIR="$FIXTURE/run/sshd"
+  mkdir -p "$STUB" "$RUNDIR"
   CALLS="$FIXTURE/calls.log"
   : > "$CALLS"
   printf '#!/usr/bin/env bash\necho "systemctl $*" >> "%s"\nexit 0\n' "$CALLS" > "$STUB/systemctl"
@@ -147,21 +150,24 @@ same_second() {
   printf 'current-good\n' > "$FIXTURE/etc/ssh/sshd_config"
   printf '#!/usr/bin/env bash\nexit 1\n' > "$STUB/sshd"
   chmod +x "$STUB/sshd"
-  run env PATH="$STUB:$PATH" LS_BACKUP_DIR="$BACKUPS" LS_RESTORE_ROOT="$FIXTURE" bash "$REPO_ROOT/scripts/rollback.sh" \
+  run env PATH="$STUB:$PATH" LS_BACKUP_DIR="$BACKUPS" LS_RESTORE_ROOT="$FIXTURE" \
+    LS_SSHD_RUNTIME_DIR="$RUNDIR" bash "$REPO_ROOT/scripts/rollback.sh" \
     --restore sshd_config_2026-01-01_000000 "$FIXTURE/etc/ssh/sshd_config"
   [ "$status" -eq 1 ]
   run cat "$FIXTURE/etc/ssh/sshd_config"
   [ "$output" = "current-good" ]
 }
 
-@test "rollback.sh reloads sshd after a successful sshd_config restore" {
+@test "rollback.sh reloads the SSH unit after a successful sshd_config restore" {
   mkdir -p "$BACKUPS" "$FIXTURE/etc/ssh"
   printf 'good\n' > "$BACKUPS/sshd_config_2026-01-01_000000"
   printf 'old\n' > "$FIXTURE/etc/ssh/sshd_config"
-  run env PATH="$STUB:$PATH" LS_BACKUP_DIR="$BACKUPS" LS_RESTORE_ROOT="$FIXTURE" bash "$REPO_ROOT/scripts/rollback.sh" \
+  run env PATH="$STUB:$PATH" LS_BACKUP_DIR="$BACKUPS" LS_RESTORE_ROOT="$FIXTURE" \
+    LS_SSHD_RUNTIME_DIR="$RUNDIR" bash "$REPO_ROOT/scripts/rollback.sh" \
     --restore sshd_config_2026-01-01_000000 "$FIXTURE/etc/ssh/sshd_config"
   [ "$status" -eq 0 ]
-  grep -q "systemctl reload sshd" "$CALLS"
+  # The stub systemctl says every unit runs, so ssh.service is reloaded.
+  grep -qx "systemctl reload ssh.service" "$CALLS"
 }
 
 @test "provision SSH fix uses the backup helper" {
