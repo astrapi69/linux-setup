@@ -31,3 +31,27 @@ setup() {
   rm -rf "$STUB"
   [ "$status" -eq 0 ]
 }
+
+@test "install-jq.sh started outside scripts/ stops: it looks for init_scripts.sh in the working directory" {
+  # Pins today's behaviour: the wiki's one-off installers start it from the
+  # checkout's root (bash scripts/install-jq.sh), and it stops there. The
+  # fix turns these assertions. Stubs as in the case above.
+  STUB="$(mktemp -d)"
+  printf '#!/usr/bin/env bash\n[ -f "%s/installed" ] && exit 0\nexit 1\n' "$STUB" > "$STUB/dpkg"
+  printf '#!/usr/bin/env bash\necho "apt-get $*" >> "%s/calls.log"\nif [ "${1:-}" = "install" ]; then touch "%s/installed"; fi\nexit 0\n' "$STUB" "$STUB" > "$STUB/apt-get"
+  printf '#!/usr/bin/env bash\nexec "$@"\n' > "$STUB/sudo"
+  chmod +x "$STUB/dpkg" "$STUB/apt-get" "$STUB/sudo"
+  local dir
+  for dir in "$REPO_ROOT" "$STUB"; do
+    rm -f "$STUB/installed" "$STUB/calls.log"
+    cd "$dir"
+    run env PATH="$STUB:$PATH" bash "$REPO_ROOT/scripts/install-jq.sh"
+    echo "working directory: $dir"
+    printf '%s\n' "$output"
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"init_scripts.sh not found in current directory"* ]]
+    [ ! -e "$STUB/calls.log" ]
+  done
+  cd "$REPO_ROOT"
+  rm -rf "$STUB"
+}
