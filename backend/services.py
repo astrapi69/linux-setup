@@ -8,14 +8,102 @@ applies a system setting to the live system. The daemon and the CLI call
 these functions; the scripts do the work.
 """
 
-import datetime, json, os, pathlib, pwd, subprocess, tempfile
+import contextvars, datetime, json, os, pathlib, pwd, selectors, subprocess, tempfile, time
 
 from .core.texts import format_run_report
 from .storage import files, reports, runs, state
-from .validation.names import check_profile_name
+from .validation.names import backup_targets, check_profile_name, is_backup_name
 from .validation.settings import MAIL_ADDRESS_ERROR, is_mail_address
 
 FIX_NOT_REPORTED = "the script did not report the fix as applied"
+
+# Where the output of a script that a function below captures goes while the
+# script runs (issue #221): the daemon sets it through feeding, to the write
+# of the record its method RunOutput reads. Unset (the CLI and every other
+# caller) the output is only captured, with subprocess.run, as before.
+_output_sink = contextvars.ContextVar("output_sink", default=None)
+
+
+def feeding(sink, fn, *args, **kwargs):
+    """Call fn(*args, **kwargs) and hand the output of the scripts it runs to
+    sink, a piece of bytes at a time as it arrives (issue #221).
+
+    For the functions that capture a script's output: run_plan,
+    run_process_check, run_aide_check, run_compliance_scan and
+    restore_backup. What they return, and their timeouts, stay the same as
+    without it.
+    """
+    token = _output_sink.set(sink)
+    try:
+        return fn(*args, **kwargs)
+    finally:
+        _output_sink.reset(token)
+
+
+def _capture(cmd, timeout, **kwargs):
+    """subprocess.run(cmd, capture_output=True, text=True, timeout=timeout,
+    **kwargs); with a sink set by feeding, the output also goes to the sink
+    while the script runs."""
+    sink = _output_sink.get()
+    if sink is None:
+        return subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, **kwargs)
+    return _run_feeding(cmd, timeout, sink, **kwargs)
+
+
+def _run_feeding(cmd, timeout, sink, **kwargs):
+    """What subprocess.run(cmd, capture_output=True, text=True,
+    timeout=timeout, **kwargs) returns and raises, with each piece of stdout
+    and stderr also handed to sink as it arrives (issue #221).
+
+    The loop is the one subprocess.run runs on POSIX (Popen._communicate,
+    Python 3.12): both pipes are read through a selector, at most 32 KiB at
+    a time, until both are closed, then the script's end is waited for, all
+    within the timeout. The bytes are decoded with the encoding and the
+    errors of Popen's text mode, and their newlines translated, as
+    communicate does. When the time is up, the script is killed and waited
+    for, and TimeoutExpired raised, as subprocess.run does.
+    """
+    endtime = time.monotonic() + timeout
+    with subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                          text=True, **kwargs) as proc:
+        try:
+            out, err = _pump(proc, endtime, timeout, sink)
+            proc.wait(timeout=max(0.0, endtime - time.monotonic()))
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.wait()
+            raise
+        except BaseException:
+            proc.kill()
+            raise
+        stdout = _translated(out, proc.stdout)
+        stderr = _translated(err, proc.stderr)
+    return subprocess.CompletedProcess(proc.args, proc.returncode, stdout, stderr)
+
+
+def _pump(proc, endtime, timeout, sink):
+    """Read both pipes of proc until they are closed; return (stdout, stderr) as bytes."""
+    pieces = {proc.stdout: [], proc.stderr: []}
+    with selectors.DefaultSelector() as selector:
+        for stream in pieces:
+            selector.register(stream, selectors.EVENT_READ)
+        while selector.get_map():
+            left = endtime - time.monotonic()
+            if left <= 0:
+                raise subprocess.TimeoutExpired(proc.args, timeout)
+            for key, _ in selector.select(left):
+                data = os.read(key.fd, 32768)
+                if not data:
+                    selector.unregister(key.fileobj)
+                    continue
+                pieces[key.fileobj].append(data)
+                sink(data)
+    return b"".join(pieces[proc.stdout]), b"".join(pieces[proc.stderr])
+
+
+def _translated(data, stream):
+    """data as text, as Popen.communicate gives it for the text-mode stream."""
+    return data.decode(stream.encoding, stream.errors).replace("\r\n", "\n").replace("\r", "\n")
 
 
 def _ts():
@@ -56,10 +144,7 @@ def run_plan(profile: str = "desktop"):
     env = os.environ.copy()
     env["LS_PLAN_OUT"] = plan_path
     try:
-        proc = subprocess.run(
-            ["bash", str(script), "plan", "--profile", profile],
-            env=env, capture_output=True, text=True, timeout=120,
-        )
+        proc = _capture(["bash", str(script), "plan", "--profile", profile], 120, env=env)
         if proc.returncode != 0:
             return {
                 "error": f"plan failed (rc={proc.returncode})",
@@ -95,7 +180,7 @@ def run_process_check():
         cmd += ["--allowlist", str(allowlist)]
     proc = None
     try:
-        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=120)
+        proc = _capture(cmd, 120)
         with open(report_path, encoding="utf-8") as f:
             doc = json.load(f)
         doc["output"] = (proc.stdout or "")[-20000:]
@@ -130,7 +215,7 @@ def _run_report_script(script_name, extra_args=()):
     cmd = ["bash", str(script), "--json-out", report_path, *extra_args]
     proc = None
     try:
-        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=600)
+        proc = _capture(cmd, 600)
         with open(report_path, encoding="utf-8") as f:
             doc = json.load(f)
         doc["output"] = (proc.stdout or "")[-20000:]
@@ -164,16 +249,37 @@ def run_compliance_scan(profile="cis"):
     return _run_report_script("compliance-scan.sh", ["--profile", profile])
 
 
+def _backed_up_files():
+    """BACKED_UP_FILES of scripts/common.sh: the files rollback.sh
+    restores, read from the script, the one place that lists them."""
+    common = pathlib.Path(__file__).resolve().parents[1] / "scripts" / "common.sh"
+    proc = subprocess.run(
+        ["bash", "-c", 'source "$1" && printf "%s\\n" "${BACKED_UP_FILES[@]}"', "_", str(common)],
+        capture_output=True, text=True, timeout=60, check=True,
+    )
+    return [line for line in proc.stdout.splitlines() if line]
+
+
 def list_backups():
-    """List config backups (issue #78)."""
+    """List config backups (issue #78).
+
+    "backups": the names rollback.sh --list prints; a line that is no
+    backup name, such as the script's message when there is no backup
+    directory yet, is left out. "targets": for each backup of a file that
+    rollback.sh restores, that file (backup_targets over BACKED_UP_FILES);
+    a backup of no listed file has no entry. The GUI restores a backup onto
+    its target and holds no list of its own.
+    """
     repo = pathlib.Path(__file__).resolve().parents[1]
     script = repo / "scripts" / "rollback.sh"
     try:
+        restorable = _backed_up_files()
         proc = subprocess.run(
             ["bash", str(script), "--list"], capture_output=True, text=True, timeout=60
         )
-        lines = [l for l in proc.stdout.splitlines() if l.strip()]
-        return {"backups": lines, "ok": proc.returncode == 0}
+        names = [l for l in proc.stdout.splitlines() if l.strip() and is_backup_name(l)]
+        return {"backups": names, "ok": proc.returncode == 0,
+                "targets": backup_targets(names, restorable)}
     except Exception as e:
         return {"error": str(e), "backups": []}
 
@@ -188,10 +294,7 @@ def restore_backup(backup, target):
     repo = pathlib.Path(__file__).resolve().parents[1]
     script = repo / "scripts" / "rollback.sh"
     try:
-        proc = subprocess.run(
-            ["bash", str(script), "--restore", backup, target],
-            capture_output=True, text=True, timeout=120,
-        )
+        proc = _capture(["bash", str(script), "--restore", backup, target], 120)
         return {
             "ok": proc.returncode == 0,
             "returncode": proc.returncode,

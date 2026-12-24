@@ -86,9 +86,10 @@ def test_backend_client_reads_the_run_output_from_an_offset():
     asked = []
 
     class Iface:
-        """Stands in for the dbus-next proxy."""
+        """Stands in for the dbus-next proxy, which takes the message flags
+        as a keyword (test_polkit_interaction.py binds which ones)."""
 
-        async def call_run_output(self, offset):
+        async def call_run_output(self, offset, flags=None):
             asked.append(offset)
             return json.dumps(doc)
 

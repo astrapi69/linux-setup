@@ -49,10 +49,16 @@ a security issue, please report it responsibly.
   `SetSettings`) ask for `org.astrapi.linux-setup.manage`. Both are
   `auth_admin_keep`, and an authorization for manage holds for read as well
   (`org.freedesktop.policykit.imply`); one for read does not hold for manage.
+  polkit may ask for a password only when the call's D-Bus message carries
+  `ALLOW_INTERACTIVE_AUTHORIZATION`, which the GUI sets on the calls a person
+  starts; any other call is served while the authorization is kept and
+  refused at once otherwise.
 - **Run output**: the daemon's `RunOutput` (issue #221) answers only the
   connection that started a run, known by the unique name the bus gives it
-  and never gives to another connection, with what that run has written to
-  its log; any other caller gets the answer of a caller without a run and
+  and never gives to another connection, with what that run has written
+  (the run's log, or for a check, the preview and a restore the script's
+  output, kept in memory, at most 256 KiB per run, until the caller's next
+  run); any other caller gets the answer of a caller without a run and
   cannot tell whether a run is in progress. It asks polkit for nothing: the
   caller's authorization for the run covers the run's output, which the
   run's reply returns anyway, and a check on every poll would run into the
