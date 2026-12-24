@@ -55,6 +55,15 @@ the CI workflow run it; do not set `GITHUB_ACTIONS` by hand on a machine you
 use. A new bats test that needs `sudo`, runs a repository script as root or
 writes outside its own temporary directory must start with the same guard line.
 
+A pull request that changes only Markdown files (`*.md`) does not wait for the
+root tests: its bats job runs only the bats files that read documentation,
+which are the ones that name `docs/` or the path of a Markdown file
+(`tests/select-bats-files.sh` makes the choice and prints the reason into the
+job's log). The python tests and the other jobs run as always, and the push
+to `develop` after the merge runs the whole bats suite. A bats test that
+reads a page of this documentation therefore names the page by its path
+below `docs/`.
+
 ## GUI development
 
 - Entry point: `gui/app.py` (`linux-setup-gui` script from `pyproject.toml`)
