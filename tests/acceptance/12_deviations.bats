@@ -15,7 +15,7 @@ setup_file() {
   acc_init
   # The limit of each case in seconds (bats 1.8.0 and later): quick
   # audits, fixes and one harden.
-  export BATS_TEST_TIMEOUT=5400
+  export BATS_TEST_TIMEOUT=3600
 }
 
 setup() {

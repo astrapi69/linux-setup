@@ -19,8 +19,9 @@ setup_file() {
   load helpers
   acceptance_guard
   acc_init
-  # The limit of each case in seconds (bats 1.8.0 and later): a harden.
-  export BATS_TEST_TIMEOUT=3900
+  # The limit of each case in seconds (bats 1.8.0 and later): a harden
+  # (ACC_LIMIT_HARDEN) and the snapshots around it.
+  export BATS_TEST_TIMEOUT=2800
 }
 
 setup() {

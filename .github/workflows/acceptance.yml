@@ -75,16 +75,18 @@ defaults:
   run:
     shell: bash
 
-# Job limits: about twice the time measured on the full image in run
-# 51579897053 (server 48 min, minimal 2 min; the desktop jobs were
-# cancelled after 54 min, each in an AIDE baseline), to be set to twice the
-# time measured on the smaller image once a run has measured it. Each case
-# has its own, shorter limit (tests/acceptance/README.md, "Limits").
+# Job limits: about twice the time measured on the smaller image in run
+# 51589616100 (desktop-2404 20.5 min for 00 to 07, server 18.7 min,
+# minimal 5.5 min, desktop-2204 28.4 min). desktop-2404 and quickstart-2404
+# run files that run did not have; their limits hold an estimate (about 45
+# more minutes each, a harden in 12 and 15 and in the Quick Start's step 3
+# among them) until a run has measured them. Each case has its own,
+# shorter limit (tests/acceptance/README.md, "Limits").
 jobs:
   desktop-2404:
     name: desktop on ubuntu-24.04 (the full way)
     runs-on: ubuntu-24.04
-    timeout-minutes: 210
+    timeout-minutes: 130
     env:
       ACCEPTANCE_PROFILE: desktop
     steps:
@@ -158,7 +160,7 @@ jobs:
   server-2404:
     name: server on ubuntu-24.04 (what makes the profile differ)
     runs-on: ubuntu-24.04
-    timeout-minutes: 100
+    timeout-minutes: 40
     env:
       ACCEPTANCE_PROFILE: server
     steps:
@@ -195,7 +197,7 @@ jobs:
   minimal-2404:
     name: minimal on ubuntu-24.04 (what makes the profile differ)
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 12
     env:
       ACCEPTANCE_PROFILE: minimal
     steps:
@@ -231,7 +233,7 @@ jobs:
   desktop-2204:
     name: desktop on ubuntu-22.04 (harden, audit, baseline)
     runs-on: ubuntu-22.04
-    timeout-minutes: 150
+    timeout-minutes: 60
     env:
       ACCEPTANCE_PROFILE: desktop
     steps:
@@ -267,7 +269,7 @@ jobs:
   quickstart-2404:
     name: Quick Start on ubuntu-24.04 (every command as written)
     runs-on: ubuntu-24.04
-    timeout-minutes: 150
+    timeout-minutes: 90
     env:
       ACCEPTANCE_PROFILE: desktop
     steps:

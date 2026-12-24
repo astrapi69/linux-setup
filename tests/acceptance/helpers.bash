@@ -61,13 +61,14 @@ acc_join() {
 #                unit start). The case's own limit is BATS_TEST_TIMEOUT,
 #                set in setup_file (bats 1.8.0 and later; Ubuntu 22.04
 #                installs bats 1.2.1, which has none, so these limits are
-#                the ones that hold there).
+#                the ones that hold there). Harden: about twice the slowest
+#                harden of run 51589616100 (1240.2 s, desktop on 22.04).
 acc_init() {
   REPO_ROOT="$(cd "$BATS_TEST_DIRNAME/../.." && pwd)"
   ACC_DIR="${RUNNER_TEMP:?}/acceptance"
   ACC_PROFILE="${ACCEPTANCE_PROFILE:-desktop}"
   ACC_DRIVE="$REPO_ROOT/tests/acceptance/drive.py"
-  ACC_LIMIT_HARDEN=3600
+  ACC_LIMIT_HARDEN=2500
   ACC_LIMIT_AUDIT=1800
   ACC_LIMIT_SHORT=300
   # The second host of AC-1.2: a network namespace on a veth link.

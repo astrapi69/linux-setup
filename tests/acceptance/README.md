@@ -51,8 +51,10 @@ Before its first case each job removes the biggest toolchains the runner image
 ships below `/usr` and `/opt` (Android SDK, .NET, the tool cache and others, a
 directory a package owns is kept): a fresh Ubuntu has none of them, and AIDE,
 which watches both trees, hashed 1,051,316 entries in 2686 s for one baseline
-on the full image (run 51579897053, server job). The number of files below
-`/usr` and `/opt` before and after is in each job's step summary.
+on the full image (run 51579897053, server job). After the removal it took
+340,867 to 447,225 entries and 507.5 s to 1145.5 s (run 51589616100, the
+three jobs with AIDE). The number of files below `/usr` and `/opt` before
+and after is in each job's step summary.
 
 The workflow installs the run's own tools: bats before the first case (every
 case runs in it, so this order cannot be changed; its `apt-get update` also
@@ -63,13 +65,17 @@ steps of phases 1 to 3. Everything the product needs comes from the
 product's own documented steps.
 
 Limits: every call of the product that can wait runs under `timeout(1)`
-(harden 3600 s, audit 1800 s, a plan or a unit start 300 s; for a call through
-`sudo`, `timeout` runs as root between `sudo` and `bash`, so that it ends the
-whole run), and every case file sets `BATS_TEST_TIMEOUT` in `setup_file`, the
+(harden 2500 s, about twice the slowest harden measured, 1240.2 s on 22.04 in
+run 51589616100; audit, `poetry install` and the compliance scan 1800 s; a
+plan, a fix, a restore or a unit start 300 s; for a call through `sudo`,
+`timeout` runs as root between `sudo` and `bash`, so that it ends the whole
+run; the opt-in installers call `sudo` themselves, so their limit is the
+case's), and every case file sets `BATS_TEST_TIMEOUT` in `setup_file`, the
 latest place where a change still counts (bats-core docs, "Special variables";
 the variable came with bats 1.8.0, CHANGELOG). Ubuntu 24.04 installs bats
 1.10.0, Ubuntu 22.04 bats 1.2.1 (measured, step summary), which has no such
-variable: there the `timeout` limits hold.
+variable: there the `timeout` limits hold. Each job's `timeout-minutes` is
+about twice the job's measured time (the workflow says which are estimates).
 
 Assumptions, each where the wiki leaves a choice:
 
