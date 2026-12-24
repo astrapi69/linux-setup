@@ -1,10 +1,12 @@
 #!/usr/bin/env bats
 # The default policies install-ufw.sh gives ufw with UFW_ENABLE=true:
-# UFW_DEFAULT_IN and UFW_DEFAULT_OUT, each passed as `ufw --force default
-# <policy>`. ufw takes a policy without a third word for the incoming
-# direction (ufw 0.36.2, src/parser.py, UFWCommandDefault.parse: direction
-# is "incoming" unless argv names one), and takes deny, allow or reject in
-# any case, nothing else.
+# UFW_DEFAULT_IN for the incoming direction and UFW_DEFAULT_OUT for the
+# outgoing one, each call naming its direction. ufw takes a policy without a
+# third word for the incoming direction (ufw 0.36.2, src/parser.py,
+# UFWCommandDefault.parse: direction is "incoming" unless argv names one),
+# and takes deny, allow or reject in any case, nothing else; the script
+# checks both values against these words before it installs or changes
+# anything, and passes them on in lower case.
 #
 # install-ufw.sh runs from scripts/ (it sources ./init_scripts.sh). Here it
 # runs as root on the disposable CI runner, skipped everywhere else, with a
@@ -46,25 +48,44 @@ default_calls() {
   grep '^ufw .*default' "$CALLS" || true
 }
 
-# PIN: the two calls name no direction.
-@test "install-ufw.sh gives each default policy without a direction" {
+# <variable> <value>: the run stopped with one line on stderr that names
+# the variable and the value, before any call of ufw, and before the script
+# asked dpkg whether ufw is installed.
+stopped_before_any_change() {
+  [ "$status" -ne 0 ]
+  [ "$(wc -l < "$STUB/stderr")" -eq 1 ]
+  grep -q "$1" "$STUB/stderr"
+  grep -q "$2" "$STUB/stderr"
+  run grep -E '^(ufw|dpkg) ' "$CALLS"
+  [ "$status" -ne 0 ]
+}
+
+@test "install-ufw.sh names the direction of each default policy" {
   run_ufw_installer UFW_ENABLE=true
   [ "$status" -eq 0 ]
-  [ "$(default_calls)" = "$(printf '%s\n' 'ufw --force default deny' 'ufw --force default allow')" ]
+  [ "$(default_calls)" = "$(printf '%s\n' 'ufw --force default deny incoming' 'ufw --force default allow outgoing')" ]
 }
 
-# PIN: the values given are passed as they are, without a direction.
-@test "install-ufw.sh passes the policies it is given without a direction" {
+@test "install-ufw.sh gives the policies it is given each with its direction" {
   run_ufw_installer UFW_ENABLE=true UFW_DEFAULT_IN=reject UFW_DEFAULT_OUT=deny
   [ "$status" -eq 0 ]
-  [ "$(default_calls)" = "$(printf '%s\n' 'ufw --force default reject' 'ufw --force default deny')" ]
+  [ "$(default_calls)" = "$(printf '%s\n' 'ufw --force default reject incoming' 'ufw --force default deny outgoing')" ]
 }
 
-# PIN: a value that is not a policy word reaches ufw.
-@test "install-ufw.sh passes a value that is not a policy word to ufw" {
-  run_ufw_installer UFW_ENABLE=true UFW_DEFAULT_IN=permit
+@test "install-ufw.sh takes a policy word in any case and passes it in lower case" {
+  run_ufw_installer UFW_ENABLE=true UFW_DEFAULT_IN=DENY UFW_DEFAULT_OUT=Allow
   [ "$status" -eq 0 ]
-  grep -qx 'ufw --force default permit' "$CALLS"
+  [ "$(default_calls)" = "$(printf '%s\n' 'ufw --force default deny incoming' 'ufw --force default allow outgoing')" ]
+}
+
+@test "install-ufw.sh stops before any ufw call when UFW_DEFAULT_IN is not deny, allow or reject" {
+  run_ufw_installer UFW_ENABLE=true UFW_DEFAULT_IN=permit
+  stopped_before_any_change UFW_DEFAULT_IN permit
+}
+
+@test "install-ufw.sh stops before any ufw call when UFW_DEFAULT_OUT is not deny, allow or reject" {
+  run_ufw_installer UFW_ENABLE=true UFW_DEFAULT_OUT=accept
+  stopped_before_any_change UFW_DEFAULT_OUT accept
 }
 
 @test "install-ufw.sh without UFW_ENABLE runs no ufw, whatever the policies say" {
