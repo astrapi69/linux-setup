@@ -435,14 +435,17 @@ def test_a_match_block_on_another_criterion_is_cannot_tell(tmp_path, keys, text,
 
 
 def test_a_match_block_in_an_included_file(tmp_path, keys):
+    """Include lines nest, and a relative name is below the directory of
+    sshd_config also in an included file (servconf.c prefixes SSHDIR, not
+    the directory of the including file)."""
     m = Machine(tmp_path)
     m.add_key(keys["ed25519"])
     included = m.sshd_config.parent / "sshd_config.d"
     included.mkdir()
     (included / "10-plain.conf").write_text("X11Forwarding no\n", encoding="utf-8")
     (included / "50-local.conf").write_text("Include deeper/*.conf\n", encoding="utf-8")
-    (included / "deeper").mkdir()
-    deep = included / "deeper" / "port.conf"
+    (m.sshd_config.parent / "deeper").mkdir()
+    deep = m.sshd_config.parent / "deeper" / "port.conf"
     deep.write_text("Match LocalPort 2222\n", encoding="utf-8")
     m.sshd_config.write_text("Include sshd_config.d/*.conf\n", encoding="utf-8")
     rc, out, _ = m.run(USER)
