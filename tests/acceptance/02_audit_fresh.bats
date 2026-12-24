@@ -2,7 +2,7 @@
 # AC-2.2: audit on the fresh machine. The command as the CLI reference
 # writes it (sudo bash scripts/provision-security.sh audit), from the clone.
 # What the fresh image lacks is measured with the system's own tools
-# (ufw, sysctl, dpkg-query) and must come back as findings.
+# (ufw, sysctl, dpkg-query, sshd -T) and must come back as findings.
 
 setup_file() {
   load helpers
@@ -55,7 +55,7 @@ setup() {
       expected+=("sysctl.$key")
     fi
   done < "$REPO_ROOT/security/config/sysctl-hardening.conf"
-  # The SSH part of this criterion is open (README, AC-2.2 (SSH)).
+  # The SSH part is the next case.
   # Packages harden installs and the image does not have.
   for p in lynis rkhunter chkrootkit fail2ban auditd; do
     if ! acc_pkg_installed "$p"; then
@@ -68,6 +68,41 @@ setup() {
   local missing=0
   for p in "${expected[@]}"; do
     if ! grep -qxF -- "$p" "$ACC_DIR/state/audit-fresh.ids"; then
+      echo "the fresh audit does not name $p" >&2
+      missing=$((missing + 1))
+    fi
+  done
+  [ "$missing" -eq 0 ]
+}
+
+@test "AC-2.2: the fresh audit names the SSH baseline gaps that sshd -T shows" {
+  local json expected=() pair want got p missing=0
+  json="$(cat "$ACC_DIR/state/audit-fresh.json.path")"
+  [ -n "$json" ]
+  acc_finding_ids "$json" | sort -u > "$ACC_DIR/state/audit-fresh-ssh.ids"
+  command -v sshd
+  # sshd -T needs the privilege separation directory that the ssh unit
+  # makes when it starts; made here after the audit, for this measurement,
+  # so that it does not change what the audit saw.
+  if ! sudo test -d /run/sshd; then
+    sudo install -d -m 0755 -o root -g root /run/sshd
+    acc_note "- AC-2.2 (SSH): /run/sshd did not exist when the fresh audit ran"
+  fi
+  for pair in "permitrootlogin no" "passwordauthentication no" "maxauthtries 3" "x11forwarding no"; do
+    want="${pair#* }"
+    got="$(acc_sshd_option "${pair%% *}")"
+    if [[ "$got" != "$want" ]]; then
+      if [[ "${pair%% *}" == passwordauthentication ]]; then
+        expected+=(ssh.password_auth_enabled)
+      else
+        expected+=("ssh.${pair%% *}")
+      fi
+    fi
+  done
+  printf 'expected: %s\n' "${expected[*]:-none}"
+  [ "${#expected[@]}" -gt 0 ]
+  for p in "${expected[@]}"; do
+    if ! grep -qxF -- "$p" "$ACC_DIR/state/audit-fresh-ssh.ids"; then
       echo "the fresh audit does not name $p" >&2
       missing=$((missing + 1))
     fi
