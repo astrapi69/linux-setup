@@ -6,13 +6,16 @@
 |------------|----------|
 | `audit [--profile P] [--quick]` | Read-only checks + Lynis + chkrootkit (left out with `--quick`) + process snapshot + report |
 | `plan [--profile P] [--json]` | Read-only preview of what harden would do (no root) |
-| `harden [--profile P] [--yes]` | Provision the baseline; interactive consent unless `--yes`/non-TTY |
+| `harden [--profile P] [--yes]` | Provision the baseline; interactive consent unless `--yes`, without a terminal only with `--yes` |
 | `fix <id> [--yes]` | Targeted fix (e.g. `ssh.password_auth_enabled`, `firewall.disabled`) |
 | `processes [--json]` | Process snapshot check (suspicious executables, listeners, …) |
 | `compliance [--profile ID] [--json]` | OpenSCAP CIS/STIG scan (opt-in) |
 | `rollback list` / `rollback restore BACKUP TARGET` | Config backups |
 | `config list/get/set` | User-level settings |
 | `latest` | Last run state (JSON) |
+
+`audit`, `harden`, `fix` and `rollback` run the scripts directly, not through
+the D-Bus daemon, and need root.
 
 ## Core scripts (`scripts/`)
 
@@ -37,8 +40,9 @@ sudo bash scripts/provision-security.sh harden --profile server
 sudo bash scripts/provision-security.sh fix --fix firewall.disabled
 ```
 
-`audit` is truly read-only (checks + Lynis + chkrootkit + process snapshot +
-report); `--quick` gives it one meaning: the audit leaves the chkrootkit run
+`audit` changes no configuration (checks + Lynis + chkrootkit + process
+snapshot + report); it writes its log, JSON and report, and installs `jq`
+first when `jq` is missing. `--quick` gives it one meaning: the audit leaves the chkrootkit run
 out. `harden` provisions and runs no scanner; a repeated harden skips the
 setup steps whose effect is still fresh, see
 [What harden skips, and what always runs fresh](Hardening-Guide.md#what-harden-skips-and-what-always-runs-fresh).
@@ -49,14 +53,15 @@ setup steps whose effect is still fresh, see
 | Report | Path |
 |--------|------|
 | Provision run | `/var/log/linux-setup/provision-security_*.json` |
-| Verification | `~/tmp/linux_setup_security_report.json` |
+| Verification | `~/tmp/linux_setup_security_report.json`; `verify-security.sh` run as root (the daily timer): `/var/lib/linux-setup/reports/security_report.json` |
 | Process check | `~/tmp/linux_setup_processes_report.json` |
-| AIDE check | `~/tmp/linux_setup_aide_report.json` |
+| AIDE check | `~/tmp/linux_setup_aide_report.json`; run as root (the weekly timer): `/var/lib/linux-setup/reports/aide_report.json` |
 | Compliance | `~/tmp/linux_setup_compliance_report.json` |
 | Backend state | `/var/lib/linux-setup/state/latest.json` |
 
 All findings share the schema `id`, `title`, `severity`, `status`, `source`
-(sources: lynis, processes, ufw, sysctl, ssh, updates, apparmor, usbguard, aide, openscap, scan).
+(sources: lynis, processes, ufw, sysctl, ssh, updates, apparmor, usbguard, aide, openscap, scan,
+services, packages, auditd, baseline).
 
 ## Fixable findings (issue #128)
 
@@ -69,9 +74,14 @@ Fixes", CLI `fix <id>`); all others are informational:
 
 ## Consent on the CLI (issue #86)
 
-- `plan` is the read-only preview.
+- `plan` is the read-only preview; it exits with code 1 when the preview
+  failed (the error goes to stderr, `--json` still prints the document).
 - `harden`/`fix` on interactive terminals show the plan and ask confirmation
-  before applying; `--yes` skips for automation, non-TTY runs proceed.
+  before applying; `--yes` skips the prompt for automation. Without a
+  terminal on standard input (a pipe, cron, a systemd unit) and without
+  `--yes` they apply nothing and exit with code 2.
+- When the preview of `harden` failed, the error goes to stderr, nothing is
+  asked or applied, and the exit code is 1.
 - After the run an outcome report is printed before the JSON meta.
 
 ➡️ For GUI usage, see [🖥️ GUI Dashboard (Qt)](GUI-Dashboard-(Qt).md)
@@ -80,22 +90,25 @@ Fixes", CLI `fix <id>`); all others are informational:
 
 ## Capability matrix (issue #78)
 
-Every capability is reachable from CLI, GUI and TUI:
+Which interface reaches which capability (a dash: not offered there):
 
 | Capability | CLI (`linux-setup …`) | GUI | TUI |
 |------------|----------------------|-----|-----|
-| Audit | `audit [--quick]` | Run Quick Audit | verify |
+| Audit | `audit [--quick]` | Run Full Audit, Run Quick Audit (`--quick`) | verify (the baseline verification only, no Lynis or chkrootkit) |
 | Preview / plan | `plan [--json]` | shown before Apply | — (read-only, CLI) |
-| Harden | `harden [--yes]` | Apply All Safe Fixes (consent) | apply / install |
-| Targeted fix | `fix <id> [--yes]` | Apply Fix per finding (consent) | apply |
+| Harden | `harden [--yes]` | Apply All Safe Fixes (consent) | install runs `install-security.sh`, a smaller stack (no sysctl or SSH baseline, no AIDE, no daemon) |
+| Targeted fix | `fix <id> [--yes]` | Apply Fix per finding (consent) | none; apply installs the missing packages and enables and starts the stopped services that the verification JSON names |
 | Process check | `processes [--json]` | Check Processes | processes |
 | AIDE check | via `check-aide.sh` | AIDE Check | — (weekly timer) |
 | Compliance scan | `compliance [--json]` | Compliance Scan | compliance |
 | Rollback | `rollback list / restore` | Backups browser (consent) | rollback (list) |
 | Settings | `config list/get/set` | Settings dialog | — |
-| Latest report | `latest` | loads on start | summary |
+| Latest report | `latest` | loads on start | summary (of the last verification JSON, not of the last run) |
 
-Root changes always require preview + explicit consent + polkit (#86).
+Root changes from the GUI go through the daemon: the GUI asks for explicit
+consent, the daemon requires polkit, and `Harden` also needs the preview of
+its plan (#86). The CLI and the scripts do not go through the daemon or
+polkit; they make root changes only when they run as root.
 
 ---
 
