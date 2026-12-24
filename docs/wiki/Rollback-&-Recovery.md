@@ -132,7 +132,10 @@ backup of another file, a target that is a link) is refused: nothing is
 copied, one line on stderr says why, and the command exits with 2.
 
 Restoring an `sshd_config` validates with `sshd -t` first: on failure the
-previous state is kept and the command exits non-zero; on success the SSH
+previous state is kept and the command exits non-zero. `sshd -t` needs the
+directory `/run/sshd`, which the SSH service creates when it starts: when
+it is missing, the restore creates it first (owner root, mode 0755), as
+harden does, and never removes it. On success the SSH
 unit the host has, `ssh.service` or `sshd.service`, is reloaded where it
 runs. Where neither runs, nothing is reloaded and sshd reads the restored
 file when it starts. A reload that fails makes the command exit 1 and

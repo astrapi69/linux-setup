@@ -130,7 +130,12 @@ restore_sshd() {
   printf 'from-backup\n' > "$STUB/backups/sshd_config_2026-01-01_000000"
   printf '#!/usr/bin/env bash\necho "sshd $*" >> "%s"\nexit 0\n' "$CALLS" > "$STUB/sshd"
   chmod +x "$STUB/sshd"
+  # The runtime directory sshd -t needs is there, so the restore creates
+  # none (ensure_sshd_runtime_dir, common.sh; sshd_config_readable.bats has
+  # the cases where it is missing).
+  mkdir -p "$STUB/run/sshd"
   run env PATH="$STUB:$PATH" LS_BACKUP_DIR="$STUB/backups" LS_RESTORE_ROOT="$STUB/root" \
+    LS_SSHD_RUNTIME_DIR="$STUB/run/sshd" \
     bash "$REPO_ROOT/scripts/rollback.sh" --restore sshd_config_2026-01-01_000000 "$TARGET"
 }
 

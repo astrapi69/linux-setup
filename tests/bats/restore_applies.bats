@@ -15,7 +15,10 @@ setup() {
   BACKUPS="$FIXTURE/backups"
   STUB="$FIXTURE/bin"
   CALLS="$FIXTURE/calls.log"
-  mkdir -p "$STUB" "$BACKUPS"
+  # The runtime directory sshd -t needs is there, so a restore of
+  # sshd_config creates none (ensure_sshd_runtime_dir, common.sh).
+  RUNDIR="$FIXTURE/run/sshd"
+  mkdir -p "$STUB" "$BACKUPS" "$RUNDIR"
   : > "$CALLS"
   # Each stub logs its call and the content of the file it is told to apply
   # at that moment ($TARGET_FILE), so the order "copy, then apply" shows.
@@ -46,7 +49,7 @@ restore() {
   printf 'broken\n' > "$target"
   TARGET_FILE="$target"
   run env PATH="$STUB:$PATH" TARGET_FILE="$target" LS_BACKUP_DIR="$BACKUPS" \
-    LS_RESTORE_ROOT="$FIXTURE" \
+    LS_RESTORE_ROOT="$FIXTURE" LS_SSHD_RUNTIME_DIR="$RUNDIR" \
     bash "$REPO_ROOT/scripts/rollback.sh" --restore "$name" "$target"
 }
 

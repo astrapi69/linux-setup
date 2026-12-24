@@ -486,7 +486,8 @@ sshd_effective_config() {
 # (RuntimeDirectory=sshd and RuntimeDirectoryMode=0755 in ssh.service, and
 # check_privsep_dir in /etc/init.d/ssh, of openssh-server). So a validation
 # judges the configuration, not whether the service runs. For the modes
-# that change the system (harden and the fixes), as root. Whatever is at
+# that change the system (harden and the fixes) and the restore of an SSH
+# file (rollback.sh), as root. Whatever is at
 # the path already stays as it is, and the directory is never removed: a
 # running sshd needs it for every new connection. Nothing to do without an
 # SSH server. LS_SSHD_RUNTIME_DIR is the test seam for the path; sshd itself

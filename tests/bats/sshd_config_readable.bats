@@ -1,5 +1,6 @@
 #!/usr/bin/env bats
-# harden and the fixes on a machine where the SSH service has not run yet.
+# harden, the fixes and the rollback on a machine where the SSH service has
+# not run yet.
 #
 # sshd -t and sshd -T accept the configuration only when the privilege
 # separation directory exists (sshd.c, OpenSSH 9.6p1, lines 1981-1998);
@@ -13,7 +14,8 @@
 # -G fails as in an sshd older than OpenSSH 9.3, which does not have it.
 # Each call is logged with dir=yes or dir=no.
 #
-# harden and the fixes create the directory before they ask sshd
+# harden, the fixes and the restore of an sshd_config (rollback.sh) create
+# the directory before they ask sshd
 # (ensure_sshd_runtime_dir, common.sh; the runs pass LS_SSHD_RUNTIME_DIR,
 # its test seam), so sshd -t judges the configuration and the port of the
 # SSH server comes from it. When sshd prints no configuration at all, the
@@ -218,15 +220,22 @@ restore_sshd_config() {
     bash "$REPO_ROOT/scripts/rollback.sh" --restore sshd_config_2026-01-01_000000 "$RESTORED"
 }
 
-@test "PIN: a restore of sshd_config where the directory is missing fails sshd -t and puts the file back" {
+@test "a restore of sshd_config creates the missing directory before sshd -t" {
   restore_sshd_config
-  [ "$status" -eq 1 ]
-  [[ "$output" == *"sshd -t validation failed; reverting restore"* ]]
-  [ ! -e "$RUNDIR" ]
-  [ "$(first_call '^sshd ')" = "sshd -t dir=no" ]
-  [ "$(cat "$RESTORED")" = "current" ]
-  run grep "^systemctl reload" "$CALLS"
-  [ "$status" -ne 0 ]
+  [ "$status" -eq 0 ]
+  [ "$(sudo stat -c '%U %G %a' "$RUNDIR")" = "root root 755" ]
+  [ "$(first_call '^sshd ')" = "sshd -t dir=yes" ]
+  [ "$(cat "$RESTORED")" = "from-backup" ]
+  run grep -x "systemctl reload ssh.service" "$CALLS"
+  [ "$status" -eq 0 ]
+}
+
+@test "a restore of sshd_config leaves a directory that is there as it is" {
+  sudo install -d -m 0700 -o root -g root "$RUNDIR"
+  restore_sshd_config
+  [ "$status" -eq 0 ]
+  [ "$(sudo stat -c '%U %G %a' "$RUNDIR")" = "root root 700" ]
+  [[ "$output" != *"Created"* ]]
 }
 
 @test "the firewall fix creates the missing directory and allows the port the configuration names" {
