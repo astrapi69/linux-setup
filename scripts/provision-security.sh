@@ -611,6 +611,24 @@ align_ufw_sysctl() {
   rm -f -- "$tmp"
 }
 
+# Load the sysctl files (sysctl --system). sysctl ends with 1 when it
+# cannot write a value it read, an unknown key aside (procps-ng,
+# src/sysctl.c: --system sets IgnoreError, which passes over ENOENT only),
+# for example on a read-only /proc/sys. Then the kernel does not run with
+# the baseline: a warning and the finding sysctl.baseline_not_applied, once
+# per run, and the run goes on, as after a failed reload of Fail2ban.
+SYSCTL_NOT_APPLIED=false
+load_sysctl_files() {
+  if sysctl --system; then
+    return 0
+  fi
+  warn "sysctl --system failed; values of the sysctl baseline may not be in effect"
+  if [[ "$SYSCTL_NOT_APPLIED" != "true" ]]; then
+    SYSCTL_NOT_APPLIED=true
+    json_append "findings" '{"id":"sysctl.baseline_not_applied","title":"The sysctl baseline is installed, but sysctl --system failed: values of it may not be in effect","severity":"medium","status":"unfixed","source":"sysctl"}'
+  fi
+}
+
 # record_aide_renewal <mark> - say in the run's findings what a renewal of
 # the AIDE baseline accepted. install-aide.sh --renew writes what the check
 # found against the old baseline to its pre-renewal report; a report older
@@ -810,7 +828,7 @@ EOF
     log "Installing sysctl hardening baseline"
     backup_config_if_changed /etc/sysctl.d/99-linux-setup.conf "${CFG_DIR}/sysctl-hardening.conf"
     install -C -D -m 0644 -o root -g root "${CFG_DIR}/sysctl-hardening.conf" /etc/sysctl.d/99-linux-setup.conf
-    sysctl --system || true
+    load_sysctl_files
   fi
 
   # SSH baseline drop-in (issue #66; follows dev-sec ssh-hardening, see #74)
@@ -891,7 +909,7 @@ EOF
   # (ufw-init-functions, ufw_start), so it does not read the aligned file
   # then. Apply the baseline again so the live values are the baseline's.
   if [[ "$UFW_SYSCTL_ALIGNED" == "true" ]]; then
-    sysctl --system || true
+    load_sysctl_files
   fi
   record_ufw_state
 
