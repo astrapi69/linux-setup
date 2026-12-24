@@ -51,6 +51,7 @@ jobs:
       - name: Install bats
         run: sudo apt-get update && sudo apt-get install -y bats
       - name: Select the bats files
+        id: select
         env:
           EVENT_NAME: ${{ github.event_name }}
           PART_INDEX: ${{ strategy.job-index }}
@@ -66,6 +67,9 @@ jobs:
             bash tests/select-bats-files.sh > "$RUNNER_TEMP/bats-selection"
           fi
           cat "$RUNNER_TEMP/bats-selection"
+          if [ "$(cat "$RUNNER_TEMP/bats-selection")" = "tests/bats" ]; then
+            echo "whole-suite=true" >> "$GITHUB_OUTPUT"
+          fi
           # This job's share of them.
           bash tests/split-bats-files.sh "$((PART_INDEX + 1))" "$PARTS" \
             < "$RUNNER_TEMP/bats-selection" > "$RUNNER_TEMP/bats-files"
@@ -78,6 +82,29 @@ jobs:
             exit 0
           fi
           bats "${files[@]}"
+      - name: Check the AIDE configuration with aide itself
+        # Once per run of the whole suite: in the first part, after its files.
+        if: strategy.job-index == 0 && steps.select.outputs.whole-suite == 'true'
+        run: |
+          # One case needs the real aide and is skipped in the suite above,
+          # where aide is not installed. It is installed only here, after
+          # this part's files: the root tests run harden with a stand-in apt,
+          # and with a real aide in PATH each of those runs would go on to
+          # initialise an AIDE database, a scan of the runner's file system
+          # (scripts/install-aide.sh). Without the recommended packages, so
+          # that no mail server comes with it.
+          sudo apt-get install -y --no-install-recommends aide
+          dpkg-query -W aide
+          if ! bats tests/bats/aide019_compat.bats > "$RUNNER_TEMP/aide.tap"; then
+            cat "$RUNNER_TEMP/aide.tap"
+            exit 1
+          fi
+          cat "$RUNNER_TEMP/aide.tap"
+          # A case that still skips would make this step say nothing.
+          if grep -q '# skip' "$RUNNER_TEMP/aide.tap"; then
+            echo "A case of aide019_compat.bats was skipped although aide is installed."
+            exit 1
+          fi
 
   # The branch protection of develop and main requires the check of this
   # name. It answers for all parts: it runs whatever became of them, and it
