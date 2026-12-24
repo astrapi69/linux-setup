@@ -21,7 +21,7 @@ What it does (idempotent; backs up the config files listed in [Rollback & Recove
   * `security/config/fail2ban/jail.local` → `/etc/fail2ban/jail.d/linux-setup.local`
   * `security/config/audit.rules` → `/etc/audit/rules.d/linux-setup.rules`
   * `security/config/sysctl-hardening.conf` → `/etc/sysctl.d/99-linux-setup.conf` (applied via `sysctl --system`)
-  * `security/config/ssh/00-linux-setup.conf` → `/etc/ssh/sshd_config.d/00-linux-setup.conf` (validated with `sshd -t` before reload; only when the invoking user can log in over SSH with a key, `scripts/check-ssh-key-login.sh`, otherwise SSH is left as it is and the run reports `ssh.baseline_not_applied`)
+  * `security/config/ssh/00-linux-setup.conf` → `/etc/ssh/sshd_config.d/00-linux-setup.conf` (validated with `sshd -t` before reload; only when `scripts/check-ssh-key-login.sh` confirms key login over SSH for the invoking user, otherwise this run does not touch SSH and reports `ssh.baseline_not_applied`; see the SSH baseline in the [Hardening Guide](Hardening-Guide.md) for what the check evaluates)
   * `security/config/falco_rules_local.yaml` → `/etc/falco/falco_rules.local.yaml`
   * `security/config/aide.conf` → `/etc/aide/aide.conf` (+ baseline init)
 * Enables UFW (deny incoming; OpenSSH allowed first; outgoing per profile — server: deny + allowlist)
