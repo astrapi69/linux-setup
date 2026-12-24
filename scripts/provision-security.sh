@@ -704,12 +704,7 @@ EOF
   install -d -m 0750 -o root -g adm "$LOG_DIR"
 
   log "Writing /etc/default/linux-setup"
-  cat >/etc/default/linux-setup <<EOF
-LS_REPO="${REPO_ROOT}"
-LOG_DIR="${LOG_DIR}"
-LS_PROFILE="${PROFILE}"
-EOF
-  chmod 0644 /etc/default/linux-setup
+  write_defaults_file "$REPO_ROOT" "$LOG_DIR" "$PROFILE"
 
   # Fail2ban
   if [[ -f "${CFG_DIR}/fail2ban/jail.local" ]]; then
