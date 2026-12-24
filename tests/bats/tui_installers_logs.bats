@@ -160,9 +160,20 @@ run_tui() {
 }
 
 @test "pinned: the Logs menu calls the daily report weekly" {
-  run_tui logs
+  run_tui logs back
   [ "$status" -eq 0 ]
   grep -qF '[security_report] [Show last weekly security report (if exists)]' "$STUB_CALLS"
+}
+
+@test "pinned: Cancel in the Single, Services or Logs menu ends the TUI with exit code 1" {
+  local entry
+  for entry in single services logs; do
+    : > "$STUB_CALLS"
+    # No answer left: the submenu is cancelled.
+    run_tui "$entry"
+    [ "$status" -eq 1 ] || { echo "$entry: TUI exited $status"; return 1; }
+    [ "$(grep -c -F -- '[--menu]' "$STUB_CALLS")" -eq 2 ] || { echo "$entry:"; cat "$STUB_CALLS"; return 1; }
+  done
 }
 
 @test "pinned: without a report the Logs menu names verify-security.sh, which writes no dated log" {
