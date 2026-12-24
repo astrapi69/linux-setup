@@ -86,3 +86,74 @@ def test_set_settings_applies_the_value(tmp_path, monkeypatch):
     asyncio.run(run())
     assert applied == [("mail.recipient", "a@b.c")]
     assert store.get("mail.recipient") == "a@b.c"
+
+
+def test_pin_a_value_that_could_not_be_applied_is_stored_all_the_same(tmp_path, monkeypatch):
+    # PIN: SetSettings saves the value before it applies it, so a value
+    # whose apply fails (a failed backup included) stays in settings.json,
+    # and the next harden applies it.
+    import asyncio
+
+    from dbus_next.errors import DBusError
+
+    from backend import auth
+
+    path = tmp_path / "sys.json"
+    before = settings.SettingsStore(path, settings.SYSTEM_SCHEMA)
+    before.set("mail.recipient", "old@example.org")
+    before.save()
+    # As in the daemon: each call reads the store anew from its file.
+    monkeypatch.setattr(settings, "system_store",
+                        lambda: settings.SettingsStore(path, settings.SYSTEM_SCHEMA))
+
+    def fails(key, value):
+        raise OSError(f"no backup of {key} could be taken, so it is left as it was")
+
+    monkeypatch.setattr(linux_setupd, "apply_system_setting", fails)
+
+    async def allow(bus, action_id=None):
+        return True
+
+    monkeypatch.setattr(auth, "require_authorization", allow)
+    svc = linux_setupd.LinuxSetupService(bus=None)
+
+    async def run():
+        await svc.SetSettings.__wrapped__(svc, "mail.recipient", '"new@example.org"')
+
+    with pytest.raises(DBusError) as exc:
+        asyncio.run(run())
+    assert exc.value.type == "org.astrapi.LinuxSetup1.Error.ApplyFailed"
+    assert "no backup of mail.recipient could be taken" in exc.value.text
+    stored = settings.SettingsStore(path, settings.SYSTEM_SCHEMA)
+    assert stored.get("mail.recipient") == "new@example.org"
+
+
+def test_pin_a_store_that_cannot_be_saved_stops_before_the_apply(tmp_path, monkeypatch):
+    # PIN: the save comes first, so a save that fails raises its own error
+    # and nothing is applied.
+    import asyncio
+
+    from backend import auth
+
+    store = settings.SettingsStore(tmp_path / "sys.json", settings.SYSTEM_SCHEMA)
+
+    def save():
+        raise OSError("settings.json cannot be written")
+
+    monkeypatch.setattr(store, "save", save)
+    monkeypatch.setattr(settings, "system_store", lambda: store)
+    applied = []
+    monkeypatch.setattr(linux_setupd, "apply_system_setting", lambda k, v: applied.append((k, v)))
+
+    async def allow(bus, action_id=None):
+        return True
+
+    monkeypatch.setattr(auth, "require_authorization", allow)
+    svc = linux_setupd.LinuxSetupService(bus=None)
+
+    async def run():
+        await svc.SetSettings.__wrapped__(svc, "mail.recipient", '"new@example.org"')
+
+    with pytest.raises(OSError, match="settings.json cannot be written"):
+        asyncio.run(run())
+    assert applied == []

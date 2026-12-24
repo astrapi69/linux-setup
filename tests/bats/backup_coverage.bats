@@ -294,6 +294,27 @@ settings_weekly_with_recipient() {
   [ "$(backup_count override.conf)" -eq 0 ]
 }
 
+@test "PIN: harden with the daily schedule leaves the override a weekly schedule wrote" {
+  # A change of the setting to daily removes the override; harden does not,
+  # so the timer keeps the weekly schedule that settings.json no longer has.
+  printf '{"timer.schedule": "daily-07:00"}' > "$STUB/settings.json"
+  plant /etc/systemd/system/security-check.timer.d/override.conf "$WEEKLY_OVERRIDE"
+  run_harden
+  [ "$(sudo cat /etc/systemd/system/security-check.timer.d/override.conf)" = "$WEEKLY_OVERRIDE" ]
+  [ "$(backup_count override.conf)" -eq 0 ]
+}
+
+@test "PIN: harden writes a changed weekly override without restarting the timer" {
+  # A change of the setting restarts the timer after it writes the
+  # override; harden only reloads systemd.
+  printf '{"timer.schedule": "weekly-sun-03:00"}' > "$STUB/settings.json"
+  plant /etc/systemd/system/security-check.timer.d/override.conf "$OTHER_OVERRIDE"
+  run_harden
+  [ "$(sudo cat /etc/systemd/system/security-check.timer.d/override.conf)" = "$WEEKLY_OVERRIDE" ]
+  run grep -c -x 'systemctl try-restart security-check.timer' "$CALLS"
+  [ "$output" = 0 ]
+}
+
 # --- UFW ------------------------------------------------------------------
 
 @test "harden backs up the UFW files that the firewall step changes" {
