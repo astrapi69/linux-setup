@@ -330,7 +330,13 @@ record_earlier_layout() {
 # run stays in place and in force then, and the plan and the finding say so.
 SSH_DROPIN_SRC="${CFG_DIR}/ssh/00-linux-setup.conf"
 SSH_DROPIN_DST=/etc/ssh/sshd_config.d/00-linux-setup.conf
-SSH_BASELINE_NOTE="Switches off password login and root login over SSH (PasswordAuthentication no, PermitRootLogin no). Key login as a user other than root must work before applying: on a machine reached over SSH only with a password or only as root, applying ends that access."
+# What the check cannot see of the drop-in itself, and what to do about it:
+# one sentence for the plan note, the log of harden and the Hardening Guide
+# (tests/python/test_plan_ssh_note.py binds the guide to it). The values
+# are those of security/config/ssh/00-linux-setup.conf and of the [sshd]
+# jail in security/config/fail2ban/jail.local (findtime from its DEFAULT).
+SSH_SECOND_SESSION_NOTE="The drop-in also allows 3 authentication attempts per connection (MaxAuthTries 3), and the Fail2ban jail of linux-setup bans an address for 24 hours after 3 failed logins within 10 minutes: a client that offers several other keys first can be cut off and banned. Before you close the session you work in, log in again with your key in a second session; reloading sshd leaves open sessions running."
+SSH_BASELINE_NOTE="Switches off password login and root login over SSH (PasswordAuthentication no, PermitRootLogin no). Key login as a user other than root must work before applying: on a machine reached over SSH only with a password or only as root, applying ends that access. ${SSH_SECOND_SESSION_NOTE}"
 SSH_DROPIN_KEPT_NOTE="The drop-in ${SSH_DROPIN_DST} of an earlier run stays in place and in force; harden does not remove it."
 SSH_KEY_LOGIN_LINE=""
 # Seconds the check may take, each time it is asked (LS_SSH_KEY_LOGIN_TIME_LIMIT,
@@ -1004,6 +1010,7 @@ EOF
         install -C -D -m 0644 -o root -g root "${CFG_DIR}/ssh/00-linux-setup.conf" /etc/ssh/sshd_config.d/00-linux-setup.conf
         if sshd -t; then
           systemctl reload sshd || true
+          log "$SSH_SECOND_SESSION_NOTE"
         else
           warn "sshd -t failed with baseline drop-in; removing it again"
           rm -f /etc/ssh/sshd_config.d/00-linux-setup.conf

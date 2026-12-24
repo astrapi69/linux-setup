@@ -101,6 +101,9 @@ give_the_user_a_key() {
 }
 
 DROPIN=/etc/ssh/sshd_config.d/00-linux-setup.conf
+# SSH_SECOND_SESSION_NOTE of provision-security.sh, in the note of the
+# preview and in the log of harden.
+SECOND_SESSION_NOTE="The drop-in also allows 3 authentication attempts per connection (MaxAuthTries 3), and the Fail2ban jail of linux-setup bans an address for 24 hours after 3 failed logins within 10 minutes: a client that offers several other keys first can be cut off and banned. Before you close the session you work in, log in again with your key in a second session; reloading sshd leaves open sessions running."
 
 # Runs provision-security.sh as root with the stubs, through sudo (SUDO_USER
 # names the user who runs the tests) unless the first argument is
@@ -189,6 +192,9 @@ ssh_left_alone() {
   cmp "$REPO_ROOT/security/config/ssh/00-linux-setup.conf" "$DROPIN"
   grep -q "^systemctl reload sshd" "$CALLS"
   [ "$(finding ssh.baseline_not_applied | jq 'length')" -eq 0 ]
+  # The log says what MaxAuthTries and the Fail2ban jail mean, and to log in
+  # again in a second session before closing this one.
+  [[ "$output" == *"$SECOND_SESSION_NOTE"* ]]
 }
 
 @test "harden leaves SSH as it is when the invoking user has no key, and says why" {
@@ -300,7 +306,7 @@ ssh_left_alone() {
   give_the_user_a_key
   plan_as_root
   [ "$(jq -r '.[0].action' <<<"$SSH_ENTRY")" = "create" ]
-  [ "$(jq -r '.[0].note' <<<"$SSH_ENTRY")" = "Switches off password login and root login over SSH (PasswordAuthentication no, PermitRootLogin no). Key login as a user other than root must work before applying: on a machine reached over SSH only with a password or only as root, applying ends that access. Checked for this preview: $USER_NAME can log in over SSH with a key from $KEYS." ]
+  [ "$(jq -r '.[0].note' <<<"$SSH_ENTRY")" = "Switches off password login and root login over SSH (PasswordAuthentication no, PermitRootLogin no). Key login as a user other than root must work before applying: on a machine reached over SSH only with a password or only as root, applying ends that access. $SECOND_SESSION_NOTE Checked for this preview: $USER_NAME can log in over SSH with a key from $KEYS." ]
   [ ! -e "$DROPIN" ]
 }
 
