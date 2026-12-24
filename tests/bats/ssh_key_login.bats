@@ -219,6 +219,87 @@ ssh_left_alone() {
   [[ "$detail" == *"The separate fix for ssh.password_auth_enabled still switches password login off without this check when it is applied."* ]]
 }
 
+# sshd -t refuses the configuration: "always", or "with-the-baseline" only
+# while the drop-in is the baseline. -T answers as in setup.
+sshd_t_refuses() {
+  local refuse
+  case "$1" in
+    always) refuse="true" ;;
+    with-the-baseline) refuse="cmp -s '$REPO_ROOT/security/config/ssh/00-linux-setup.conf' '$DROPIN'" ;;
+  esac
+  cat > "$STUB/sshd" <<EOF
+#!/usr/bin/env bash
+echo "sshd \$*" >> "$CALLS"
+if [ "\$1" = "-t" ] && $refuse; then
+  exit 1
+fi
+if [ "\$1" = "-T" ]; then
+  cat "$BATS_TEST_DIRNAME/fixtures/sshd-T-key-login.txt"
+fi
+exit 0
+EOF
+  chmod +x "$STUB/sshd"
+}
+
+# No reload or restart of sshd in this run.
+sshd_not_reloaded() {
+  run grep -E "^systemctl (reload|restart) (sshd|ssh)" "$CALLS"
+  [ "$status" -ne 0 ]
+}
+
+@test "harden leaves SSH as it is when sshd -t refuses the configuration before the drop-in" {
+  give_the_user_a_key
+  sudo install -D -m 0644 "$STUB/kept.conf" "$DROPIN"
+  sshd_t_refuses always
+  provision harden
+  sudo cmp "$STUB/kept.conf" "$DROPIN"
+  sshd_not_reloaded
+  # One sshd -t, before the drop-in; none after an install.
+  [ "$(grep -c '^sshd -t' "$CALLS")" -eq 1 ]
+  local kept
+  kept="$(finding ssh.baseline_not_applied)"
+  [ "$(jq 'length' <<<"$kept")" -eq 1 ]
+  [ "$(jq -r '.[0].severity' <<<"$kept")" = "high" ]
+  [ "$(jq -r '.[0].status' <<<"$kept")" = "unfixed" ]
+  [ "$(jq -r '.[0].title' <<<"$kept")" = "SSH baseline not applied, SSH left as it was: sshd -t refuses the SSH configuration as it is, before the drop-in. Find what sshd refuses with sudo sshd -t, correct it and run harden again." ]
+  [[ "$(jq -r '.[0].detail' <<<"$kept")" == *"did not reload sshd"* ]]
+}
+
+@test "harden puts back the drop-in that was there when sshd -t refuses the baseline" {
+  give_the_user_a_key
+  sudo install -D -m 0640 "$STUB/kept.conf" "$DROPIN"
+  sshd_t_refuses with-the-baseline
+  provision harden
+  # The drop-in of before, with its mode, and sshd not reloaded.
+  sudo cmp "$STUB/kept.conf" "$DROPIN"
+  [ "$(sudo stat -c '%a %U %G' "$DROPIN")" = "640 root root" ]
+  sshd_not_reloaded
+  [ "$(grep -c '^sshd -t' "$CALLS")" -eq 2 ]
+  [ "$(finding ssh.baseline_not_applied | jq -r '.[0].title')" = "SSH baseline not applied, SSH left as it was: sshd -t refuses the configuration with the drop-in, so harden put back the drop-in $DROPIN that was there before and did not reload sshd. Find what sshd refuses with sudo sshd -t and run harden again." ]
+}
+
+@test "harden puts back a link that was the drop-in when sshd -t refuses the baseline" {
+  give_the_user_a_key
+  sudo ln -s "$STUB/kept.conf" "$DROPIN"
+  sshd_t_refuses with-the-baseline
+  provision harden
+  [ "$(sudo readlink "$DROPIN")" = "$STUB/kept.conf" ]
+  cmp "$STUB/kept.conf" <(printf '# put there by ssh_key_login.bats\n')
+  sshd_not_reloaded
+  [ "$(finding ssh.baseline_not_applied | jq 'length')" -eq 1 ]
+}
+
+@test "harden removes the new drop-in when sshd -t refuses the baseline and there was none" {
+  give_the_user_a_key
+  sshd_t_refuses with-the-baseline
+  provision harden
+  [ ! -e "$DROPIN" ]
+  [ ! -L "$DROPIN" ]
+  sshd_not_reloaded
+  [ "$(grep -c '^sshd -t' "$CALLS")" -eq 2 ]
+  [ "$(finding ssh.baseline_not_applied | jq -r '.[0].title')" = "SSH baseline not applied, SSH left as it was: sshd -t refuses the configuration with the drop-in, so harden removed the drop-in again and did not reload sshd. Find what sshd refuses with sudo sshd -t and run harden again." ]
+}
+
 @test "harden keeps a drop-in that is there when key login is not confirmed, and says it is in force" {
   sudo install -D -m 0644 "$STUB/kept.conf" "$DROPIN"
   provision harden

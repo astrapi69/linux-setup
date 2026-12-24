@@ -431,10 +431,15 @@ ssh_key_login_advice() {
   fi
 }
 
-# The finding of a harden run that left SSH as it was because key login
-# over SSH is not confirmed; $1 is its title.
+# The detail of ssh.baseline_not_applied when key login was confirmed but
+# sshd -t refused the configuration, before or with the drop-in.
+SSH_BASELINE_REFUSED_DETAIL="The SSH baseline switches off password login and root login over SSH (PasswordAuthentication no, PermitRootLogin no). harden installs it only when sshd -t accepts the SSH configuration before the drop-in and with it, and reloads sshd only then. This run did not get both, so harden did not reload sshd and left the drop-in as it was before the run; the title says which of the two sshd -t refused, and sudo sshd -t shows why."
+# The finding of a harden run that left SSH as it was: ssh.baseline_not_applied
+# with the title $1 and, when given, the detail $2 (otherwise the detail for
+# a key login over SSH that was not confirmed).
 ssh_baseline_not_applied_finding() {
-  jq -n -c --arg title "$1" '{id: "ssh.baseline_not_applied", title: $title, severity: "high", status: "unfixed", source: "ssh", detail: "The SSH baseline switches off password login and root login over SSH (PasswordAuthentication no, PermitRootLogin no). harden applies it only when scripts/check-ssh-key-login.sh confirms that the invoking user can log in over SSH with a key. This run did not confirm it, so harden did not apply the baseline: it wrote no drop-in, removed none and did not reload sshd. The separate fix for ssh.password_auth_enabled still switches password login off without this check when it is applied."}'
+  local detail="${2:-The SSH baseline switches off password login and root login over SSH (PasswordAuthentication no, PermitRootLogin no). harden applies it only when scripts/check-ssh-key-login.sh confirms that the invoking user can log in over SSH with a key. This run did not confirm it, so harden did not apply the baseline: it wrote no drop-in, removed none and did not reload sshd. The separate fix for ssh.password_auth_enabled still switches password login off without this check when it is applied.}"
+  jq -n -c --arg title "$1" --arg detail "$detail" '{id: "ssh.baseline_not_applied", title: $title, severity: "high", status: "unfixed", source: "ssh", detail: $detail}'
 }
 
 # --- plan mode (issue #86): read-only preview of what harden would do.
@@ -1005,15 +1010,46 @@ EOF
       ;;
     apply | keep)
       if [[ "$SSH_BASELINE_START" == "apply" ]] && ssh_key_login_check; then
-        log "Installing SSH baseline drop-in (${SSH_KEY_LOGIN_LINE})"
-        backup_config_if_changed /etc/ssh/sshd_config.d/00-linux-setup.conf "${CFG_DIR}/ssh/00-linux-setup.conf"
-        install -C -D -m 0644 -o root -g root "${CFG_DIR}/ssh/00-linux-setup.conf" /etc/ssh/sshd_config.d/00-linux-setup.conf
-        if sshd -t; then
-          systemctl reload sshd || true
-          log "$SSH_SECOND_SESSION_NOTE"
+        # sshd -t before the drop-in: a configuration it refuses already is
+        # not one the drop-in can be judged against, so SSH stays as it is.
+        # After the drop-in, a refusal puts back the drop-in that was there
+        # (a copy taken now with cp -a, outside sshd_config.d, so a link
+        # comes back as the link) or removes the new one, and sshd is not
+        # reloaded; either way a finding says so.
+        if ! sshd -t; then
+          warn "sshd -t refuses the SSH configuration as it is: the SSH baseline is not applied"
+          json_append "findings" "$(ssh_baseline_not_applied_finding \
+            "SSH baseline not applied, SSH left as it was: sshd -t refuses the SSH configuration as it is, before the drop-in. Find what sshd refuses with sudo sshd -t, correct it and run harden again." \
+            "$SSH_BASELINE_REFUSED_DETAIL")"
         else
-          warn "sshd -t failed with baseline drop-in; removing it again"
-          rm -f /etc/ssh/sshd_config.d/00-linux-setup.conf
+          log "Installing SSH baseline drop-in (${SSH_KEY_LOGIN_LINE})"
+          ssh_dropin_keep="$(mktemp -d)"
+          ssh_dropin_before=""
+          if [[ -e "$SSH_DROPIN_DST" || -L "$SSH_DROPIN_DST" ]]; then
+            ssh_dropin_before="${ssh_dropin_keep}/before"
+            cp -a -- "$SSH_DROPIN_DST" "$ssh_dropin_before"
+          fi
+          # The path as a literal: tests/python/test_restore_target.py reads
+          # the paths the scripts back up from their calls.
+          backup_config_if_changed /etc/ssh/sshd_config.d/00-linux-setup.conf "${CFG_DIR}/ssh/00-linux-setup.conf"
+          install -C -D -m 0644 -o root -g root "${CFG_DIR}/ssh/00-linux-setup.conf" "$SSH_DROPIN_DST"
+          if sshd -t; then
+            systemctl reload sshd || true
+            log "$SSH_SECOND_SESSION_NOTE"
+          elif [[ -n "$ssh_dropin_before" ]]; then
+            warn "sshd -t refuses the SSH baseline drop-in; putting back the drop-in that was there"
+            cp -a --remove-destination -- "$ssh_dropin_before" "$SSH_DROPIN_DST"
+            json_append "findings" "$(ssh_baseline_not_applied_finding \
+              "SSH baseline not applied, SSH left as it was: sshd -t refuses the configuration with the drop-in, so harden put back the drop-in $SSH_DROPIN_DST that was there before and did not reload sshd. Find what sshd refuses with sudo sshd -t and run harden again." \
+              "$SSH_BASELINE_REFUSED_DETAIL")"
+          else
+            warn "sshd -t refuses the SSH baseline drop-in; removing it again"
+            rm -f -- "$SSH_DROPIN_DST"
+            json_append "findings" "$(ssh_baseline_not_applied_finding \
+              "SSH baseline not applied, SSH left as it was: sshd -t refuses the configuration with the drop-in, so harden removed the drop-in again and did not reload sshd. Find what sshd refuses with sudo sshd -t and run harden again." \
+              "$SSH_BASELINE_REFUSED_DETAIL")"
+          fi
+          rm -rf -- "$ssh_dropin_keep"
         fi
       else
         if [[ "$SSH_BASELINE_START" == "keep" ]]; then

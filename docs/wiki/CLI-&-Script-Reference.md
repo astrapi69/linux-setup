@@ -59,7 +59,10 @@ seconds (an answer that does not come in time is "cannot tell"). Otherwise
 the run does not touch SSH and records the finding
 `ssh.baseline_not_applied` (high, unfixed, no automatic fix) with the user,
 the reason and what to do; the run goes on and exits 0. A drop-in of an
-earlier run stays in place and in force, and the finding says so. Without
+earlier run stays in place and in force, and the finding says so. When
+`sshd -t` refuses the configuration before the drop-in, or with it, harden
+does not reload sshd, leaves the drop-in as it was before the run and
+records the same finding, saying which of the two `sshd -t` refused. Without
 an SSH server the same id is an info finding with status ok. The fix for
 `ssh.password_auth_enabled` below does not ask the check. See the SSH
 baseline in the [Hardening Guide](Hardening-Guide.md).
