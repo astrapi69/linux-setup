@@ -67,6 +67,7 @@ EOF
     /etc/ufw/user.rules
     /etc/ufw/user6.rules
     /etc/audit/rules.d/linux-setup.rules
+    /etc/systemd/system/security-check.timer.d/override.conf
   )
   local i=0 f
   for f in "${MANAGED[@]}"; do
@@ -75,7 +76,8 @@ EOF
     fi
     i=$((i + 1))
   done
-  sudo mkdir -p /etc/apt/apt.conf.d /etc/falco /etc/ufw /etc/default /etc/audit/rules.d
+  sudo mkdir -p /etc/apt/apt.conf.d /etc/falco /etc/ufw /etc/default /etc/audit/rules.d \
+    /etc/systemd/system/security-check.timer.d
   AUDIT_DIR_MODE=""
   unplant_all
 }
@@ -112,7 +114,7 @@ plant() {
 
 run_harden() {
   run sudo env PATH="$STUB:$PATH" LS_BACKUP_DIR="$BACKUPS" \
-    LS_SETTINGS_FILE="$STUB/settings.json" \
+    LS_SETTINGS_FILE="$STUB/settings.json" LS_SECURITY_ENV="$STUB/security.env" \
     bash "$REPO_ROOT/scripts/provision-security.sh" harden
   if [ "$status" -ne 0 ]; then
     printf '%s\n' "$output" >&2
@@ -236,6 +238,29 @@ plant_ufw_files() {
   [ "$(backup_count 20auto-upgrades)" -eq 1 ]
   [ "$(backup_content 20auto-upgrades)" = 'before-the-run' ]
   grep -q 'Unattended-Upgrade "0"' /etc/apt/apt.conf.d/20auto-upgrades
+}
+
+# --- security.env and the timer override -----------------------------------
+# harden writes the system settings mail.recipient into security.env
+# (LS_SECURITY_ENV puts it into the stub directory) and timer.schedule into
+# the timer override.
+
+WEEKLY_OVERRIDE='[Timer]
+OnCalendar=
+OnCalendar=Sun *-*-* 03:00:00'
+OTHER_OVERRIDE='[Timer]
+OnCalendar=
+OnCalendar=Mon *-*-* 01:00:00'
+
+@test "PIN: harden rewrites security.env and the timer override without a backup" {
+  printf '{"mail.recipient": "new@example.org", "timer.schedule": "weekly-sun-03:00"}' > "$STUB/settings.json"
+  printf '# own line\nCHKROOTKIT_MAIL_TO="old@example.org"\n' > "$STUB/security.env"
+  plant /etc/systemd/system/security-check.timer.d/override.conf "$OTHER_OVERRIDE"
+  run_harden
+  [ "$(cat "$STUB/security.env")" = "$(printf '# own line\nCHKROOTKIT_MAIL_TO="new@example.org"')" ]
+  [ "$(sudo cat /etc/systemd/system/security-check.timer.d/override.conf)" = "$WEEKLY_OVERRIDE" ]
+  [ "$(backup_count security.env)" -eq 0 ]
+  [ "$(backup_count override.conf)" -eq 0 ]
 }
 
 # --- UFW ------------------------------------------------------------------
