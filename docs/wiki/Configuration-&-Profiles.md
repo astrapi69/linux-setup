@@ -21,7 +21,9 @@ SSH baselines, automatic updates, and the audit tooling.
 A profile is given by its name only, never as a path: 1 to 64 ASCII
 letters, digits, `_` and `-`, starting with a letter or digit. Any other
 value and unknown profile names are rejected. The selected profile is recorded in
-the JSON report and in `/etc/default/linux-setup` (`LS_PROFILE`).
+the JSON report and in `/etc/default/linux-setup` (`LS_PROFILE`), where the daily
+check reads it; `install-security-timer.sh` (`make install-timer`) keeps it when it
+writes that file again.
 
 ## Settings
 
