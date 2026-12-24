@@ -7,6 +7,8 @@ setup_file() {
   load helpers
   acceptance_guard
   acc_init
+  # The limit of each case in seconds (bats 1.8.0 and later).
+  export BATS_TEST_TIMEOUT=300
 }
 
 setup() {

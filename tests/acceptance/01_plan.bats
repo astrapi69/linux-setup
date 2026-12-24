@@ -8,6 +8,8 @@ setup_file() {
   load helpers
   acceptance_guard
   acc_init
+  # The limit of each case in seconds (bats 1.8.0 and later): three plans.
+  export BATS_TEST_TIMEOUT=900
 }
 
 setup() {
@@ -20,7 +22,7 @@ setup() {
 # the plan it names into the state directory as plan-<profile>.json.
 plan_of() {
   local profile="$1" log="$ACC_DIR/logs/plan-$1.log" path rc=0
-  (cd "$REPO_ROOT" && bash scripts/provision-security.sh plan --profile "$profile") > "$log" 2>&1 || rc=$?
+  (cd "$REPO_ROOT" && timeout "$ACC_LIMIT_SHORT" bash scripts/provision-security.sh plan --profile "$profile") > "$log" 2>&1 || rc=$?
   if [ "$rc" -ne 0 ]; then
     echo "plan --profile $profile exited with $rc" >&2
     return "$rc"

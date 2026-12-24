@@ -56,13 +56,22 @@ acc_join() {
 #   REPO_ROOT    the checkout under test (the clone, owned by the runner user)
 #   ACC_DIR      state that carries from one case file to the next
 #   ACC_PROFILE  the profile of this job (ACCEPTANCE_PROFILE, default desktop)
+#   ACC_LIMIT_*  the seconds a call of the product may take before timeout(1)
+#                ends it (harden, audit, a short call such as plan or a
+#                unit start). The case's own limit is BATS_TEST_TIMEOUT,
+#                set in setup_file (bats 1.8.0 and later; Ubuntu 22.04
+#                installs bats 1.2.1, which has none, so these limits are
+#                the ones that hold there).
 acc_init() {
   REPO_ROOT="$(cd "$BATS_TEST_DIRNAME/../.." && pwd)"
   ACC_DIR="${RUNNER_TEMP:?}/acceptance"
   ACC_PROFILE="${ACCEPTANCE_PROFILE:-desktop}"
   ACC_DRIVE="$REPO_ROOT/tests/acceptance/drive.py"
+  ACC_LIMIT_HARDEN=3600
+  ACC_LIMIT_AUDIT=1800
+  ACC_LIMIT_SHORT=300
   mkdir -p "$ACC_DIR/logs" "$ACC_DIR/state" "$ACC_DIR/ssh"
-  export REPO_ROOT ACC_DIR ACC_PROFILE ACC_DRIVE
+  export REPO_ROOT ACC_DIR ACC_PROFILE ACC_DRIVE ACC_LIMIT_HARDEN ACC_LIMIT_AUDIT ACC_LIMIT_SHORT
 }
 
 # acc_note <text>: one line for the job's step summary (measurements and
@@ -231,31 +240,72 @@ acc_sshd_option() {
 
 # acc_harden <logfile> [profile]: harden as the Quick Start writes it, the
 # clone as working directory; output into <logfile> with the time of each
-# line. Leaves the run JSON's path in ACC_RUN_JSON and the seconds in
-# ACC_SECONDS.
+# line. timeout(1) runs as root between sudo and bash, so that at
+# ACC_LIMIT_HARDEN it ends the whole run, root's children included.
+# Leaves the run JSON's path in ACC_RUN_JSON and the seconds in
+# ACC_SECONDS; the AIDE baseline step goes to the step summary.
 acc_harden() {
   local logfile="$1" profile="${2:-$ACC_PROFILE}" before start rc=0
   before="$(mktemp)"
   acc_run_names "$before"
   start="$(acc_now)"
-  (cd "$REPO_ROOT" && acc_timed "$logfile" sudo bash scripts/provision-security.sh harden --profile "$profile") || rc=$?
+  (cd "$REPO_ROOT" && acc_timed "$logfile" sudo timeout --kill-after=60 "$ACC_LIMIT_HARDEN" \
+    bash scripts/provision-security.sh harden --profile "$profile") || rc=$?
   ACC_SECONDS="$(acc_seconds "$start" "$(acc_now)")"
   ACC_RUN_JSON="$(acc_new_run "$before" || true)"
   rm -f -- "$before"
+  if [ "$rc" -eq 124 ]; then
+    acc_note "- $(basename "$logfile"): ended by the limit of $ACC_LIMIT_HARDEN s"
+  fi
+  acc_aide_note "$logfile"
   return "$rc"
 }
 
+# acc_aide_note <logfile>: the AIDE baseline step of a harden whose log
+# acc_timed wrote, into the step summary: its seconds, from the line
+# "Taking the AIDE baseline" to the line that ends it (install-aide.sh:
+# "AIDE baseline initialized", "AIDE baseline renewed" or a failure), the
+# "Number of entries" aide printed in that window, and the entries of the
+# database (/var/lib/aide/aide.db, gzip_dbout=no in the installed
+# aide.conf: one line per entry, each starting with "/"). Nothing when the
+# run took no baseline.
+acc_aide_note() {
+  local logfile="$1" plain start end endline entries dbentries
+  plain="$(mktemp)"
+  sed -e 's/\x1b\[[0-9;]*m//g' "$logfile" > "$plain"
+  start="$(awk '/Taking the AIDE baseline/ { print $1; exit }' "$plain")"
+  if [ -z "$start" ]; then
+    rm -f -- "$plain"
+    return 0
+  fi
+  endline="$(awk -v s="$start" '$1 >= s && /AIDE baseline initialized|AIDE baseline renewed|AIDE renewal failed|AIDE initialization failed|AIDE baseline failed/ { print; exit }' "$plain")"
+  end="${endline%% *}"
+  entries="$(awk -v s="$start" '$1 >= s && /Number of entries:/ { print $NF; exit }' "$plain")"
+  dbentries="$(sudo grep -c '^/' /var/lib/aide/aide.db 2> /dev/null || true)"
+  rm -f -- "$plain"
+  if [ -n "$end" ]; then
+    acc_note "- AIDE baseline in $(basename "$logfile"): $(acc_seconds "$start" "$end") s, to \"${endline#* }\"; \"Number of entries\" in the log: ${entries:-not printed}; entries in /var/lib/aide/aide.db after the run: ${dbentries:-unreadable}"
+  else
+    acc_note "- AIDE baseline in $(basename "$logfile"): started, no line that ends it; entries in /var/lib/aide/aide.db: ${dbentries:-unreadable}"
+  fi
+}
+
 # acc_audit <logfile> [--quick]: audit as the CLI reference writes it,
-# sudo bash scripts/provision-security.sh audit, from the clone. Leaves the
-# run JSON's path in ACC_RUN_JSON.
+# sudo bash scripts/provision-security.sh audit, from the clone, ended at
+# ACC_LIMIT_AUDIT seconds (timeout(1) between sudo and bash, as in
+# acc_harden). Leaves the run JSON's path in ACC_RUN_JSON.
 acc_audit() {
   local logfile="$1" before rc=0
   shift
   before="$(mktemp)"
   acc_run_names "$before"
-  (cd "$REPO_ROOT" && acc_timed "$logfile" sudo bash scripts/provision-security.sh audit "$@") || rc=$?
+  (cd "$REPO_ROOT" && acc_timed "$logfile" sudo timeout --kill-after=60 "$ACC_LIMIT_AUDIT" \
+    bash scripts/provision-security.sh audit "$@") || rc=$?
   ACC_RUN_JSON="$(acc_new_run "$before" || true)"
   rm -f -- "$before"
+  if [ "$rc" -eq 124 ]; then
+    acc_note "- $(basename "$logfile"): ended by the limit of $ACC_LIMIT_AUDIT s"
+  fi
   return "$rc"
 }
 

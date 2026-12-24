@@ -64,11 +64,16 @@ defaults:
   run:
     shell: bash
 
+# Job limits: about twice the time measured on the full image in run
+# 51579897053 (server 48 min, minimal 2 min; the desktop jobs were
+# cancelled after 54 min, each in an AIDE baseline), to be set to twice the
+# time measured on the smaller image once a run has measured it. Each case
+# has its own, shorter limit (tests/acceptance/README.md, "Limits").
 jobs:
   desktop-2404:
     name: desktop on ubuntu-24.04 (the full way)
     runs-on: ubuntu-24.04
-    timeout-minutes: 240
+    timeout-minutes: 210
     env:
       ACCEPTANCE_PROFILE: desktop
     steps:
@@ -108,7 +113,7 @@ jobs:
   server-2404:
     name: server on ubuntu-24.04 (what makes the profile differ)
     runs-on: ubuntu-24.04
-    timeout-minutes: 150
+    timeout-minutes: 100
     env:
       ACCEPTANCE_PROFILE: server
     steps:
@@ -143,7 +148,7 @@ jobs:
   minimal-2404:
     name: minimal on ubuntu-24.04 (what makes the profile differ)
     runs-on: ubuntu-24.04
-    timeout-minutes: 150
+    timeout-minutes: 20
     env:
       ACCEPTANCE_PROFILE: minimal
     steps:
@@ -178,7 +183,7 @@ jobs:
   desktop-2204:
     name: desktop on ubuntu-22.04 (harden, audit, baseline)
     runs-on: ubuntu-22.04
-    timeout-minutes: 180
+    timeout-minutes: 150
     env:
       ACCEPTANCE_PROFILE: desktop
     steps:

@@ -10,6 +10,9 @@ setup_file() {
   load helpers
   acceptance_guard
   acc_init
+  # The limit of each case in seconds (bats 1.8.0 and later): the daily
+  # check started by hand.
+  export BATS_TEST_TIMEOUT=2100
 }
 
 setup() {
@@ -180,7 +183,8 @@ profile_has() {
     false
   fi
   # Started by hand as Scheduling & Automation shows, the service runs to
-  # its end with success (it exits 0 even with findings).
-  sudo systemctl start security-check.service
+  # its end with success (it exits 0 even with findings), within the
+  # case's limit (systemctl waits for a oneshot service to end).
+  sudo timeout "$ACC_LIMIT_AUDIT" systemctl start security-check.service
   [ "$(systemctl show -p Result --value security-check.service)" = success ]
 }
