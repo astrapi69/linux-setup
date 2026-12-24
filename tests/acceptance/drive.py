@@ -153,6 +153,106 @@ def cmd_proc_find(args):
     return 0
 
 
+# --- units (#63) -------------------------------------------------------------
+
+EXEC_KEYS = (
+    "ExecStart", "ExecStartPre", "ExecStartPost", "ExecStop", "ExecStopPost",
+    "ExecReload", "ExecCondition", "WorkingDirectory", "EnvironmentFile",
+)
+ABS_PATH = re.compile(r"/[A-Za-z0-9._+@-]+(?:/[A-Za-z0-9._+@-]+)*")
+
+
+def _not_writable_by_others(st):
+    """Owned by root, not writable by others, by its group only when that is root."""
+    import stat as statmod
+
+    if statmod.S_ISLNK(st.st_mode):
+        # A link's own mode means nothing (symlink(7)); its target is
+        # checked on its own.
+        return None if st.st_uid == 0 else "link not owned by root"
+    if st.st_uid != 0:
+        return "not owned by root"
+    if st.st_mode & statmod.S_IWOTH:
+        return "writable by others"
+    if st.st_mode & statmod.S_IWGRP and st.st_gid != 0:
+        return f"writable by group {st.st_gid}"
+    return None
+
+
+def _check_path_chain(path, problems, checked):
+    """The path and every directory above it up to /."""
+    p = Path(path)
+    chain = [p] + list(p.parents)
+    for q in chain:
+        if str(q) in checked:
+            continue
+        checked.add(str(q))
+        try:
+            st = os.lstat(q)
+        except OSError as e:
+            problems.append(f"{q}: cannot stat ({e.strerror})")
+            continue
+        why = _not_writable_by_others(st)
+        if why:
+            problems.append(f"{q}: {why}")
+
+
+def cmd_check_units(args):
+    """#63: what the product's units execute is root's alone, and not in the clone."""
+    import subprocess
+
+    repo = os.path.realpath(args.repo)
+    problems, checked, executed = [], set(), []
+    for unit in args.unit:
+        res = subprocess.run(["systemctl", "cat", unit], capture_output=True, text=True)
+        if res.returncode != 0:
+            problems.append(f"{unit}: systemctl cat failed: {res.stderr.strip()}")
+            continue
+        for line in res.stdout.splitlines():
+            if line.startswith("# /"):
+                # The unit file and its drop-ins define what runs.
+                frag = line[2:].strip()
+                executed.append((unit, "unit file", frag))
+                continue
+            key, sep, value = line.partition("=")
+            if not sep or key.strip() not in EXEC_KEYS:
+                continue
+            key = key.strip()
+            for token in ABS_PATH.findall(value):
+                # In an Exec line the files it runs; a directory there is a
+                # place it writes to (a log directory), not something run.
+                if (os.path.isfile(token) if key.startswith("Exec") else os.path.exists(token)):
+                    executed.append((unit, key, token))
+    for unit, key, path in executed:
+        real = os.path.realpath(path)
+        for candidate in {path, real}:
+            if candidate == repo or candidate.startswith(repo + os.sep):
+                problems.append(f"{unit} {key}: {candidate} is in the clone {repo}")
+            _check_path_chain(candidate, problems, checked)
+    # The installed tree the units run from, every file and directory.
+    for root, dirs, files in os.walk(args.tree):
+        for name in dirs + files:
+            full = os.path.join(root, name)
+            real = os.path.realpath(full)
+            if real == repo or real.startswith(repo + os.sep):
+                problems.append(f"{full} points into the clone ({real})")
+            if real != full:
+                _check_path_chain(real, problems, checked)
+            try:
+                why = _not_writable_by_others(os.lstat(full))
+            except OSError as e:
+                why = f"cannot stat ({e.strerror})"
+            if why:
+                problems.append(f"{full}: {why}")
+    _check_path_chain(args.tree, problems, checked)
+    for unit, key, path in executed:
+        sys.stdout.write(f"{unit}\t{key}\t{path}\t{os.path.realpath(path)}\n")
+    for p in problems:
+        sys.stderr.write(f"problem: {p}\n")
+    sys.stdout.write(f"{len(executed)} executed paths, {len(problems)} problems\n")
+    return 1 if problems or not executed else 0
+
+
 # --- AIDE --------------------------------------------------------------------
 
 
@@ -266,6 +366,12 @@ def main(argv=None):
     p.add_argument("--program", required=True)
     p.add_argument("--arg", action="append", default=[])
     p.set_defaults(func=cmd_proc_find)
+
+    p = sub.add_parser("check-units")
+    p.add_argument("--repo", required=True)
+    p.add_argument("--tree", default="/usr/local/lib/linux-setup")
+    p.add_argument("--unit", action="append", required=True)
+    p.set_defaults(func=cmd_check_units)
 
     p = sub.add_parser("aide-trees")
     p.add_argument("--conf", default="/etc/aide/aide.conf")

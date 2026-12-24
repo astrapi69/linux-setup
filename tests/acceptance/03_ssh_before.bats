@@ -51,3 +51,11 @@ setup() {
   acc_ssh_offered_methods > "$ACC_DIR/state/ssh-methods-before"
   acc_note "- sshd offers before harden: $(cat "$ACC_DIR/state/ssh-methods-before")"
 }
+
+@test "AC-1.2: before harden, the other host reaches SSH and the other listening port (the control of the case after harden)" {
+  acc_netns_up
+  acc_listener_start
+  acc_listener_alive
+  acc_ns_connect 22
+  acc_ns_connect "$ACC_LISTEN_PORT"
+}

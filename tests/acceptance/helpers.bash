@@ -70,8 +70,60 @@ acc_init() {
   ACC_LIMIT_HARDEN=3600
   ACC_LIMIT_AUDIT=1800
   ACC_LIMIT_SHORT=300
+  # The second host of AC-1.2: a network namespace on a veth link.
+  ACC_NETNS=acc-other-host
+  ACC_HOST_IP=10.213.0.1
+  ACC_NS_IP=10.213.0.2
+  ACC_LISTEN_PORT=8099
   mkdir -p "$ACC_DIR/logs" "$ACC_DIR/state" "$ACC_DIR/ssh"
   export REPO_ROOT ACC_DIR ACC_PROFILE ACC_DRIVE ACC_LIMIT_HARDEN ACC_LIMIT_AUDIT ACC_LIMIT_SHORT
+  export ACC_NETNS ACC_HOST_IP ACC_NS_IP ACC_LISTEN_PORT
+}
+
+# acc_netns_up: the namespace ACC_NETNS with a veth link to this host,
+# ACC_HOST_IP on the host side, ACC_NS_IP inside. A /30 of its own, no
+# route changed on the host.
+acc_netns_up() {
+  if grep -qw -- "$ACC_NETNS" < <(sudo ip netns list); then
+    return 0
+  fi
+  sudo ip netns add "$ACC_NETNS"
+  sudo ip link add acc-host type veth peer name acc-ns
+  sudo ip link set acc-ns netns "$ACC_NETNS"
+  sudo ip addr add "$ACC_HOST_IP/30" dev acc-host
+  sudo ip link set acc-host up
+  sudo ip netns exec "$ACC_NETNS" ip addr add "$ACC_NS_IP/30" dev acc-ns
+  sudo ip netns exec "$ACC_NETNS" ip link set acc-ns up
+  sudo ip netns exec "$ACC_NETNS" ip link set lo up
+}
+
+# acc_listener_start: a TCP listener on ACC_HOST_IP:ACC_LISTEN_PORT (an
+# HTTP server on an empty directory) that outlives the case file; its pid
+# from $! in state/listener.pid.
+acc_listener_start() {
+  mkdir -p "$ACC_DIR/www"
+  setsid python3 -I -m http.server "$ACC_LISTEN_PORT" --bind "$ACC_HOST_IP" --directory "$ACC_DIR/www" \
+    > "$ACC_DIR/logs/listener.log" 2>&1 < /dev/null 3>&- &
+  printf '%s\n' "$!" > "$ACC_DIR/state/listener.pid"
+}
+
+# acc_listener_alive: the listener runs and answers on the host itself.
+acc_listener_alive() {
+  local i
+  kill -0 "$(cat "$ACC_DIR/state/listener.pid")"
+  for i in $(seq 1 50); do
+    if timeout 5 bash -c 'exec 3<>"/dev/tcp/$1/$2"' _ "$ACC_HOST_IP" "$ACC_LISTEN_PORT" 2> /dev/null; then
+      return 0
+    fi
+    sleep 0.2
+  done
+  return 1
+}
+
+# acc_ns_connect <port>: open a TCP connection from the namespace to
+# ACC_HOST_IP:<port>, 10 seconds at most.
+acc_ns_connect() {
+  sudo ip netns exec "$ACC_NETNS" timeout 10 bash -c 'exec 3<>"/dev/tcp/$1/$2"' _ "$ACC_HOST_IP" "$1"
 }
 
 # acc_note <text>: one line for the job's step summary (measurements and
@@ -222,7 +274,7 @@ acc_ssh_offered_methods() {
 acc_sshd_unit() {
   local u
   for u in ssh.service sshd.service; do
-    if systemctl list-unit-files "$u" > /dev/null 2>&1; then
+    if [[ "$(systemctl show -p LoadState --value "$u" 2> /dev/null || true)" == loaded ]]; then
       systemctl show -p Id --value "$u"
       return 0
     fi

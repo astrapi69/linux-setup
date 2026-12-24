@@ -84,7 +84,7 @@ jobs:
       # its apt-get update refreshes the package lists harden reads.
       - name: Install bats (the run's own tool)
         run: sudo apt-get update && sudo apt-get install -y bats
-      - name: Fresh machine, plan, audit, SSH, harden, repeated harden, baseline, audit after harden
+      - name: Fresh machine, plan, audit, SSH, harden, repeated harden, baseline, audit after harden, remote safety, daemon, units, SSH fix, deviations
         run: |
           mkdir -p "$RUNNER_TEMP/acceptance/tap"
           bats --tap \
@@ -96,6 +96,11 @@ jobs:
             tests/acceptance/05_repeat_harden.bats \
             tests/acceptance/06_baseline.bats \
             tests/acceptance/07_audit_after.bats \
+            tests/acceptance/08_remote_safe.bats \
+            tests/acceptance/09_daemon.bats \
+            tests/acceptance/10_units.bats \
+            tests/acceptance/11_ssh_fix_restore.bats \
+            tests/acceptance/12_deviations.bats \
             | tee "$RUNNER_TEMP/acceptance/tap/1-product.tap"
       - name: Result table
         if: ${{ always() }}
