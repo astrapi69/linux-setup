@@ -12,6 +12,7 @@ from pathlib import Path
 
 import pytest
 
+from backend.core.fixes import FIXES
 from gui import consent, findings_logic
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -278,12 +279,31 @@ def test_apply_all_plan_lists_fixes_and_promises_no_blanket_backup():
     assert "backups are created before changes" not in text.lower()
 
 
-def test_pin_apply_all_plan_says_the_firewall_fix_makes_no_backup():
-    # PIN: the firewall fix backs up each UFW file it changes (the catalog,
-    # backend/core/fixes.py, bound to the handler by test_core_fixes.py), but
-    # the consent text for Apply All says that it makes none.
+@pytest.mark.parametrize("fix_id", sorted(FIXES))
+def test_apply_all_plan_says_for_each_fix_what_the_catalog_says_of_its_backup(fix_id):
+    # The catalog (backend/core/fixes.py) is bound to the handler by
+    # test_core_fixes.py; the text follows the catalog, not a sentence of its own.
+    text = consent.format_apply_all_plan([{"id": fix_id, "title": "T"}])
+    assert f"- {fix_id}: T (" in text
+    if FIXES[fix_id]["backup"]:
+        assert "backs up each file it changes first" in text
+        assert "no backup" not in text
+        assert "/var/backups/linux-setup" in text
+    else:
+        assert "makes no backup" in text
+        assert "backs up" not in text
+        assert "/var/backups" not in text
+
+
+def test_apply_all_plan_does_not_say_the_firewall_fix_makes_no_backup():
     text = consent.format_apply_all_plan([{"id": "firewall.disabled", "title": "x"}])
-    assert "the firewall fix makes no backup" in text
+    assert "no backup" not in text
+
+
+def test_apply_all_plan_promises_nothing_for_a_fix_without_a_handler():
+    text = consent.format_apply_all_plan([{"id": "some.unknown_fix", "title": "x"}])
+    assert "- some.unknown_fix: x (no handler is known; changes nothing)" in text
+    assert "backs up" not in text and "/var/backups" not in text
 
 
 # --- finding 5: the plan is visible without an extra click --------------------
