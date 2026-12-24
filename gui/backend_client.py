@@ -21,12 +21,14 @@ CLICK = MessageFlag.ALLOW_INTERACTIVE_AUTHORIZATION
 NO_PROMPT = MessageFlag.NONE
 
 
-def user_settings():
-    """The user's own settings store (~/.config/linux-setup/settings.json).
+def user_settings_store():
+    """The user's own settings store (~/.config/linux-setup/settings.json),
+    for the settings dialog, which writes it.
 
     The GUI reads and writes it without the daemon: no root is involved.
     It is the one part of backend/storage the GUI reaches, and only through
-    this adapter (issue #146, tests/python/test_dependency_rules.py).
+    this adapter (issue #146, tests/python/test_dependency_rules.py). To
+    read the settings, BackendClient.user_settings gives them as a dict.
     """
     return user_store()
 

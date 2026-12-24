@@ -327,13 +327,13 @@ class MainWindow(QtWidgets.QWidget):
         asyncio.create_task(self.load_latest())  # refresh
 
     def _default_profile(self):
-        # Use the configured default profile (issue #78, settings #88).
-        try:
-            from .backend_client import user_settings
-
-            return user_settings().get("profile.default")
-        except Exception:
+        # Use the configured default profile (issue #78, settings #88). The
+        # client reads the user settings anew at each call and gives None
+        # when they cannot be read; then the default is desktop.
+        settings = self.client.user_settings()
+        if not isinstance(settings, dict):
             return "desktop"
+        return settings.get("profile.default", "desktop")
 
     def _start_read_only(self, action, start):
         """Start an action that changes nothing (issue #88).

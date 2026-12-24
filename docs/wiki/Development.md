@@ -38,13 +38,14 @@ test.
 | storage | `backend/storage/`: settings, run state, report, run files, backups | core, validation |
 | services | `backend/services.py`: runs the scripts | core, validation, storage |
 | interfaces and auth | `backend/linux_setupd.py` (the daemon), `backend/linux_setup_cli.py` (the CLI), `backend/auth.py` (polkit) | services, core, validation, storage, auth; never `gui` |
-| gui-logic | `gui/audit_actions.py`, `gui/consent.py`, `gui/findings_logic.py`, `gui/settings_logic.py` | core and each other; no Qt |
+| gui-logic | the Qt-free modules of `gui/` (`audit_actions.py`, `findings_logic.py`, `settings_logic.py` and the others; the test's `LAYERS` names each) | core and each other; no Qt |
 | gui-adapter | `gui/backend_client.py` | core, gui-logic, and from storage only the user's settings store (`user_store`) |
 | gui-widgets | `gui/app.py`, `gui/main_window.py`, `gui/settings_dialog.py` | the GUI modules only; nothing from `backend` |
 
 So the GUI reaches the system only through the daemon's D-Bus interface,
-and its own settings only through `gui/backend_client.py`
-(`user_settings()`). The logic it shows is in the Qt-free modules, which the
+and its own settings only through `gui/backend_client.py`: the settings
+as a dict through `BackendClient.user_settings()`, read anew at each call,
+and the store the settings dialog writes through `user_settings_store()`. The logic it shows is in the Qt-free modules, which the
 tests import without PySide6. A module below `backend/core/`,
 `backend/validation/` or `backend/storage/` has the layer of its package; any
 other new module of `backend/` or `gui/` needs a line in the test's table

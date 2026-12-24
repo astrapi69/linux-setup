@@ -12,7 +12,7 @@ import json
 from PySide6 import QtWidgets, QtCore
 
 from . import settings_logic
-from .backend_client import user_settings
+from .backend_client import user_settings_store
 
 
 class SettingsDialog(QtWidgets.QDialog):
@@ -21,7 +21,7 @@ class SettingsDialog(QtWidgets.QDialog):
         self.client = client
         self.setWindowTitle("Settings")
         self.resize(560, 480)
-        self.user = user_settings()
+        self.user = user_settings_store()
         # None until the daemon returned the system settings; while it is
         # None the System tab shows no values and saves nothing.
         self.system_values = None
