@@ -109,15 +109,18 @@ if [[ "$MODE" != "plan" ]]; then
   echo '{}' > "$JSON_FILE"
 fi
 
-# Helper: set JSON key (supports dotted paths via jq)
+# Helper: set one top-level key of the run JSON to a string value. The key
+# must be a plain identifier (a letter or "_", then letters, digits or "_");
+# there is no dotted path. Any other key is refused with an error on stderr
+# and status 1, and the JSON stays as it was.
 json_set() {
   local key="$1" value="$2"
-  jq --arg k "$key" --arg v "$value" '
-    def setpathdot($path; $value):
-      reduce ($path | split("."))[] as $key
-        (.; setpath([$key]; $value));
-    setpathdot($k; $v)
-  ' "$JSON_FILE" > "${JSON_FILE}.tmp" && mv "${JSON_FILE}.tmp" "$JSON_FILE"
+  if [[ ! "$key" =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]]; then
+    printf 'json_set: the key must be a plain identifier (a letter or _, then letters, digits or _), not "%s"\n' "$key" >&2
+    return 1
+  fi
+  jq --arg k "$key" --arg v "$value" '.[$k] = $v' \
+    "$JSON_FILE" > "${JSON_FILE}.tmp" && mv "${JSON_FILE}.tmp" "$JSON_FILE"
 }
 
 # Helper: append to JSON array
