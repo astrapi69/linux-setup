@@ -160,21 +160,49 @@ def _listed():
     return [line for line in proc.stdout.splitlines() if line]
 
 
+def _array(name, lines):
+    """The entries of the array <name> as the last declaration in <lines>
+    gives them: NAME=(a b) on one line, or NAME=( and ) on lines of their
+    own with one absolute path on each line between. None when <lines> do
+    not declare it, or not in one of these two forms."""
+    for i in range(len(lines) - 1, -1, -1):
+        one = re.match(rf"\s*{name}=\(([^)]*)\)\s*$", lines[i])
+        if one:
+            return one.group(1).split()
+        if re.match(rf"\s*{name}=\(\s*$", lines[i]):
+            entries = []
+            for line in lines[i + 1:]:
+                if re.match(r"\s*\)\s*$", line):
+                    return entries
+                entry = re.fullmatch(r"\s*(/\S+)\s*", line)
+                if not entry:
+                    return None
+                entries.append(entry.group(1))
+            return None
+    return None
+
+
+def _sources_common(lines):
+    return any(re.match(r'\s*source\s+".*/common\.sh"\s*$', line) for line in lines)
+
+
 def _resolve(lines, index, var):
     """The paths <var> holds at lines[index]: the default of the nearest
     VAR="${LS_...:-default}" above it, or the entries of the array the
-    nearest `for VAR in "${ARRAY[@]}"` above it walks. None if neither."""
+    nearest `for VAR in "${ARRAY[@]}"` above it walks. The array is declared
+    above the call in the same script, or in common.sh when the script
+    sources it. None if neither."""
     for line in reversed(lines[:index]):
         m = re.match(rf'\s*{var}="\$\{{LS_\w+:-(/[^}}]+)\}}"\s*$', line)
         if m:
             return [m.group(1)]
         m = re.match(rf'\s*for {var} in "\$\{{(\w+)\[@\]\}}"', line)
         if m:
-            for decl in reversed(lines[:index]):
-                arr = re.match(rf"\s*{m.group(1)}=\(([^)]*)\)\s*$", decl)
-                if arr:
-                    return arr.group(1).split()
-            return None
+            entries = _array(m.group(1), lines[:index])
+            if entries is None and _sources_common(lines):
+                common = (SCRIPTS / "common.sh").read_text(encoding="utf-8").splitlines()
+                entries = _array(m.group(1), common)
+            return entries
     return None
 
 

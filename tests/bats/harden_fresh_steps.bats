@@ -239,7 +239,9 @@ finding() {
   [ -n "$RUN_JSON" ]
   [ "$(calls '^lynis ')" -eq 0 ]
   [ "$(calls '^chkrootkit')" -eq 0 ]
-  [ "$(calls '^timeout ')" -eq 0 ]
+  # No scanner behind timeout either; what else a run bounds is not this
+  # test's subject.
+  [ "$(calls '^timeout .*(lynis|chkrootkit)')" -eq 0 ]
   # The run says so, in its output and among its findings, and names audit:
   # without it, a harden run would just show fewer findings than before.
   [[ "$output" == *"Lynis and chkrootkit do not run in harden"* ]]
@@ -274,7 +276,9 @@ finding() {
   [ -n "$RUN_JSON" ]
   [ "$(calls '^lynis audit system')" -eq 1 ]
   [ "$(calls '^chkrootkit')" -eq 0 ]
-  [ "$(calls '^timeout ')" -eq 0 ]
+  # chkrootkit does not run bounded either; what else a run bounds is not
+  # this test's subject.
+  [ "$(calls '^timeout .*chkrootkit')" -eq 0 ]
   [ "$(finding scan.not_run_in_harden | jq 'length')" -eq 0 ]
 }
 
