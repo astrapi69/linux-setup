@@ -100,16 +100,23 @@ restore() {
   [ "$(cat "$AUTO")" = "from-backup" ]
 }
 
-@test "PIN: a backup name with a number after the stamp is refused" {
-  local name
-  for name in 20auto-upgrades_2026-01-01_000000.1 20auto-upgrades_2026-01-01_000000.12; do
+@test "the second and later backup of one second is restored onto the file it was taken from" {
+  local entry name target apply
+  # <backup name>|<target>|<the calls of the apply step, each followed by a comma>
+  for entry in \
+    "20auto-upgrades_2026-01-01_000000.1|$AUTO|" \
+    "20auto-upgrades_2026-01-01_000000.12|$AUTO|" \
+    "sshd_config_2026-01-01_000000.1|$SSHD|sshd -t,systemctl reload sshd,"; do
+    IFS='|' read -r name target apply <<< "$entry"
     echo "case: $name"
     fresh
-    printf 'from-backup\n' > "$BACKUPS/$name"
-    restore "$name" "$AUTO"
-    [ "$status" -eq 2 ]
-    [[ "$(cat "$ERR")" == "Restore refused: the backup was not taken of /etc/apt/apt.conf.d/20auto-upgrades ("* ]]
-    nothing_written "$name"
+    printf 'from-the-numbered-backup\n' > "$BACKUPS/$name"
+    restore "$name" "$target"
+    [ "$status" -eq 0 ]
+    [ "$(cat "$target")" = "from-the-numbered-backup" ]
+    [ "$(tr '\n' ',' < "$CALLS")" = "$apply" ]
+    # The backup without a number, of the same second, is left as it was.
+    [ "$(cat "$BACKUPS/${name%.*}")" = "from-backup" ]
   done
 }
 

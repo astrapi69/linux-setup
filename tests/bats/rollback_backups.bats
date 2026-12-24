@@ -54,18 +54,72 @@ same_second() {
   chmod +x "$STUB/date"
 }
 
-@test "PIN: two backups of one file in one second leave one file, the second copy" {
+@test "two backups of one file in one second are two files, the first keeps its name" {
   same_second
-  printf 'first\n' > "$FIXTURE/conf"
+  local content expected
+  for content in first second third; do
+    printf '%s\n' "$content" > "$FIXTURE/conf"
+    PATH="$STUB:$PATH" LS_BACKUP_DIR="$BACKUPS" run backup_config "$FIXTURE/conf"
+    [ "$status" -eq 0 ]
+    case "$content" in
+      first) expected="conf_2026-01-01_000000" ;;
+      second) expected="conf_2026-01-01_000000.1" ;;
+      third) expected="conf_2026-01-01_000000.2" ;;
+    esac
+    [ "$output" = "$BACKUPS/$expected" ]
+    is_backup_of "$expected" "$FIXTURE/conf"
+  done
+  # Nothing else is left in the directory, no temporary file either.
+  [ "$(ls -A "$BACKUPS" | tr '\n' ' ')" = "conf_2026-01-01_000000 conf_2026-01-01_000000.1 conf_2026-01-01_000000.2 " ]
+  [ "$(cat "$BACKUPS/conf_2026-01-01_000000")" = "first" ]
+  [ "$(cat "$BACKUPS/conf_2026-01-01_000000.1")" = "second" ]
+  [ "$(cat "$BACKUPS/conf_2026-01-01_000000.2")" = "third" ]
+}
+
+@test "backup_config never overwrites a backup that exists" {
+  same_second
+  mkdir -p "$BACKUPS"
+  printf 'kept\n' > "$BACKUPS/conf_2026-01-01_000000"
+  mkdir "$BACKUPS/conf_2026-01-01_000000.1"
+  ln -s "$FIXTURE/elsewhere" "$BACKUPS/conf_2026-01-01_000000.2"
+  printf 'new\n' > "$FIXTURE/conf"
   PATH="$STUB:$PATH" LS_BACKUP_DIR="$BACKUPS" run backup_config "$FIXTURE/conf"
   [ "$status" -eq 0 ]
-  [ "$output" = "$BACKUPS/conf_2026-01-01_000000" ]
-  printf 'second\n' > "$FIXTURE/conf"
-  PATH="$STUB:$PATH" LS_BACKUP_DIR="$BACKUPS" run backup_config "$FIXTURE/conf"
-  [ "$status" -eq 0 ]
-  [ "$output" = "$BACKUPS/conf_2026-01-01_000000" ]
-  [ "$(ls -A "$BACKUPS")" = "conf_2026-01-01_000000" ]
-  [ "$(cat "$BACKUPS/conf_2026-01-01_000000")" = "second" ]
+  [ "$output" = "$BACKUPS/conf_2026-01-01_000000.3" ]
+  [ "$(cat "$BACKUPS/conf_2026-01-01_000000")" = "kept" ]
+  [ -d "$BACKUPS/conf_2026-01-01_000000.1" ]
+  [ -z "$(ls -A "$BACKUPS/conf_2026-01-01_000000.1")" ]
+  [ -L "$BACKUPS/conf_2026-01-01_000000.2" ]
+  [ ! -e "$FIXTURE/elsewhere" ]
+  [ "$(cat "$BACKUPS/conf_2026-01-01_000000.3")" = "new" ]
+}
+
+@test "backups of one file name by runs that overlap in one second are one file each" {
+  same_second
+  local i
+  for i in 0 1 2 3 4 5 6 7 8 9; do
+    mkdir -p "$FIXTURE/run$i"
+    printf '%s\n' "$i" > "$FIXTURE/run$i/conf"
+  done
+  for i in 0 1 2 3 4 5 6 7 8 9; do
+    PATH="$STUB:$PATH" LS_BACKUP_DIR="$BACKUPS" backup_config "$FIXTURE/run$i/conf" > "$FIXTURE/out$i" &
+  done
+  wait
+  [ "$(ls -A "$BACKUPS" | wc -l)" -eq 10 ]
+  [ "$(cat "$BACKUPS"/conf_2026-01-01_000000* | sort | tr '\n' ' ')" = "0 1 2 3 4 5 6 7 8 9 " ]
+  [ "$(cat "$FIXTURE"/out* | sort -u | wc -l)" -eq 10 ]
+  for i in 0 1 2 3 4 5 6 7 8 9; do
+    [ "$(cat "$(cat "$FIXTURE/out$i")")" = "$i" ]
+  done
+}
+
+@test "a backup that cannot be copied leaves nothing in the backup directory" {
+  [ "$(id -u)" -ne 0 ] || skip "root reads a file of mode 0000"
+  printf 'secret\n' > "$FIXTURE/conf"
+  chmod 0000 "$FIXTURE/conf"
+  LS_BACKUP_DIR="$BACKUPS" run backup_config "$FIXTURE/conf"
+  [ "$status" -ne 0 ]
+  [ -z "$(ls -A "$BACKUPS")" ]
 }
 
 @test "rollback.sh --list shows available backups" {
