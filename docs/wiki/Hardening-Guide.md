@@ -11,6 +11,7 @@ runs no scanner; see [What harden skips, and what always runs fresh](#what-harde
 - Default: deny incoming; OpenSSH allowed **before** enabling (no lockout)
 - Outgoing per profile: `desktop`/`minimal` allow; `server` **deny** + allowlist (DNS, HTTP/HTTPS, NTP)
 - Logs: `/var/log/ufw.log`
+- A repeated harden leaves an active UFW as it is: `ufw --force enable` runs only when UFW is not active or does not start at boot, and `ufw default` only for a direction whose policy `ufw status verbose` does not report. Both commands make ufw write its rules files again (see the table below)
 
 ## 🧱 Fail2ban
 - Jail: `/etc/fail2ban/jail.d/linux-setup.local` (from `security/config/fail2ban/jail.local`)
@@ -45,6 +46,7 @@ runs no scanner; see [What harden skips, and what always runs fresh](#what-harde
 ## 🦅 Falco Runtime Security (desktop/server profiles)
 - Installed via `install-falco.sh` (official repo / AUR), unit auto-selected (prefers `falco-modern-bpf`)
 - Local rules: `security/config/falco_rules_local.yaml` → `/etc/falco/falco_rules.local.yaml`
+- Takes effect at once: a Falco that is not running reads the rules when harden starts the selected unit; a running one is restarted when the run installed the package or changed the rules, and left alone otherwise. Another driver unit that runs is stopped, since the driver units are alternatives
 
 ## 📁 AIDE file integrity (desktop/server profiles)
 - Tuned `security/config/aide.conf` → `/etc/aide/aide.conf`
@@ -69,9 +71,13 @@ Setup steps that run only when needed:
 
 | Step | Runs only when | Limit and seams |
 |------|----------------|-----------------|
-| `apt update` | the package lists are 6 hours old or older, or there are none. Their age is that of `/var/lib/apt/periodic/update-success-stamp`, which apt touches after every successful update (the hook `APT::Update::Post-Invoke-Success` in `/etc/apt/apt.conf.d/15update-stamp`, package `update-notifier-common`); without that file, that of the newest list in `/var/lib/apt/lists`. When the install fails after a skipped update, harden runs `apt update` once and installs again; a second failure ends the run | `LS_APT_LISTS_MAX_AGE` (seconds, default 21600; 0 updates every time), `LS_APT_UPDATE_STAMP`, `LS_APT_LISTS_DIR` |
+| `apt update` (harden, and `apt-get update` in the AIDE installer) | the package lists are 6 hours old or older, or there are none. Their age is that of `/var/lib/apt/periodic/update-success-stamp`, which apt touches after every successful update (the hook `APT::Update::Post-Invoke-Success` in `/etc/apt/apt.conf.d/15update-stamp`, package `update-notifier-common`); without that file, that of the newest list in `/var/lib/apt/lists`. When the install fails after a skipped update, harden and the AIDE installer update once and install again; a second failure ends the run | `LS_APT_LISTS_MAX_AGE` (seconds, default 21600; 0 updates every time), `LS_APT_UPDATE_STAMP`, `LS_APT_LISTS_DIR` |
 | `rkhunter --propupd` | `/var/lib/dpkg/status`, which dpkg rewrites when a package changes, is newer than rkhunter's property database `/var/lib/rkhunter/db/rkhunter.dat`, or that database is missing or empty | `LS_RKHUNTER_DAT`, `LS_DPKG_STATUS` |
 | Falco package (`install-falco.sh`) | the `falco` package is not installed | |
+| Falco restart (`install-falco.sh`) | Falco runs, and the run installed the package or changed its local rules; a selected unit that does not run is started instead | |
+| `ufw --force enable` | UFW is not active (`ufw status`), or it does not start at boot (`ENABLED` in `/etc/ufw/ufw.conf` is not `yes`). ufw writes `user.rules` and `user6.rules` again whenever it starts the firewall | `LS_UFW_CONF` |
+| `ufw default <policy> <direction>` | UFW is not active, or `ufw status verbose` reports another default policy for that direction. ufw writes `/etc/default/ufw`, `after.rules` and `after6.rules` again on every call | |
+| Installing a file: config files, drop-ins, units, the timer scripts and the code trees below `/usr/local/lib/linux-setup/` | the file is missing, or its content, owner or mode differs from what harden installs | |
 | The daemon's venv, and `pip install dbus-next` | the venv is missing; `dbus_next` cannot be imported from it | |
 
 A harden run says in its output whether `apt update` and
@@ -79,10 +85,18 @@ A harden run says in its output whether `apt update` and
 takes every file as it is as genuine, so running it less often also
 accepts fewer changes unseen.
 
+A file that is already as harden installs it is not written again, nor are
+its owner and mode set again, so it keeps its inode and its times and a
+harden that has nothing to change leaves nothing for `find -cnewer` or AIDE
+to see; the SSH baseline drop-in is the exception, installed with
+`install -C`, which leaves its content but sets owner and mode again.
+
 Still on every harden: `apt install` (it changes nothing for packages that
-are installed), the config files, units and timers, the daemon deployment,
-the AIDE installer with its own `apt-get update` (desktop and server
-profiles) and the renewal of the AIDE baseline at the end.
+are installed), the comparison of each file with what harden installs, the
+System settings that are set (the mail recipient in
+`/etc/linux-setup/security.env` and the weekly schedule in the timer
+override are written again), `sysctl --system`, the restart of the daemon
+and the renewal of the AIDE baseline at the end.
 
 Not run by harden: the scanners. Lynis and chkrootkit run in `audit`
 (`sudo bash scripts/provision-security.sh audit`, or `linux-setup audit`);
@@ -109,13 +123,19 @@ harden also deploys the GUI backend stack (issue #108):
   with `pip install --require-hashes --no-deps`, so pip takes only the wheel or
   sdist whose sha256 the file lists; a venv that already holds that version
   gets no install call
-- a harden started in a checkout installs `backend/` and `gui/` below
+- a harden started in a checkout installs `backend/` (its python files and
+  interface XML), `gui/`, `scripts/`, `security/` and `packaging/` below
   `/usr/local/lib/linux-setup/` as the checkout has them, root-owned,
-  without python's byte-code caches: a module the checkout no longer has
-  (renamed or removed by an update) is removed from the installed tree, so
-  the daemon never runs beside a module of an earlier layout. `scripts/` and
-  `security/` are copied over the installed ones; nothing is removed there
-- `linux-setupd.service` (canonical unit in `security/systemd/`) installed and enabled
+  without python's byte-code caches; directories and the scripts (`*.sh`)
+  get mode 0755, `common.sh`, which the scripts source, and every other file
+  0644. A file the checkout no longer has (renamed or removed by an update,
+  or added there by hand) is removed from the installed tree, so the daemon
+  never runs beside a module of an earlier layout; a file that is already
+  as the checkout has it is not written again. A harden started from the
+  installed tree installs none of these trees and removes nothing there
+- `linux-setupd.service` (canonical unit in `security/systemd/`) installed and enabled;
+  it sets `PYTHONDONTWRITEBYTECODE=1`, so the daemon writes no byte-code
+  caches into the installed tree
 
 ➡️ **See also:** [🔍 Audit & Reporting](Audit-&-Reporting.md)
 

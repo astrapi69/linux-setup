@@ -7,8 +7,8 @@
 #   when it exists (touched by APT::Update::Post-Invoke-Success in
 #   /etc/apt/apt.conf.d/15update-stamp of update-notifier-common), else as
 #   the newest file in the lists directory; no lists at all are not fresh.
-#   The AIDE installer, which harden calls for a profile with AIDE, runs
-#   apt-get update every time (PIN).
+#   The AIDE installer, which harden calls for a profile with AIDE, follows
+#   the same rule.
 # - rkhunter --propupd: dpkg rewrites its status file on every package
 #   change; the property database rkhunter.dat is renewed when it is older,
 #   or when there is none.
@@ -224,12 +224,12 @@ apt_get_sequence() {
   { grep -E '^apt-get (update|install)( |$)' "$CALLS" || true; } | cut -d' ' -f2 | paste -sd' ' -
 }
 
-@test "PIN: the AIDE installer with an update stamp one hour old runs apt-get update all the same" {
+@test "the AIDE installer with an update stamp one hour old runs no apt-get update" {
   touch -d '1 hour ago' "$STAMP"
   aide_installer
   [ "$status" -eq 0 ]
   cat "$CALLS"
-  [ "$(apt_get_sequence)" = "update install" ]
+  [ "$(apt_get_sequence)" = "install" ]
   [ "$(calls '^apt-get install -y aide aide-common$')" -eq 1 ]
 }
 

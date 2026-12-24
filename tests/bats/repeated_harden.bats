@@ -1,10 +1,10 @@
 #!/usr/bin/env bats
-# What a repeated harden writes (issue #151). The cases marked PIN hold
-# today's behaviour: a second harden writes the files it installs again,
-# copies the code trees over the installed ones, which keeps what the
-# checkout no longer has, and enables UFW and sets its defaults again.
-# The status change time is the one find -cnewer and AIDE read. What the
-# checkout changed is installed again, and backed up once where harden
+# A repeated harden that has nothing to change writes nothing (issue #151).
+# A file, directory or firewall setting that is already as harden would
+# make it stays untouched, its status change time included: that is the
+# time find -cnewer and AIDE read, and chown and chmod move it even when
+# owner and mode stay the same (POSIX.1-2017, chown() and chmod()). What
+# the checkout changed is installed again, and backed up once where harden
 # backs it up.
 # The SSH baseline drop-in is left out here: its step is changed elsewhere.
 # Runs as root on the disposable CI runner with a stubbed PATH; skipped
@@ -173,7 +173,7 @@ tree_files() {
   (cd "$1" && find . -name __pycache__ -prune -o -type f -print | sed 's|^\./||' | sort)
 }
 
-@test "PIN: a second harden right after the first writes the files it installs again, and adds no backup" {
+@test "a second harden right after the first changes the status of nothing it installs, and adds no backup" {
   run_harden
   local f
   for f in "${INSTALLED_FILES[@]}"; do
@@ -191,17 +191,7 @@ tree_files() {
   changed="$(changed_since "$mark")"
   echo "changed by the second harden:"
   echo "$changed"
-  for f in /etc/apt/apt.conf.d/20auto-upgrades /etc/default/linux-setup \
-    /etc/falco/falco_rules.local.yaml /etc/aide/aide.conf /etc/systemd/system/aide-check.timer \
-    /etc/systemd/system/linux-setupd.service /etc/systemd/system/security-check.timer \
-    /usr/share/polkit-1/actions/org.astrapi.linux-setup.policy \
-    /etc/dbus-1/system.d/org.astrapi.LinuxSetup1.conf /etc/logrotate.d/linux-setup \
-    "$LS_BASE/scripts/check-aide.sh" "$LS_BASE/scripts/provision-security.sh" \
-    "$LS_BASE/security/config/aide.conf" "$LS_BASE/packaging/daemon-requirements.txt" \
-    "$LS_BASE/backend/services.py" "$LS_BASE/gui/consent.py" "$LS_BASE/etc/logrotate.d/linux-setup"; do
-    echo "written again: $f"
-    grep -qxF -- "$f" <<< "$changed"
-  done
+  [ -z "$changed" ]
   [ "$(sudo find "$BACKUPS" -type f | wc -l)" -eq "$backups_before" ]
 }
 
@@ -246,17 +236,22 @@ tree_files() {
   sudo cmp "$REPO_ROOT/security/systemd/aide-check.service" /etc/systemd/system/aide-check.service
 }
 
-@test "PIN: harden keeps in the installed scripts, security and packaging trees what the checkout no longer has" {
+@test "harden removes from the installed scripts, security and packaging trees what the checkout no longer has" {
   run_harden
   sudo touch "$LS_BASE/scripts/retired-installer.sh" "$LS_BASE/security/config/retired.conf" \
     "$LS_BASE/packaging/retired.txt"
   sudo mkdir -p "$LS_BASE/security/retired-dir"
   sudo touch "$LS_BASE/security/retired-dir/file"
   run_harden
-  [ -e "$LS_BASE/scripts/retired-installer.sh" ]
-  [ -e "$LS_BASE/security/config/retired.conf" ]
-  [ -e "$LS_BASE/packaging/retired.txt" ]
-  [ -e "$LS_BASE/security/retired-dir/file" ]
+  [ ! -e "$LS_BASE/scripts/retired-installer.sh" ]
+  [ ! -e "$LS_BASE/security/config/retired.conf" ]
+  [ ! -e "$LS_BASE/packaging/retired.txt" ]
+  [ ! -e "$LS_BASE/security/retired-dir" ]
+  local tree
+  for tree in scripts security packaging; do
+    echo "tree: $tree"
+    [ "$(tree_files "$LS_BASE/$tree")" = "$(tree_files "$REPO_ROOT/$tree")" ]
+  done
 }
 
 @test "the installed trees are root-owned, directories and scripts 0755, common.sh and every other file 0644" {
@@ -294,13 +289,16 @@ ufw_as_hardened() {
   printf 'ENABLED=yes\n' > "$STUB/ufw.conf"
 }
 
-@test "PIN: a harden on a UFW that is active, starts at boot and has the profile's defaults enables it and sets both defaults again" {
+@test "a harden on a UFW that is active, starts at boot and has the profile's defaults neither enables it nor sets a default" {
   ufw_as_hardened
   run_harden
-  [ "$(calls '^ufw --force enable$')" -eq 1 ]
-  [ "$(calls '^ufw default deny incoming$')" -eq 1 ]
-  [ "$(calls '^ufw default allow outgoing$')" -eq 1 ]
+  [ "$(calls '^ufw --force enable')" -eq 0 ]
+  [ "$(calls '^ufw default ')" -eq 0 ]
+  # The rule for SSH is still asked for: ufw skips a rule it has itself.
   [ "$(calls '^ufw allow OpenSSH$')" -eq 1 ]
+  [[ "$output" == *"ufw --force enable skipped: UFW is active"* ]]
+  [[ "$output" == *"ufw default deny incoming skipped"* ]]
+  [[ "$output" == *"ufw default allow outgoing skipped"* ]]
 }
 
 @test "a harden on an active UFW that does not start at boot enables it" {
@@ -310,19 +308,19 @@ ufw_as_hardened() {
   [ "$(calls '^ufw --force enable$')" -eq 1 ]
 }
 
-@test "PIN: a harden sets both default policies, whatever UFW reports" {
+@test "a harden sets only the default policy that UFW does not report" {
   ufw_as_hardened
   printf 'allow (incoming), allow (outgoing), deny (routed)\n' > "$STUB/ufw.defaults"
   run_harden
   [ "$(calls '^ufw default deny incoming$')" -eq 1 ]
-  [ "$(calls '^ufw default ')" -eq 2 ]
+  [ "$(calls '^ufw default ')" -eq 1 ]
   grep -q '^deny (incoming), allow (outgoing)' "$STUB/ufw.defaults"
 }
 
-@test "PIN: a harden on an inactive UFW enables it, then sets both default policies" {
+@test "a harden on an inactive UFW enables it, then sets the defaults it does not report" {
   printf 'allow (incoming), allow (outgoing), deny (routed)\n' > "$STUB/ufw.defaults"
   run_harden
   [ "$(calls '^ufw --force enable$')" -eq 1 ]
   [ "$(calls '^ufw default deny incoming$')" -eq 1 ]
-  [ "$(calls '^ufw default ')" -eq 2 ]
+  [ "$(calls '^ufw default ')" -eq 1 ]
 }

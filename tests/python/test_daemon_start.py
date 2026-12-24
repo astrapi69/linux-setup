@@ -99,11 +99,12 @@ def test_the_units_command_gets_the_daemon_past_its_imports(tmp_path, leave_out,
     assert _how_far(proc) == expected, proc.stderr
 
 
-def test_pin_a_daemon_start_writes_byte_code_caches_into_the_installed_tree(tmp_path):
-    """PIN (issue #151): the daemon, started as the unit starts it, writes
-    byte-code caches into the installed tree, which harden installs without
-    them."""
+def test_a_daemon_start_leaves_no_byte_code_caches_in_the_installed_tree(tmp_path):
+    """harden installs the tree without byte-code caches and writes on each
+    run only what differs from the checkout (install_code_tree in
+    provision-security.sh). A daemon that wrote caches at its start would
+    give every harden files below /usr to remove (issue #151)."""
     tree = _install(tmp_path)
     proc = _start_as_the_unit_does(tree, tmp_path)
     assert _how_far(proc) == "main", proc.stderr
-    assert sorted(str(path.relative_to(tree)) for path in tree.rglob("__pycache__")) != []
+    assert sorted(str(path.relative_to(tree)) for path in tree.rglob("__pycache__")) == []

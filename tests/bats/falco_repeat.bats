@@ -1,8 +1,11 @@
 #!/usr/bin/env bats
 # install-falco.sh on a host where Falco is installed, its local rules are
 # in place and its driver unit runs: harden calls it on every run (issue
-# #151). The cases marked PIN hold today's behaviour: every run writes the
-# rules again, stops every Falco unit and restarts the selected one.
+# #151). A running Falco keeps the rules it read at its start, so it is
+# restarted when the run installed the package or changed the rules, and
+# left alone otherwise. A unit that is not active is started; another
+# driver unit that runs is stopped, since the driver units of the package
+# are alternatives without Conflicts= between them.
 # Runs as root on the disposable CI runner with a stubbed PATH: systemctl
 # keeps which units are active and records every call, dpkg reports the
 # Falco package installed. Skipped everywhere else, because the installer
@@ -117,7 +120,7 @@ rules_stamp() {
   sudo stat -c '%i %y %z' "$RULES"
 }
 
-@test "PIN: with the package installed, the rules in place and the driver unit active, the installer writes the rules again, stops every Falco unit and restarts the driver unit" {
+@test "with the package installed, the rules in place and the driver unit active, the installer stops and restarts no Falco unit" {
   run_installer
   sudo cmp "$REPO_ROOT/security/config/falco_rules_local.yaml" "$RULES"
   local stamp backups
@@ -126,14 +129,13 @@ rules_stamp() {
   sleep 1
   run_installer
   cat "$CALLS"
-  [ "$(calls '^systemctl stop falco\.service falco-bpf\.service falco-modern-bpf\.service$')" -eq 1 ]
-  [ "$(calls '^systemctl restart falco-modern-bpf\.service$')" -eq 1 ]
-  [ "$(rules_stamp)" != "$stamp" ]
+  [ "$(calls '^systemctl (stop|restart|start) ')" -eq 0 ]
+  [ "$(rules_stamp)" = "$stamp" ]
   [ "$(backup_count)" -eq "$backups" ]
   grep -qx falco-modern-bpf.service "$STUB/active"
 }
 
-@test "PIN: a changed rules file is installed and backed up once, and every Falco unit is stopped before the driver unit restarts" {
+@test "a changed rules file is installed and backed up once and gives exactly one restart of the driver unit" {
   run_installer
   local backups
   backups="$(backup_count)"
@@ -144,20 +146,20 @@ rules_stamp() {
   [ "$(backup_count)" -eq $((backups + 1)) ]
   [ "$(calls '^systemctl restart ')" -eq 1 ]
   [ "$(calls '^systemctl restart falco-modern-bpf\.service$')" -eq 1 ]
-  [ "$(calls '^systemctl stop ')" -eq 1 ]
+  [ "$(calls '^systemctl stop ')" -eq 0 ]
 }
 
-@test "PIN: a driver unit that is not active is started and restarted" {
+@test "a driver unit that is not active is started, not restarted" {
   run_installer
   : > "$STUB/active"
   run_installer
   cat "$CALLS"
   grep -qx falco-modern-bpf.service "$STUB/active"
   [ "$(calls '^systemctl enable --now falco-modern-bpf\.service$')" -eq 1 ]
-  [ "$(calls '^systemctl restart falco-modern-bpf\.service$')" -eq 1 ]
+  [ "$(calls '^systemctl restart ')" -eq 0 ]
 }
 
-@test "PIN: every driver unit is stopped, then the selected one is started" {
+@test "another driver unit that runs is stopped, the selected unit and its alias are not" {
   # A package that has falco-bpf.service as well.
   printf '%s enabled enabled\n' falco-bpf.service falco-custom.service falco-kmod.service \
     falco-modern-bpf.service > "$STUB/unit-files"
@@ -167,5 +169,7 @@ rules_stamp() {
   cat "$CALLS"
   grep -qx falco-modern-bpf.service "$STUB/active"
   [ "$(grep -cx falco-bpf.service "$STUB/active" || true)" -eq 0 ]
-  [ "$(calls '^systemctl stop falco\.service falco-bpf\.service falco-modern-bpf\.service$')" -eq 1 ]
+  [ "$(calls '^systemctl stop falco-bpf\.service$')" -eq 1 ]
+  [ "$(calls '^systemctl (stop|restart) (.* )?falco-modern-bpf\.service( |$)')" -eq 0 ]
+  [ "$(calls '^systemctl stop (.* )?falco\.service( |$)')" -eq 0 ]
 }
