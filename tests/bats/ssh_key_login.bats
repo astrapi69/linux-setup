@@ -87,6 +87,7 @@ EOF
 teardown() {
   [ -n "${STUB:-}" ] || return 0
   [ -z "${ECRYPTFS_MADE:-}" ] || sudo rm -rf "$ECRYPTFS_MADE"
+  [ -z "${KEPT_PID:-}" ] || kill "$KEPT_PID" 2>/dev/null || true
   sudo rm -f /etc/ssh/sshd_config.d/00-linux-setup.conf
   sudo rm -f /usr/share/polkit-1/actions/org.astrapi.linux-setup.policy
   sudo rm -f /etc/dbus-1/system.d/org.astrapi.LinuxSetup1.conf
@@ -331,6 +332,71 @@ ssh_left_alone() {
   check_as_root
   [ "$status" -eq 1 ]
   [ "$output" = "cannot tell: SSHD_OPTS in $STUB/default-ssh gives sshd options this check does not see" ]
+}
+
+@test "the preview as root takes no SUDO_USER whose name is not a plain user name" {
+  # getent knows an account named with a space; its name would go into the
+  # plan's lines and into a command printed for the admin.
+  cat > "$STUB/getent" <<EOF
+#!/usr/bin/env bash
+if [ "\$#" -eq 3 ] && [ "\$1" = passwd ] && [ "\$2" = -- ] && [ "\$3" = 'odd name' ]; then
+  printf 'odd name:x:%s:%s::%s:/bin/bash\n' "$(id -u)" "$(id -g)" "$FAKE_HOME"
+  exit 0
+fi
+exec /usr/bin/getent "\$@"
+EOF
+  chmod +x "$STUB/getent"
+  give_the_user_a_key
+  plan_as_root SUDO_USER='odd name'
+  local note
+  note="$(jq -r '.[0].note' <<<"$SSH_ENTRY")"
+  [[ "$note" == *"key login over SSH as root is not confirmed (cannot tell: the name of the invoking user is not a plain user name)"* ]]
+  [[ "$note" != *"odd name"* ]]
+}
+
+# kill_session of provision-security.sh, with a warn that prints.
+load_kill_session() {
+  warn() { echo "warning: $*"; }
+  source <(sed -n '/^kill_session() {$/,/^}$/p' "$REPO_ROOT/scripts/provision-security.sh")
+  declare -F kill_session >/dev/null
+}
+
+@test "kill_session reads the whole stat file: a process name with a newline does not make a process a member" {
+  load_kill_session
+  # A process outside every session of the check whose name reads like the
+  # start of a stat line of session 99999, newline included (a process may
+  # name itself, proc(5) /proc/PID/comm).
+  bash -c 'printf "x) S 1 1 99999\n" > /proc/self/comm && while :; do sleep 1; done' &
+  KEPT_PID=$!
+  local i
+  for i in $(seq 50); do
+    grep -q '^x) S 1 1 99999$' "/proc/$KEPT_PID/comm" && break
+    sleep 0.1
+  done
+  kill_session 99999
+  # Still there, and not a zombie (its real state follows the last ") ").
+  sleep 0.2
+  [ -r "/proc/$KEPT_PID/stat" ]
+  run grep -c ') Z ' "/proc/$KEPT_PID/stat"
+  [ "$output" = 0 ]
+}
+
+@test "kill_session does not count a zombie of the session" {
+  load_kill_session
+  # A session whose only member has ended: its parent, outside the
+  # session, never waits for it (exec sleep), so it stays a zombie.
+  bash -c 'setsid sh -c "exit 0" & echo "$!" > "$1"; exec sleep 30' kept "$STUB/zombie.pid" &
+  KEPT_PID=$!
+  local i zombie=""
+  for i in $(seq 50); do
+    zombie="$(cat "$STUB/zombie.pid" 2>/dev/null || true)"
+    [ -n "$zombie" ] && grep -q ') Z ' "/proc/$zombie/stat" && break
+    sleep 0.1
+  done
+  grep -q ') Z ' "/proc/$zombie/stat"
+  run kill_session "$zombie"
+  [ "$status" -eq 0 ]
+  [[ "$output" != *"were still there"* ]]
 }
 
 @test "the check as root takes /home/.ecryptfs/USER for a home that may be locked at the next login" {

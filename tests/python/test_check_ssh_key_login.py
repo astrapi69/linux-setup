@@ -1250,6 +1250,19 @@ def test_control_characters_from_a_file_name_are_not_printed(tmp_path, keys):
     assert f"StrictModes refuses it: bad ownership or modes for the directory {m.home}/keys?]0;title?dir" in out
 
 
+def test_harden_takes_a_user_name_by_the_same_rule_as_the_check():
+    """harden names the invoking user in the plan, the SSH findings and a
+    command for the admin, and passes it to the check, which refuses a name
+    that is not plain: both test it with the same expression."""
+    def rule(path):
+        lines = path.read_text(encoding="utf-8").splitlines()
+        start = lines.index("is_user_name() {")
+        return [line.strip() for line in lines[start:start + 4] if "=~" in line]
+    check_rule = rule(CHECK)
+    assert len(check_rule) == 1
+    assert rule(SCRIPTS / "common.sh") == check_rule
+
+
 # --- what the script relies on ------------------------------------------------------
 
 def test_ssh_keygen_reads_an_authorized_keys_line_from_standard_input(keys):

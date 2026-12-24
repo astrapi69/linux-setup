@@ -103,7 +103,8 @@ When running `provision-security.sh` via `sudo`, the report was written to `/roo
 
 **Now:**  
 The script detects the invoking user (`$SUDO_USER`) and automatically saves  
-the report under `~/linux-setup-report/latest.md`, ensuring the normal user can open it directly.
+the report under `~/linux-setup-report/latest.md`, ensuring the normal user can open it directly.  
+It takes `$SUDO_USER` only when it names an account here other than root whose name is a plain user name (no space, `:`, `/` or `,`); otherwise the run counts as root's.
 
 💡 If you updated from an older version, just re-run:
 ```bash

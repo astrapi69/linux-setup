@@ -76,9 +76,11 @@ if [[ -n "${SUDO_USER:-}" && "$SUDO_USER" != "root" ]] \
   && report_pw="$(getent passwd -- "$SUDO_USER")"; then
   IFS=: read -r pw_name _ pw_uid pw_gid _ pw_home _ <<< "$report_pw"
   # getent also answers a number with the account of that uid; only the
-  # entry of exactly this name with a home of its own counts.
+  # entry of exactly this name with a home of its own counts, and only a
+  # plain user name (is_user_name): the name goes into the plan's lines, the
+  # SSH findings and a command printed for the admin.
   if [[ "$pw_name" == "$SUDO_USER" && "$pw_uid" =~ ^[0-9]+$ && "$pw_uid" != 0 \
-    && "$pw_gid" =~ ^[0-9]+$ && "$pw_home" == /* ]]; then
+    && "$pw_gid" =~ ^[0-9]+$ && "$pw_home" == /* ]] && is_user_name "$pw_name"; then
     REPORT_USER="$pw_name"
     REPORT_UID="$pw_uid"
     REPORT_GID="$pw_gid"
@@ -342,22 +344,27 @@ fi
 # The check runs in a session of its own; a process group is not enough,
 # because the check's own timeout puts the reading of the key files in a
 # process group of its own (timeout(1) without --foreground). Repeats until
-# a pass finds no process, at most ten times.
+# a pass finds no process, at most ten times, a tenth of a second apart. A
+# zombie (state Z) has ended already and only waits for its parent: it does
+# not count.
 kill_session() {
-  local sid="$1" stat pid rest found pass
+  local sid="$1" stat pid content rest found pass
   local -a fields
   for pass in 1 2 3 4 5 6 7 8 9 10; do
     found=0
     for stat in /proc/[0-9]*/stat; do
       pid="${stat#/proc/}"
       pid="${pid%/stat}"
-      rest=""
-      { read -r rest <"$stat"; } 2>/dev/null || true
-      # The fields after the command name in parentheses: state, ppid,
-      # pgrp, session (proc(5)).
-      rest="${rest##*) }"
+      content=""
+      { content="$(<"$stat")"; } 2>/dev/null || true
+      # The command name stands in parentheses and may hold any character,
+      # ") " and newlines included; the fields after it follow the last
+      # ") ": state, ppid, pgrp, session (proc(5)). The whole file is read,
+      # not only its first line.
+      [[ "$content" == *") "* ]] || continue
+      rest="${content##*) }"
       read -ra fields <<<"$rest"
-      if [[ "${fields[3]:-}" == "$sid" ]]; then
+      if [[ "${fields[3]:-}" == "$sid" && "${fields[0]:-}" != "Z" ]]; then
         kill -KILL "$pid" 2>/dev/null || true
         found=1
       fi
@@ -365,6 +372,7 @@ kill_session() {
     if ((found == 0)); then
       return 0
     fi
+    sleep 0.1
   done
   warn "processes of the key login check (session $sid) were still there after ${pass} passes"
 }
