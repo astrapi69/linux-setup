@@ -4,6 +4,8 @@ import json
 from dbus_next.aio import MessageBus
 from dbus_next import BusType, MessageFlag
 
+from backend.storage.settings import user_store
+
 SERVICE = "org.astrapi.LinuxSetup1"
 OBJ_PATH = "/org/astrapi/LinuxSetup1"
 IFACE = "org.astrapi.LinuxSetup1"
@@ -17,6 +19,16 @@ CLICK = MessageFlag.ALLOW_INTERACTIVE_AUTHORIZATION
 # daemon answers at once, refused unless polkit still keeps the caller's
 # authorization, and puts no prompt on the screen.
 NO_PROMPT = MessageFlag.NONE
+
+
+def user_settings():
+    """The user's own settings store (~/.config/linux-setup/settings.json).
+
+    The GUI reads and writes it without the daemon: no root is involved.
+    It is the one part of backend/storage the GUI reaches, and only through
+    this adapter (issue #146, tests/python/test_dependency_rules.py).
+    """
+    return user_store()
 
 
 class BackendClient:
