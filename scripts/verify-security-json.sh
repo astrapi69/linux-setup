@@ -27,6 +27,13 @@ if ! command -v python3 >/dev/null 2>&1; then
   exit 3
 fi
 
+# The checks hand their results to the JSON writer at the end through files
+# in this directory; the Falco alerts check puts the journal entries it read
+# here.
+TMPDIR="$(mktemp -d)"
+cleanup() { rm -rf -- "$TMPDIR"; }
+trap cleanup EXIT
+
 # ---------- Profile ----------
 # harden records the profile it applied as LS_PROFILE in
 # /etc/default/linux-setup, and the daily unit passes that file on as its
@@ -155,6 +162,7 @@ done
 # first installed) when none is; masked and missing drivers are no problem.
 falco_running=0
 falco_inactive=()
+falco_active=()
 falco_units=("${FALCO_SERVICES[@]}")
 if [[ "$EXPECT_FALCO" != "true" ]]; then
   falco_units=()
@@ -166,7 +174,10 @@ for svc in "${falco_units[@]+"${falco_units[@]}"}"; do
     falco_inactive+=("$svc")
   else
     record_unit "$svc" "$state"
-    if [[ "$state" == "active" ]]; then falco_running=1; fi
+    if [[ "$state" == "active" ]]; then
+      falco_running=1
+      falco_active+=("$svc")
+    fi
   fi
 done
 if ((${#falco_inactive[@]})); then
@@ -207,6 +218,89 @@ elif command -v falco >/dev/null 2>&1; then
 else
   falco_rules_validation="no_falco"
   warn "Falco binary not present; skipping validation"
+fi
+echo
+
+# ---------- Falco alerts ----------
+# Falco raises an alert when an event matches one of its rules. The units of
+# the Falco package discard its standard output (StandardOutput=null in
+# scripts/systemd/ of falcosecurity/falco 0.45.2), so an alert reaches the
+# journal of the unit through Falco's syslog output (syslog_output, on in the
+# falco.yaml of the package): one message per alert, the rule's priority as
+# its syslog priority (outputs_syslog.cpp; Falco's priorities emergency to
+# debug are 0 to 7, falco_common.h, the levels of syslog(3)). So
+# journalctl --priority=warning selects the alerts of priority warning and
+# above, together with Falco's own log messages of those levels, which the
+# JSON writer tells apart by their form.
+#
+# The period: from the run before to this one, that is one day, or seven
+# with the weekly schedule (timer.schedule in the system settings), plus the
+# 10 minutes security-check.timer may start late (RandomizedDelaySec), so
+# that two runs leave no gap. At most FALCO_ALERT_ENTRIES entries are read,
+# the newest: journalctl walks back from the end of the journal (--reverse)
+# through the entries of the unit and priorities asked for, and stops at
+# --since or after --lines (journalctl.c, systemd 249 and 255). --all keeps
+# a message of more than 4096 bytes, which --output=json prints as null
+# otherwise (journalctl(1)).
+#
+# Falco not expected by the profile, absent or not running, or a journal
+# that cannot be read: nothing is read and no finding made. A missing or
+# stopped Falco is reported by the package and service checks above.
+# LS_SETTINGS_FILE overrides the settings location (test seam).
+echo "== Checking Falco alerts =="
+FALCO_ALERT_ENTRIES=10000
+FALCO_LATE_START_MINUTES=10
+falco_journal_units=()
+if [[ "$EXPECT_FALCO" != "true" ]]; then
+  dim "Falco not expected (profile $recorded_profile); its alerts are not read"
+elif ((${#falco_active[@]} == 0)); then
+  dim "No Falco unit is running; its alerts are not read"
+elif ! command -v journalctl >/dev/null 2>&1; then
+  warn "journalctl not found; Falco alerts not read"
+else
+  # falco.service is an alias of the driver unit in the package; the journal
+  # knows the unit by its own name, which systemctl show -p Id prints. The
+  # name goes into the finding's command, so only a plain service name is
+  # taken (the letters are listed: a range in a bracket expression follows
+  # the locale's collating sequence, bash(1)).
+  falco_unit_re='^[ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789:_.@-]+\.service$'
+  for svc in "${falco_active[@]}"; do
+    unit="$(systemctl show --value -p Id "$svc" 2>/dev/null || true)"
+    [[ "$unit" =~ $falco_unit_re ]] || unit="$svc"
+    known=0
+    for seen in "${falco_journal_units[@]+"${falco_journal_units[@]}"}"; do
+      if [[ "$seen" == "$unit" ]]; then known=1; fi
+    done
+    if ((known == 0)); then falco_journal_units+=("$unit"); fi
+  done
+  SETTINGS_FILE="${LS_SETTINGS_FILE:-/etc/linux-setup/settings.json}"
+  falco_schedule="$(python3 -I -c 'import json, sys
+try:
+    with open(sys.argv[1], encoding="utf-8") as f:
+        value = json.load(f).get("timer.schedule")
+except Exception:
+    value = None
+print(value if isinstance(value, str) else "")' "$SETTINGS_FILE" 2>/dev/null || true)"
+  falco_period_days=1
+  if [[ "$falco_schedule" == "weekly-sun-03:00" ]]; then falco_period_days=7; fi
+  falco_since_epoch=$(($(date +%s) - falco_period_days * 86400 - FALCO_LATE_START_MINUTES * 60))
+  falco_since="$(date -u -d "@$falco_since_epoch" '+%Y-%m-%d %H:%M:%S UTC')"
+  falco_unit_args=()
+  for unit in "${falco_journal_units[@]}"; do falco_unit_args+=("--unit=$unit"); done
+  if journalctl --quiet --no-pager --output=json --output-fields=MESSAGE --all \
+    --priority=warning --reverse --lines="$FALCO_ALERT_ENTRIES" --since="$falco_since" \
+    "${falco_unit_args[@]}" >"$TMPDIR/falco_journal.json" 2>/dev/null; then
+    printf '%s\n' "${falco_journal_units[@]}" >"$TMPDIR/falco_units.txt"
+    printf '%s' "$falco_since" >"$TMPDIR/falco_since.txt"
+    printf '%s' "$FALCO_ALERT_ENTRIES" >"$TMPDIR/falco_limit.txt"
+    ok "Falco alerts read from the journal of ${falco_journal_units[*]} since $falco_since"
+    if [[ ${EUID:-$(id -u)} -ne 0 ]]; then
+      dim "Not run as root: the journal may hide Falco's messages from this user"
+    fi
+  else
+    rm -f -- "$TMPDIR/falco_journal.json"
+    warn "The journal of ${falco_journal_units[*]} could not be read; Falco alerts not read"
+  fi
 fi
 echo
 
@@ -402,10 +496,6 @@ for s in "${services_stopped[@]}"; do
 done
 
 # ---------- Emit JSON via python (temp files, no NUL pitfalls) ----------
-TMPDIR="$(mktemp -d)"
-cleanup() { rm -rf -- "$TMPDIR"; }
-trap cleanup EXIT
-
 write_list() {
   local file="$1"
   shift || true
@@ -440,7 +530,7 @@ write_list "$TMPDIR/enable_cmds.txt"  "${enable_cmds[@]}"
 write_list "$TMPDIR/start_cmds.txt"   "${start_cmds[@]}"
 
 python3 - "$JSON_OUT" "$TMPDIR" <<'PY'
-import json, sys, os
+import json, sys, os, re
 
 out_path = sys.argv[1]
 tmpdir   = sys.argv[2]
@@ -491,6 +581,137 @@ if compliance_report_path and os.path.exists(compliance_report_path):
             compliance_findings.extend(compliance_report_findings)
     except Exception:
         pass
+
+# The alerts the Falco check read. falco_journal.json holds the entries
+# journalctl --output=json printed, one per line; it is there only when the
+# journal could be read. An alert has one of the two forms Falco 0.45.2
+# writes (userspace/engine/formats.cpp): text "<time>: <Priority> <output>",
+# the output JSON-escaped so that the alert stays one line, or, with
+# json_output, a JSON object with "rule" and "priority". Falco's own log
+# messages have neither form (logger.cpp). No text of an alert reaches the
+# finding: only the count, a name of FALCO_PRIORITIES and the rule names of
+# JSON alerts, cut to RULE_CHARACTERS and RULE_NAME_MAX characters.
+FALCO_PRIORITIES = ("Emergency", "Alert", "Critical", "Error", "Warning",
+                    "Notice", "Informational", "Debug")
+FALCO_TEXT_ALERT = re.compile(r"[0-9][0-9:.TZ+-]*: (%s) " % "|".join(FALCO_PRIORITIES))
+RULE_CHARACTERS = frozenset("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789 _-./:")
+RULE_NAME_MAX = 64
+RULES_LISTED = 3
+UNIT_NAME = re.compile(r"[A-Za-z0-9:_.@-]+\.service")
+SINCE_UTC = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}:[0-9]{2} UTC")
+
+
+def as_text(value):
+    """A journal value as text: a string, or an array of byte values, the
+    form journalctl prints a value with non-printable or non-UTF-8 bytes in
+    (JOURNAL_EXPORT_FORMATS.md, systemd 255). None for anything else, such
+    as the null of a value journalctl did not print."""
+    if isinstance(value, str):
+        return value
+    if isinstance(value, list) and value and all(type(b) is int and 0 <= b <= 255 for b in value):
+        return bytes(value).decode("utf-8", "replace")
+    return None
+
+
+def journal_message(entry):
+    """The MESSAGE of an entry; of a field the entry holds more than once,
+    which journalctl prints as an array of its values, the first."""
+    value = entry.get("MESSAGE") if isinstance(entry, dict) else None
+    text = as_text(value)
+    if text is None and isinstance(value, list) and value:
+        text = as_text(value[0])
+    return text
+
+
+def rule_name(raw):
+    name = "".join(c if c in RULE_CHARACTERS else "?" for c in raw).strip()
+    if len(name) > RULE_NAME_MAX:
+        name = name[:RULE_NAME_MAX - 3] + "..."
+    return name or "?"
+
+
+def falco_alert(message):
+    """(index in FALCO_PRIORITIES, rule name or None) of an alert, None for
+    any other message."""
+    match = FALCO_TEXT_ALERT.match(message)
+    if match:
+        return FALCO_PRIORITIES.index(match.group(1)), None
+    if not message.startswith("{"):
+        return None
+    try:
+        alert = json.loads(message)
+    except (ValueError, RecursionError):
+        return None
+    if (isinstance(alert, dict) and alert.get("priority") in FALCO_PRIORITIES
+            and isinstance(alert.get("rule"), str)):
+        return FALCO_PRIORITIES.index(alert["priority"]), rule_name(alert["rule"])
+    return None
+
+
+def count_text(n, word):
+    return f"{n} {word}" if n == 1 else f"{n} {word}s"
+
+
+def falco_alerts_findings():
+    path = os.path.join(tmpdir, "falco_journal.json")
+    units = [u for u in read_list("falco_units.txt") if UNIT_NAME.fullmatch(u)]
+    since = read_str("falco_since.txt")
+    limit = read_str("falco_limit.txt")
+    if not (os.path.exists(path) and units and SINCE_UTC.fullmatch(since)
+            and re.fullmatch(r"[0-9]+", limit)):
+        return []
+    warning = FALCO_PRIORITIES.index("Warning")
+    entries = alerts = text_alerts = 0
+    highest = len(FALCO_PRIORITIES)
+    rules = {}
+    with open(path, "rb") as f:
+        for line in f:
+            entries += 1
+            try:
+                message = journal_message(json.loads(line))
+            except (ValueError, RecursionError):
+                continue
+            alert = falco_alert(message) if message else None
+            if alert is None or alert[0] > warning:
+                continue
+            priority, rule = alert
+            alerts += 1
+            highest = min(highest, priority)
+            if rule is None:
+                text_alerts += 1
+            else:
+                rules[rule] = rules.get(rule, 0) + 1
+    if not alerts:
+        return []
+    count = count_text(alerts, "alert")
+    if entries >= int(limit):
+        count = "at least " + count
+    ranked = sorted(rules.items(), key=lambda item: (-item[1], item[0]))
+    if ranked:
+        parts = ["Rules that fired most: " + ", ".join(
+            f"{name} ({n})" for name, n in ranked[:RULES_LISTED])]
+        if len(ranked) > RULES_LISTED:
+            parts.append(count_text(len(ranked) - RULES_LISTED, "more rule") + " fired")
+        if text_alerts:
+            parts.append(("1 alert was" if text_alerts == 1 else f"{text_alerts} alerts were")
+                         + " written as text, which does not name the rule")
+        detail = "; ".join(parts)
+    else:
+        detail = "Falco wrote these alerts as text, which does not name the rule"
+    severity = "high" if highest <= FALCO_PRIORITIES.index("Critical") else "medium"
+    return [{
+        "id": "falco.alerts",
+        "title": f"Falco raised {count} since {since}, the highest of priority {FALCO_PRIORITIES[highest]}",
+        "severity": severity,
+        "status": "unfixed",
+        "source": "falco",
+        "detail": detail,
+        "solution": ("Read them with: sudo journalctl " + " ".join(f"--unit={u}" for u in units)
+                     + f' --since="{since}" --priority=warning'),
+    }]
+
+
+falco_alerts = falco_alerts_findings()
 
 doc = {
   "os":               read_str("distro.txt"),
@@ -569,7 +790,7 @@ doc = {
     for line in read_list("usbguard_findings.txt")
     for parts in [line.split("\t")]
     if len(parts) == 3
-  ] + [
+  ] + falco_alerts + [
     # A unit that is installed and not running; masked and missing units
     # are not in this list.
     {
@@ -609,6 +830,11 @@ doc = {
 
 with open(out_path, "w", encoding="utf-8") as f:
     json.dump(doc, f, ensure_ascii=False, indent=2)
+
+# The title of the Falco finding, for the script's output and exit code.
+if falco_alerts:
+    with open(os.path.join(tmpdir, "falco_alerts_title.txt"), "w", encoding="utf-8") as f:
+        f.write(falco_alerts[0]["title"])
 PY
 
 if [[ -s "$JSON_OUT" ]]; then
@@ -618,9 +844,15 @@ else
   exit 2
 fi
 
+falco_alerts=0
+if [[ -s "$TMPDIR/falco_alerts_title.txt" ]]; then
+  falco_alerts=1
+  err "$(<"$TMPDIR/falco_alerts_title.txt")"
+fi
+
 # ---------- Exit code ----------
 rc=0
-if ((${#missing_pkgs[@]})) || ((${#services_stopped[@]})) || ((${#sysctl_deviations[@]})) || ((${#ssh_deviations[@]})) || ((${#updates_deviations[@]})) || ((aide_missing_db)) || ((${#apparmor_findings[@]})) || ((${#usbguard_findings[@]})) || ((firewall_inactive)); then
+if ((${#missing_pkgs[@]})) || ((${#services_stopped[@]})) || ((${#sysctl_deviations[@]})) || ((${#ssh_deviations[@]})) || ((${#updates_deviations[@]})) || ((aide_missing_db)) || ((${#apparmor_findings[@]})) || ((${#usbguard_findings[@]})) || ((firewall_inactive)) || ((falco_alerts)); then
   rc=1
 fi
 exit "$rc"

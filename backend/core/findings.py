@@ -20,7 +20,8 @@ FINDING_FIELDS = {
 NON_EMPTY_FINDING_FIELDS = ("id", "source")
 
 # Fields some producers add: detail and solution (Lynis, the AIDE and
-# OpenSCAP checks), pid, comm and exe (the process check).
+# OpenSCAP checks, the Falco alerts of verify-security-json.sh), pid, comm
+# and exe (the process check).
 OPTIONAL_FINDING_FIELDS = {
     "detail": str,
     "solution": str,
