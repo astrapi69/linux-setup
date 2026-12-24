@@ -4,13 +4,17 @@
 # (/etc/ufw/ufw.conf, /etc/default/ufw, /etc/ufw/user.rules, user6.rules;
 # ufw/backend.py files{} and backend_iptables.py _write_rules) and the Falco
 # local rules. A file that the step leaves as it is gets no backup, so a
-# repeated harden does not add copies of the same content.
+# repeated harden does not add copies of the same content. The same holds
+# for the firewall fix (firewall.disabled), which writes the UFW files as
+# harden does, and for install-auditd.sh, which writes the audit rules.
 # Runs as root on the disposable CI runner with a stubbed PATH, skipped
-# everywhere else, because the files live below /etc.
+# everywhere else, because the files live below /etc. The cases "through
+# sudo" run as the runner's user, whose sudo makes them root.
 
 setup() {
   [ -n "${GITHUB_ACTIONS:-}" ] || skip "runs as root, only on the CI runner"
   REPO_ROOT="$(cd "$BATS_TEST_DIRNAME/../.." && pwd)"
+  REAL_SUDO="$(command -v sudo)"
   STUB="$(mktemp -d)"
   CALLS="$STUB/calls.log"
   : > "$CALLS"
@@ -18,7 +22,7 @@ setup() {
   SAVE="$STUB/saved"
   mkdir -p "$SAVE"
   local cmd
-  for cmd in apt apt-get systemctl rkhunter chkrootkit lynis sshd sysctl curl gpg; do
+  for cmd in apt apt-get systemctl rkhunter chkrootkit lynis sshd sysctl curl gpg augenrules; do
     printf '#!/usr/bin/env bash\necho "%s $*" >> "%s"\nexit 0\n' "$cmd" "$CALLS" > "$STUB/$cmd"
     chmod +x "$STUB/$cmd"
   done
@@ -27,14 +31,26 @@ setup() {
   chmod +x "$STUB/tee"
   printf '#!/usr/bin/env bash\nexec "$@"\n' > "$STUB/sudo"
   chmod +x "$STUB/sudo"
+  # For a run as the runner's user: a sudo that makes the command root and
+  # keeps the stubs of PATH in front of it.
+  mkdir -p "$STUB/user-bin"
+  printf '#!/usr/bin/env bash\nexec "%s" env PATH="$PATH" "$@"\n' "$REAL_SUDO" > "$STUB/user-bin/sudo"
+  chmod +x "$STUB/user-bin/sudo"
   # ufw changes the files the real one changes: enabling writes ufw.conf,
   # a default policy writes /etc/default/ufw, a rule writes user.rules.
-  # user6.rules stays as it is, like a system without IPv6 rules.
+  # user6.rules stays as it is, like a system without IPv6 rules. A rule
+  # cannot be added, and nothing is written, while ufw.allow.fails exists.
   cat > "$STUB/ufw" <<EOF
 #!/usr/bin/env bash
 echo "ufw \$*" >> "$CALLS"
 case "\$1" in
-  allow) echo "# rule \$2" >> /etc/ufw/user.rules ;;
+  allow)
+    if [ -f "$STUB/ufw.allow.fails" ]; then
+      echo "ERROR: Could not find a profile matching '\$2'" >&2
+      exit 1
+    fi
+    echo "# rule \$2" >> /etc/ufw/user.rules
+    ;;
   default) echo "# default \$2 \$3" >> /etc/default/ufw ;;
   --force) echo "ENABLED=yes" >> /etc/ufw/ufw.conf ;;
   status) echo "Status: active" ;;
@@ -50,6 +66,7 @@ EOF
     /etc/default/ufw
     /etc/ufw/user.rules
     /etc/ufw/user6.rules
+    /etc/audit/rules.d/linux-setup.rules
   )
   local i=0 f
   for f in "${MANAGED[@]}"; do
@@ -58,7 +75,8 @@ EOF
     fi
     i=$((i + 1))
   done
-  sudo mkdir -p /etc/apt/apt.conf.d /etc/falco /etc/ufw /etc/default
+  sudo mkdir -p /etc/apt/apt.conf.d /etc/falco /etc/ufw /etc/default /etc/audit/rules.d
+  AUDIT_DIR_MODE=""
   unplant_all
 }
 
@@ -73,8 +91,12 @@ teardown() {
     fi
     i=$((i + 1))
   done
+  if [ -n "${AUDIT_DIR_MODE:-}" ]; then
+    sudo chmod "$AUDIT_DIR_MODE" /etc/audit
+  fi
+  # root made the backup directory and, in some cases, files below STUB.
   sudo rm -rf "$BACKUPS"
-  rm -rf "$STUB"
+  sudo rm -rf "$STUB"
 }
 
 unplant_all() {
@@ -116,6 +138,67 @@ backup_count() {
 # The content of the one backup of <basename>.
 backup_content() {
   sudo bash -c 'cat "$1"/"$2"_[0-9]*' _ "$BACKUPS" "$1"
+}
+
+# The firewall fix, as the backend starts it; leaves the path of the run's
+# JSON in RUN_JSON, taken from the run's own output.
+run_fix() {
+  run sudo env PATH="$STUB:$PATH" LS_BACKUP_DIR="$BACKUPS" \
+    bash "$REPO_ROOT/scripts/provision-security.sh" fix --fix firewall.disabled
+  if [ "$status" -ne 0 ]; then
+    printf '%s\n' "$output" >&2
+  fi
+  [ "$status" -eq 0 ]
+  RUN_JSON="$(printf '%s\n' "$output" | grep -oE '/var/log/linux-setup/provision-security_[0-9_-]+\.json' | tail -n 1)"
+  [ -n "$RUN_JSON" ]
+}
+
+run_auditd_installer() {
+  run sudo env PATH="$STUB:$PATH" LS_BACKUP_DIR="$BACKUPS" \
+    bash "$REPO_ROOT/scripts/install-auditd.sh"
+  if [ "$status" -ne 0 ]; then
+    printf '%s\n' "$output" >&2
+  fi
+  [ "$status" -eq 0 ]
+}
+
+# install-auditd.sh as the wiki starts it: as a user other than root, who
+# calls sudo for every step that needs root.
+run_auditd_installer_as_user() {
+  run env PATH="$STUB/user-bin:$STUB:$PATH" LS_BACKUP_DIR="$BACKUPS" \
+    bash "$REPO_ROOT/scripts/install-auditd.sh"
+  if [ "$status" -ne 0 ]; then
+    printf '%s\n' "$output" >&2
+  fi
+  [ "$status" -eq 0 ]
+}
+
+# <function> <argument>...: a function of common.sh, called as the runner's
+# user with the sudo of user-bin.
+common_as_user() {
+  run env PATH="$STUB/user-bin:$STUB:$PATH" LS_BACKUP_DIR="$BACKUPS" \
+    bash -c 'source "$1" && shift && "$@"' _ "$REPO_ROOT/scripts/common.sh" "$@"
+}
+
+# Inode and modification time of <path>, nanoseconds included: a rewrite
+# changes the time even when it keeps the inode.
+file_stamp() {
+  sudo stat -c '%i %y' "$1"
+}
+
+# /etc/audit as a directory only root may enter (mode 0750 root:root): a
+# user other than root cannot even see that the rules file exists.
+# teardown puts the mode back.
+root_only_audit_dir() {
+  AUDIT_DIR_MODE="$(sudo stat -c '%a' /etc/audit)"
+  sudo chmod 0750 /etc/audit
+}
+
+plant_ufw_files() {
+  plant /etc/ufw/ufw.conf 'ENABLED=no'
+  plant /etc/default/ufw 'DEFAULT_INPUT_POLICY="ACCEPT"'
+  plant /etc/ufw/user.rules '# user rules before'
+  plant /etc/ufw/user6.rules '# user6 rules before'
 }
 
 # --- 20auto-upgrades ------------------------------------------------------
@@ -179,6 +262,56 @@ backup_content() {
   [ "$(backup_count user6.rules)" -eq 0 ]
 }
 
+# --- the firewall fix (firewall.disabled) ---------------------------------
+# It adds the rule for SSH and enables UFW: ufw writes user.rules and
+# ufw.conf. It sets no default policy and no IPv6 rule.
+
+@test "the firewall fix replaces the UFW files it changes without a backup" {
+  plant_ufw_files
+  run_fix
+  [ "$(sudo jq -r '.fix_applied' "$RUN_JSON")" = "true" ]
+  sudo grep -q 'ENABLED=yes' /etc/ufw/ufw.conf
+  sudo grep -q '# rule OpenSSH' /etc/ufw/user.rules
+  [ "$(backup_count ufw.conf)" -eq 0 ]
+  [ "$(backup_count user.rules)" -eq 0 ]
+}
+
+@test "the firewall fix takes no backup of a UFW file it leaves as it is" {
+  plant_ufw_files
+  run_fix
+  [ "$(sudo cat /etc/default/ufw)" = 'DEFAULT_INPUT_POLICY="ACCEPT"' ]
+  [ "$(sudo cat /etc/ufw/user6.rules)" = '# user6 rules before' ]
+  [ "$(backup_count ufw)" -eq 0 ]
+  [ "$(backup_count user6.rules)" -eq 0 ]
+}
+
+@test "the firewall fix takes no backup and no error when the UFW files do not exist" {
+  run_fix
+  [ "$(sudo jq -r '.fix_applied' "$RUN_JSON")" = "true" ]
+  [ "$(sudo jq -r '.fix_error // "none"' "$RUN_JSON")" = "none" ]
+  [ "$(backup_count ufw.conf)" -eq 0 ]
+  [ "$(backup_count ufw)" -eq 0 ]
+  [ "$(backup_count user.rules)" -eq 0 ]
+  [ "$(backup_count user6.rules)" -eq 0 ]
+}
+
+@test "the firewall fix writes nothing and leaves no backup when the SSH rule cannot be added" {
+  touch "$STUB/ufw.allow.fails"
+  plant_ufw_files
+  run_fix
+  [ "$(sudo jq -r '.fix_applied' "$RUN_JSON")" = "false" ]
+  run grep '^ufw --force enable' "$CALLS"
+  [ "$status" -ne 0 ]
+  [ "$(sudo cat /etc/ufw/ufw.conf)" = 'ENABLED=no' ]
+  [ "$(sudo cat /etc/default/ufw)" = 'DEFAULT_INPUT_POLICY="ACCEPT"' ]
+  [ "$(sudo cat /etc/ufw/user.rules)" = '# user rules before' ]
+  [ "$(sudo cat /etc/ufw/user6.rules)" = '# user6 rules before' ]
+  [ "$(backup_count ufw.conf)" -eq 0 ]
+  [ "$(backup_count ufw)" -eq 0 ]
+  [ "$(backup_count user.rules)" -eq 0 ]
+  [ "$(backup_count user6.rules)" -eq 0 ]
+}
+
 # --- Falco local rules ----------------------------------------------------
 
 @test "install-falco.sh backs up local rules that differ from the repository's" {
@@ -232,4 +365,62 @@ run_aide_installer() {
   run_aide_installer
   [ "$(backup_count aide.conf)" -eq 0 ]
   cmp "$REPO_ROOT/security/config/aide.conf" "$STUB/aide.conf"
+}
+
+# --- install-auditd.sh ----------------------------------------------------
+
+@test "install-auditd.sh replaces audit rules that differ from the repository's without a backup" {
+  plant /etc/audit/rules.d/linux-setup.rules '# my own rules'
+  run_auditd_installer
+  sudo cmp "$REPO_ROOT/security/config/audit.rules" /etc/audit/rules.d/linux-setup.rules
+  [ "$(backup_count linux-setup.rules)" -eq 0 ]
+}
+
+@test "install-auditd.sh writes audit rules that already have the repository's content again" {
+  sudo install -m 0640 -o root -g root "$REPO_ROOT/security/config/audit.rules" \
+    /etc/audit/rules.d/linux-setup.rules
+  local before
+  before="$(file_stamp /etc/audit/rules.d/linux-setup.rules)"
+  run_auditd_installer
+  [ "$(file_stamp /etc/audit/rules.d/linux-setup.rules)" != "$before" ]
+  [ "$(backup_count linux-setup.rules)" -eq 0 ]
+}
+
+@test "install-auditd.sh takes no backup and no error when there are no audit rules yet" {
+  run_auditd_installer
+  sudo cmp "$REPO_ROOT/security/config/audit.rules" /etc/audit/rules.d/linux-setup.rules
+  [ "$(backup_count linux-setup.rules)" -eq 0 ]
+}
+
+@test "install-auditd.sh run by a user through sudo replaces audit rules only root can see without a backup" {
+  [ "$(id -u)" -ne 0 ] || skip "needs a user other than root"
+  plant /etc/audit/rules.d/linux-setup.rules '# my own rules'
+  root_only_audit_dir
+  run_auditd_installer_as_user
+  sudo cmp "$REPO_ROOT/security/config/audit.rules" /etc/audit/rules.d/linux-setup.rules
+  [ "$(backup_count linux-setup.rules)" -eq 0 ]
+}
+
+# --- backup_config_if_changed through sudo --------------------------------
+# A user other than root hands the backup to root. The file may lie where
+# only root can see it, as the audit rules in /etc/audit do.
+
+@test "backup_config_if_changed through sudo takes a changed file only root can see for missing" {
+  [ "$(id -u)" -ne 0 ] || skip "needs a user other than root"
+  sudo install -d -m 0750 -o root -g root "$STUB/root-only"
+  printf 'old\n' | sudo tee "$STUB/root-only/linux-setup.rules" > /dev/null
+  printf 'new\n' > "$STUB/new.rules"
+  common_as_user backup_config_if_changed "$STUB/root-only/linux-setup.rules" "$STUB/new.rules"
+  [ "$status" -eq 0 ]
+  [ "$(backup_count linux-setup.rules)" -eq 0 ]
+}
+
+@test "backup_config_if_changed through sudo takes no backup of an unchanged file only root can see" {
+  [ "$(id -u)" -ne 0 ] || skip "needs a user other than root"
+  sudo install -d -m 0750 -o root -g root "$STUB/root-only"
+  printf 'same\n' | sudo tee "$STUB/root-only/linux-setup.rules" > /dev/null
+  printf 'same\n' > "$STUB/new.rules"
+  common_as_user backup_config_if_changed "$STUB/root-only/linux-setup.rules" "$STUB/new.rules"
+  [ "$status" -eq 0 ]
+  [ "$(backup_count linux-setup.rules)" -eq 0 ]
 }
