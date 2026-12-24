@@ -41,10 +41,14 @@ setup() {
   : > "$CALLS"
   BACKUPS="$STUB/backups"
   local cmd
-  for cmd in apt apt-get systemctl rkhunter chkrootkit lynis sshd sysctl curl gpg aide augenrules; do
+  for cmd in apt apt-get systemctl rkhunter chkrootkit lynis sysctl curl gpg aide augenrules; do
     printf '#!/usr/bin/env bash\necho "%s $*" >> "%s"\nexit 0\n' "$cmd" "$CALLS" > "$STUB/$cmd"
     chmod +x "$STUB/$cmd"
   done
+  # sshd -T prints a configuration that names no port, so the rule for SSH
+  # is the OpenSSH profile and harden goes on to UFW.
+  printf '#!/usr/bin/env bash\necho "sshd $*" >> "%s"\nif [ "$1" = -T ]; then echo "permitrootlogin no"; fi\nexit 0\n' "$CALLS" > "$STUB/sshd"
+  chmod +x "$STUB/sshd"
   # No venv and no pip install, but the real python3 for the report writers.
   cat > "$STUB/python3" <<'EOF'
 #!/usr/bin/env bash
