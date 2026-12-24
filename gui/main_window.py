@@ -7,7 +7,7 @@ import os
 import pwd
 import subprocess
 from PySide6 import QtWidgets, QtCore, QtGui
-from . import audit_actions, consent, findings_logic, run_progress
+from . import audit_actions, backups_logic, consent, consent_logic, findings_logic, run_progress
 from .backend_client import BackendClient
 
 
@@ -80,14 +80,18 @@ class MainWindow(QtWidgets.QWidget):
         btn_row2.addWidget(self.btn_settings)
         self.main_layout.addLayout(btn_row2)
 
-        # Connect buttons
-        self.btn_audit.clicked.connect(
-            lambda: asyncio.create_task(self.run_audit(audit_actions.QUICK)))
-        self.btn_full_audit.clicked.connect(
-            lambda: asyncio.create_task(self.run_audit(audit_actions.FULL)))
-        self.btn_processes.clicked.connect(lambda: asyncio.create_task(self.run_process_check()))
-        self.btn_aide.clicked.connect(lambda: asyncio.create_task(self.run_aide_check()))
-        self.btn_compliance.clicked.connect(lambda: asyncio.create_task(self.run_compliance_scan()))
+        # Connect buttons. An action that changes nothing asks first only
+        # while the user wants that (consent.preview_readonly, issue #88).
+        self.btn_audit.clicked.connect(lambda: self._start_read_only(
+            "quick_audit", lambda: self.run_audit(audit_actions.QUICK)))
+        self.btn_full_audit.clicked.connect(lambda: self._start_read_only(
+            "full_audit", lambda: self.run_audit(audit_actions.FULL)))
+        self.btn_processes.clicked.connect(
+            lambda: self._start_read_only("process_check", self.run_process_check))
+        self.btn_aide.clicked.connect(
+            lambda: self._start_read_only("aide_check", self.run_aide_check))
+        self.btn_compliance.clicked.connect(
+            lambda: self._start_read_only("compliance_scan", self.run_compliance_scan))
         self.btn_backups.clicked.connect(lambda: asyncio.create_task(self.open_backups()))
         self.btn_harden.clicked.connect(lambda: asyncio.create_task(self.apply_all_safe()))
         self.btn_apply_all_fixes.clicked.connect(self._apply_all_fixes)
@@ -331,6 +335,23 @@ class MainWindow(QtWidgets.QWidget):
         except Exception:
             return "desktop"
 
+    def _start_read_only(self, action, start):
+        """Start an action that changes nothing (issue #88).
+
+        consent_logic decides whether it first shows what will run and
+        asks; the user settings are read at each click. Sync slot: the
+        modal dialog must not run in an async task (issue #122).
+        """
+        if consent_logic.asks_first(action, self.client.user_settings()):
+            answer = QtWidgets.QMessageBox.question(
+                self, consent_logic.READ_ONLY[action].title,
+                consent_logic.read_only_preview(action, self._default_profile()),
+            )
+            if answer != QtWidgets.QMessageBox.StandardButton.Yes:
+                self.status_label.setText("Cancelled, nothing was run.")
+                return
+        asyncio.create_task(start())
+
     async def run_process_check(self):
         progress = "Checking running processes"
         self._begin_action(progress)
@@ -392,10 +413,10 @@ class MainWindow(QtWidgets.QWidget):
             self.display_error(f"Could not list backups: {data['error']}")
             return
         # Hand over to sync context for the modal dialogs (issue #122).
-        QtCore.QTimer.singleShot(0, lambda: self._choose_backup(data.get("backups", [])))
+        QtCore.QTimer.singleShot(0, lambda: self._choose_backup(data))
 
-    def _choose_backup(self, backups):
-        if not backups:
+    def _choose_backup(self, listing):
+        if not listing.get("backups"):
             QtWidgets.QMessageBox.information(
                 self, "Backups",
                 "No config backups yet.\n\n"
@@ -406,31 +427,21 @@ class MainWindow(QtWidgets.QWidget):
             )
             return
         # Show the full location so the user knows where backups live.
-        items = [f"/var/backups/linux-setup/{b}" for b in backups]
         item, ok = QtWidgets.QInputDialog.getItem(
             self, "Backups",
             "Backups in /var/backups/linux-setup/ (created automatically\n"
             "before config changes). Select one to inspect and restore:",
-            items, 0, False,
+            backups_logic.items(listing), 0, False,
         )
         if not ok or not item:
             return
-        name = item.rsplit("/", 1)[-1]
-        # Derive the target from the backup name (<name>_<timestamp>). Each
-        # target is one of BACKED_UP_FILES in scripts/common.sh, the only
-        # files rollback.sh restores.
-        base = name.rsplit("_", 2)[0]
-        targets = {
-            "sshd_config": "/etc/ssh/sshd_config",
-            "00-linux-setup.conf": "/etc/ssh/sshd_config.d/00-linux-setup.conf",
-            "99-linux-setup.conf": "/etc/sysctl.d/99-linux-setup.conf",
-            "linux-setup.local": "/etc/fail2ban/jail.d/linux-setup.local",
-            "linux-setup.rules": "/etc/audit/rules.d/linux-setup.rules",
-        }
-        target = targets.get(base)
+        name = backups_logic.name_of(item)
+        # The target comes from the daemon's listing, which takes it from
+        # BACKED_UP_FILES in scripts/common.sh (backups_logic).
+        target = backups_logic.target_of(listing, name)
         if not target:
             QtWidgets.QMessageBox.warning(
-                self, "Backups", f"No known restore target for {name}; use the CLI."
+                self, "Backups", backups_logic.no_target_text(listing, name)
             )
             return
         asyncio.create_task(self._preview_backup(name, target))

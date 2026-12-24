@@ -106,12 +106,12 @@ def test_only_the_cron_script_sends_mail():
 def test_the_cron_script_mails_only_with_a_recipient_and_a_mail_command():
     script = _text(CRON_SCRIPT)
     assert 'MAIL_TO="${CHKROOTKIT_MAIL_TO:-}"' in script
-    assert 'if [ -n "$MAIL_TO" ] && command -v mail >/dev/null 2>&1; then' in script
+    assert 'if [ -n "$MAIL_TO" ] && [ -x /usr/bin/mail ]; then' in script
     assert '/usr/sbin/chkrootkit 2>&1 | /usr/bin/mail -s "$MAIL_SUBJECT" "$MAIL_TO"' in script
     assert "/usr/sbin/chkrootkit >/dev/null 2>&1 || true" in script
 
     faq = _flat(FAQ)
-    assert ("When `CHKROOTKIT_MAIL_TO` is set and a `mail` command is found, it pipes the "
+    assert ("When `CHKROOTKIT_MAIL_TO` is set and `/usr/bin/mail` is there, it pipes the "
             "output to `/usr/bin/mail`; otherwise it discards the output.") in faq
     assert "`mail` at `/usr/bin/mail`" in faq
     assert "chkrootkit at `/usr/sbin/chkrootkit`" in faq

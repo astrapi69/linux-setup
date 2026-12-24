@@ -16,7 +16,7 @@ from dbus_next.service import ServiceInterface, method
 from .services import (
     run_provision, get_latest, run_plan, run_process_check,
     run_aide_check, run_compliance_scan, list_backups, restore_backup,
-    apply_system_setting,
+    apply_system_setting, feeding,
 )
 from .storage.backups import read_backup
 from .validation.names import check_profile_name
@@ -52,9 +52,9 @@ AUTHORIZATION = {
     "RestoreBackup": auth.MANAGE_ACTION,
     "SetSettings": auth.MANAGE_ACTION,
     # Issue #221: it answers only the caller of a run, with that run's
-    # output, which the caller's authorization for the run (Audit, Harden or
-    # Fix) covers and the run's reply returns anyway; a check on every poll
-    # would run into the end of polkit's retention time in a long run.
+    # output, which the caller's authorization for the run's method covers
+    # and the run's reply returns anyway; a check on every poll would run
+    # into the end of polkit's retention time in a long run.
     "RunOutput": None,
 }
 
@@ -88,18 +88,21 @@ class _Run:
     """The record of a caller's run that RunOutput reads (issue #221).
 
     Made on the event loop's thread when the method has taken its guard;
-    running is cleared there when the method has ended. log is set by
-    set_log, which run_provision calls from the worker thread once the
-    run's log exists: one attribute store, which the event loop's thread
-    sees whole.
+    running is cleared there when the method has ended. A run of
+    provision-security.sh has a log: log is set by set_log, which
+    run_provision calls from the worker thread once the log exists, one
+    attribute store, which the event loop's thread sees whole. Any other
+    run (buffered) keeps its output in output, a bounded buffer in memory,
+    to which feeding hands the script's output from the worker thread.
     """
 
-    def __init__(self, action):
+    def __init__(self, action, buffered=False):
         self.id = uuid.uuid4().hex
         self.action = action
         self.started = datetime.datetime.now(datetime.timezone.utc).isoformat()
         self.running = True
         self.log = None
+        self.output = runs.OutputBuffer() if buffered else None
 
     def set_log(self, path):
         self.log = path
@@ -118,7 +121,9 @@ def _run_output(run, offset):
     # so its last line may be read also without a newline.
     running = run.running
     text, after = "", offset
-    if run.log is not None:
+    if run.output is not None:
+        text, after = run.output.read_from(offset, ended=not running)
+    elif run.log is not None:
         text, after = runs.read_log_from(run.log, offset, ended=not running)
     return {"run": run.id, "action": run.action, "started": run.started,
             "running": running, "offset": after, "text": text}
@@ -189,9 +194,11 @@ class LinuxSetupService(ServiceInterface):
     A method that starts a script runs the backend function in a worker
     thread, so the event loop answers other calls meanwhile. It holds its
     guard (GUARDS) from after the authorization until it has ended; a call
-    that finds its guard taken ends at once with IN_PROGRESS. Audit, Harden
-    and Fix keep a record of the caller's run from the time they hold the
-    guard (_record), which RunOutput reads.
+    that finds its guard taken ends at once with IN_PROGRESS. Every method
+    that runs a script but ListBackups keeps a record of the caller's run
+    from the time it holds its guard (_record), which RunOutput reads: of
+    Audit, Harden and Fix the run's log, of the checks, Preview and
+    RestoreBackup the script's output in memory.
     """
 
     def __init__(self, bus=None):
@@ -242,15 +249,16 @@ class LinuxSetupService(ServiceInterface):
         await auth.require_authorization(self.bus, AUTHORIZATION[method_name])
 
     @contextlib.contextmanager
-    def _record(self, action):
+    def _record(self, action, buffered=False):
         """Keep a record of the caller's run while the block runs (issue #221).
 
         The record replaces the caller's earlier one and stays after the run
         has ended, until the caller starts its next run, so that the caller
-        can read the rest of the output. Yields the record; its set_log is
-        what run_provision's on_log gets.
+        can read the rest of the output. Yields the record: its set_log is
+        what run_provision's on_log gets; of a buffered record, output.write
+        is the sink that feeding gets.
         """
-        run = _Run(action)
+        run = _Run(action, buffered)
         sender = auth.current_sender.get()
         if sender is not None:
             self._runs.pop(sender, None)
@@ -304,9 +312,10 @@ class LinuxSetupService(ServiceInterface):
         profile = _profile_arg(profile)
         await self._authorize("Preview")
         # One plan at a time: a Preview while another one runs is refused.
-        with self._guard("preview"):
+        with self._guard("preview"), self._record("preview", buffered=True) as run:
             caller_env = await self._caller_env()
-            plan = await self._in_thread(run_plan, profile, extra_env=caller_env)
+            plan = await self._in_thread(feeding, run.output.write, run_plan, profile,
+                                         extra_env=caller_env)
         sender = auth.current_sender.get()
         if sender is not None:
             if _is_plan(plan):
@@ -324,22 +333,24 @@ class LinuxSetupService(ServiceInterface):
     async def ProcessCheck(self) -> 's':
         # Process snapshot check, changes nothing (issues #58, #78).
         await self._authorize("ProcessCheck")
-        with self._guard("process-check"):
-            return json.dumps(await self._in_thread(run_process_check))
+        with self._guard("process-check"), self._record("process-check", buffered=True) as run:
+            return json.dumps(await self._in_thread(feeding, run.output.write, run_process_check))
 
     @method()
     async def AideCheck(self) -> 's':
         # AIDE integrity check, changes nothing (issues #75, #78).
         await self._authorize("AideCheck")
-        with self._guard("aide-check"):
-            return json.dumps(await self._in_thread(run_aide_check))
+        with self._guard("aide-check"), self._record("aide-check", buffered=True) as run:
+            return json.dumps(await self._in_thread(feeding, run.output.write, run_aide_check))
 
     @method()
     async def ComplianceScan(self, profile: 's') -> 's':
         # OpenSCAP compliance scan, changes nothing (issues #76, #78).
         await self._authorize("ComplianceScan")
-        with self._guard("compliance-scan"):
-            return json.dumps(await self._in_thread(run_compliance_scan, profile))
+        with self._guard("compliance-scan"), \
+                self._record("compliance-scan", buffered=True) as run:
+            return json.dumps(await self._in_thread(feeding, run.output.write,
+                                                    run_compliance_scan, profile))
 
     @method()
     async def ListBackups(self) -> 's':
@@ -358,8 +369,9 @@ class LinuxSetupService(ServiceInterface):
     async def RestoreBackup(self, backup: 's', target: 's') -> 's':
         # Root-level restore: polkit-guarded; GUI asks consent first (#86 flow).
         await self._authorize("RestoreBackup")
-        with self._guard(RUN):
-            return json.dumps(await self._in_thread(restore_backup, backup, target))
+        with self._guard(RUN), self._record("restore", buffered=True) as run:
+            return json.dumps(await self._in_thread(feeding, run.output.write,
+                                                    restore_backup, backup, target))
 
     @method()
     async def Audit(self, profile: 's', quick: 'b') -> 's':
