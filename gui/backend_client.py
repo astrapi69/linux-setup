@@ -71,3 +71,9 @@ class BackendClient:
     async def set_settings(self, key: str, value):
         reply = await self.iface.call_set_settings(key, json.dumps(value))
         return json.loads(reply)
+
+    async def run_output(self, offset=0):
+        """What this connection's latest run has written from the byte offset
+        on (the daemon's RunOutput, issue #221)."""
+        reply = await self.iface.call_run_output(offset)
+        return json.loads(reply)

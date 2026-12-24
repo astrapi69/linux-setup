@@ -41,6 +41,7 @@ LAYERS = {
     "gui.audit_actions": "gui-logic",
     "gui.consent": "gui-logic",
     "gui.findings_logic": "gui-logic",
+    "gui.run_progress": "gui-logic",
     "gui.settings_logic": "gui-logic",
     "gui.backend_client": "gui-adapter",
     "gui.app": "gui-widgets",
