@@ -17,6 +17,16 @@
 `audit`, `harden`, `fix` and `rollback` run the scripts directly, not through
 the D-Bus daemon, and need root.
 
+With `--json`, `plan`, `processes` and `compliance` print exactly one JSON
+document on standard output, so a program can read it whole (for example
+`linux-setup processes --json | jq .findings`). What their script writes
+for a person while it runs goes to standard error. For `processes` and
+`compliance`, a report that is missing gives
+`{"findings": [], "info": "no report yet"}`, one that is not JSON
+`{"findings": [], "error": "the report <path> is not JSON"}`, and the exit
+code is the script's. Without `--json`, their script's lines and a summary
+of the report go to standard output.
+
 ## Core scripts (`scripts/`)
 
 | Script | Function |
@@ -71,8 +81,8 @@ services, packages, auditd, baseline, falco, settings).
 Only these findings have an automatic fix (GUI "Apply Fix" / "Apply All
 Fixes", CLI `fix <id>`); all others are informational:
 
-- `ssh.password_auth_enabled`: the baseline check reports it when the effective sshd configuration (`sshd -T`) allows password login. The fix sets `PasswordAuthentication no` in `/etc/ssh/sshd_config` after a backup, validates with `sshd -t` and reloads sshd only when `sshd -T` then reports `passwordauthentication no`. When another file of the sshd configuration, such as a drop-in in `/etc/ssh/sshd_config.d`, keeps password login on (sshd takes the first value it reads, and the drop-ins come first), sshd_config is restored, sshd is not reloaded and the fix is reported as not applied, naming that drop-in.
-- `firewall.disabled`: adds the UFW rule for the SSH server's port, then enables UFW; not applied when the rule cannot be added or UFW is not active afterwards. Each UFW file the fix changes is backed up first, as in `harden`
+- `ssh.password_auth_enabled`: the baseline check reports it when the effective sshd configuration (`sshd -T`) allows password login. The fix sets `PasswordAuthentication no` in `/etc/ssh/sshd_config` after a backup, validates with `sshd -t` and reloads sshd only when `sshd -T` then reports `passwordauthentication no`. `sshd -t` needs the directory `/run/sshd`, which the SSH service creates when it starts: when it is missing, the fix creates it first (owner root, mode 0755) and never removes it. When another file of the sshd configuration, such as a drop-in in `/etc/ssh/sshd_config.d`, keeps password login on (sshd takes the first value it reads, and the drop-ins come first), sshd_config is restored, sshd is not reloaded and the fix is reported as not applied, naming that drop-in.
+- `firewall.disabled`: adds the UFW rule for the SSH server's port, then enables UFW; not applied when the rule cannot be added or UFW is not active afterwards. The port comes from the SSH server's effective configuration (`/run/sshd`, which `sshd -T` needs, is created first when it is missing); when sshd prints no configuration, the port is unknown, no rule is added and UFW is not enabled. Each UFW file the fix changes is backed up first, as in `harden`
 - `lynis.KRNL-5830` — notes that a reboot applies kernel patches
 
 ## Consent on the CLI (issue #86)

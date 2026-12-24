@@ -71,6 +71,10 @@ def processes(tmp_path, monkeypatch):
     monkeypatch.setenv("HOME", str(tmp_path / "home"))
     stand_in = Processes()
     monkeypatch.setattr(backend.subprocess, "run", stand_in)
+    # A daemon method that hands a script's output over while it runs
+    # (issue #221) starts the script through _run_feeding instead.
+    monkeypatch.setattr(backend, "_run_feeding",
+                        lambda cmd, timeout, sink, **kwargs: stand_in(cmd, timeout=timeout, **kwargs))
     return stand_in
 
 

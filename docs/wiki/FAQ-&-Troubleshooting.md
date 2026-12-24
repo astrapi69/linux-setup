@@ -373,8 +373,9 @@ daily check (`security-check.timer`) sends none. `make chkrootkit` runs the
 script once from the checkout.
 
 The script runs chkrootkit for at most 1800 seconds. When
-`CHKROOTKIT_MAIL_TO` is set and a `mail` command is found, it pipes the
-output to `/usr/bin/mail`; otherwise it discards the output.
+`CHKROOTKIT_MAIL_TO` is set and `/usr/bin/mail` is there, it pipes the
+output to `/usr/bin/mail`; otherwise it discards the output. A `mail`
+elsewhere in `PATH` is not used.
 
 To get the chkrootkit output by mail every day, install the script by hand,
 from the checkout:

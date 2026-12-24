@@ -1,12 +1,14 @@
 #!/usr/bin/env python3
 import asyncio
 import contextlib
+import datetime
 import functools
 import hashlib
 import json
 import os
 import pwd
 import subprocess
+import uuid
 from concurrent.futures import ThreadPoolExecutor
 from dbus_next import Message
 from dbus_next.errors import DBusError
@@ -14,12 +16,12 @@ from dbus_next.service import ServiceInterface, method
 from .services import (
     run_provision, get_latest, run_plan, run_process_check,
     run_aide_check, run_compliance_scan, list_backups, restore_backup,
-    apply_system_setting,
+    apply_system_setting, feeding,
 )
 from .storage.backups import read_backup
 from .validation.names import check_profile_name
 from . import auth
-from .storage import settings
+from .storage import runs, settings
 
 SERVICE = "org.astrapi.LinuxSetup1"
 OBJ_PATH = "/org/astrapi/LinuxSetup1"
@@ -49,6 +51,11 @@ AUTHORIZATION = {
     "Fix": auth.MANAGE_ACTION,
     "RestoreBackup": auth.MANAGE_ACTION,
     "SetSettings": auth.MANAGE_ACTION,
+    # Issue #221: it answers only the caller of a run, with that run's
+    # output, which the caller's authorization for the run's method covers
+    # and the run's reply returns anyway; a check on every poll would run
+    # into the end of polkit's retention time in a long run.
+    "RunOutput": None,
 }
 
 UNIT = "linux-setupd.service"
@@ -71,6 +78,56 @@ GUARDS = {
     "compliance-scan": "A compliance scan is in progress; try again when it has finished",
     "backup-list": "A backup listing is in progress; try again when it has finished",
 }
+
+# RunOutput (issue #221) keeps the record of the latest run of each caller,
+# for this many callers at most: the oldest record goes first.
+RUNS_KEPT = 256
+
+
+class _Run:
+    """The record of a caller's run that RunOutput reads (issue #221).
+
+    Made on the event loop's thread when the method has taken its guard;
+    running is cleared there when the method has ended. A run of
+    provision-security.sh has a log: log is set by set_log, which
+    run_provision calls from the worker thread once the log exists, one
+    attribute store, which the event loop's thread sees whole. Any other
+    run (buffered) keeps its output in output, a bounded buffer in memory,
+    to which feeding hands the script's output from the worker thread.
+    """
+
+    def __init__(self, action, buffered=False):
+        self.id = uuid.uuid4().hex
+        self.action = action
+        self.started = datetime.datetime.now(datetime.timezone.utc).isoformat()
+        self.running = True
+        self.log = None
+        self.output = runs.OutputBuffer() if buffered else None
+
+    def set_log(self, path):
+        self.log = path
+
+
+def _run_output(run, offset):
+    """The document RunOutput answers: a run's record and its log from offset on.
+
+    Without a run it is the same for every caller, so it tells nothing about
+    the runs of others.
+    """
+    if run is None:
+        return {"run": None, "action": None, "started": None, "running": False,
+                "offset": 0, "text": ""}
+    # Taken before the log is read: a run that has ended has closed its log,
+    # so its last line may be read also without a newline.
+    running = run.running
+    text, after = "", offset
+    if run.output is not None:
+        text, after = run.output.read_from(offset, ended=not running)
+    elif run.log is not None:
+        text, after = runs.read_log_from(run.log, offset, ended=not running)
+    return {"run": run.id, "action": run.action, "started": run.started,
+            "running": running, "offset": after, "text": text}
+
 
 def _is_plan(doc):
     """True for a plan document, the only thing a consent binds to.
@@ -125,16 +182,23 @@ def _restart_self():
 class LinuxSetupService(ServiceInterface):
     """The daemon's D-Bus interface.
 
-    Every method except Version asks for the caller's authorization
-    (auth.require_authorization) before it does anything, for the polkit
-    action AUTHORIZATION names. Version tells only the version. A method
-    that awaits the authorization is a coroutine function; dbus-next runs it
-    as a task and turns a DBusError it raises into the error reply.
+    Every method except Version and RunOutput asks for the caller's
+    authorization (auth.require_authorization) before it does anything, for
+    the polkit action AUTHORIZATION names. Version tells only the version.
+    RunOutput is a kind of its own (issue #221): it answers only the caller
+    of a run, with that run's output, which the caller's authorization for
+    the run covers, and every other caller as a caller without a run. A
+    method that awaits the authorization is a coroutine function; dbus-next
+    runs it as a task and turns a DBusError it raises into the error reply.
 
     A method that starts a script runs the backend function in a worker
     thread, so the event loop answers other calls meanwhile. It holds its
     guard (GUARDS) from after the authorization until it has ended; a call
-    that finds its guard taken ends at once with IN_PROGRESS.
+    that finds its guard taken ends at once with IN_PROGRESS. Every method
+    that runs a script but ListBackups keeps a record of the caller's run
+    from the time it holds its guard (_record), which RunOutput reads: of
+    Audit, Harden and Fix the run's log, of the checks, Preview and
+    RestoreBackup the script's output in memory.
     """
 
     def __init__(self, bus=None):
@@ -145,6 +209,11 @@ class LinuxSetupService(ServiceInterface):
         # The guards taken, by name. Looked at and changed on the event
         # loop's thread only.
         self._taken = set()
+        # The record of each caller's latest run, by the caller's unique bus
+        # name, for RunOutput (issue #221); at most RUNS_KEPT. The bus never
+        # gives a unique name to a second connection, so a record answers
+        # only the connection that started the run.
+        self._runs = {}
         # One worker per guard: a call that took its guard always finds a
         # free worker, and the daemon runs no more threads than that.
         self._workers = ThreadPoolExecutor(max_workers=len(GUARDS),
@@ -179,6 +248,29 @@ class LinuxSetupService(ServiceInterface):
         """
         await auth.require_authorization(self.bus, AUTHORIZATION[method_name])
 
+    @contextlib.contextmanager
+    def _record(self, action, buffered=False):
+        """Keep a record of the caller's run while the block runs (issue #221).
+
+        The record replaces the caller's earlier one and stays after the run
+        has ended, until the caller starts its next run, so that the caller
+        can read the rest of the output. Yields the record: its set_log is
+        what run_provision's on_log gets; of a buffered record, output.write
+        is the sink that feeding gets.
+        """
+        run = _Run(action, buffered)
+        sender = auth.current_sender.get()
+        if sender is not None:
+            self._runs.pop(sender, None)
+            self._runs[sender] = run
+            # Bounded store, as _preview_hashes: drop the oldest records.
+            while len(self._runs) > RUNS_KEPT:
+                self._runs.pop(next(iter(self._runs)))
+        try:
+            yield run
+        finally:
+            run.running = False
+
     async def _in_thread(self, fn, *args, **kwargs):
         """Run a backend function in a worker thread and return its result."""
         loop = asyncio.get_running_loop()
@@ -190,14 +282,34 @@ class LinuxSetupService(ServiceInterface):
         return VERSION
 
     @method()
+    def RunOutput(self, offset: 't') -> 's':
+        # What the caller's latest run has written to its log from the byte
+        # offset on, at most runs.LOG_PIECE_BYTES (issue #221). The GUI asks
+        # once a second while one of its calls is pending.
+        #
+        # It asks polkit for nothing: the caller's authorization for the run
+        # covers the run's output, which the reply of the run's method
+        # returns anyway, and a check on every poll would run into the end
+        # of polkit's retention time (auth_admin_keep) in the middle of a
+        # long run. It answers only the connection that started the run
+        # (auth.current_sender, the unique name the bus gives the caller);
+        # every other caller gets the answer of a caller without a run.
+        #
+        # It reads a bounded piece of a local file on the event loop's
+        # thread, as ReadBackup and GetLatest read theirs.
+        sender = auth.current_sender.get()
+        run = self._runs.get(sender) if sender is not None else None
+        return json.dumps(_run_output(run, offset))
+
+    @method()
     async def Preview(self, profile: 's') -> 's':
         # The plan for the consent flow (issue #86). It changes nothing, but
         # the plan mode runs as root, so it asks for the read action.
         profile = _profile_arg(profile)
         await self._authorize("Preview")
         # One plan at a time: a Preview while another one runs is refused.
-        with self._guard("preview"):
-            plan = await self._in_thread(run_plan, profile)
+        with self._guard("preview"), self._record("preview", buffered=True) as run:
+            plan = await self._in_thread(feeding, run.output.write, run_plan, profile)
         sender = auth.current_sender.get()
         if sender is not None:
             if _is_plan(plan):
@@ -215,22 +327,24 @@ class LinuxSetupService(ServiceInterface):
     async def ProcessCheck(self) -> 's':
         # Process snapshot check, changes nothing (issues #58, #78).
         await self._authorize("ProcessCheck")
-        with self._guard("process-check"):
-            return json.dumps(await self._in_thread(run_process_check))
+        with self._guard("process-check"), self._record("process-check", buffered=True) as run:
+            return json.dumps(await self._in_thread(feeding, run.output.write, run_process_check))
 
     @method()
     async def AideCheck(self) -> 's':
         # AIDE integrity check, changes nothing (issues #75, #78).
         await self._authorize("AideCheck")
-        with self._guard("aide-check"):
-            return json.dumps(await self._in_thread(run_aide_check))
+        with self._guard("aide-check"), self._record("aide-check", buffered=True) as run:
+            return json.dumps(await self._in_thread(feeding, run.output.write, run_aide_check))
 
     @method()
     async def ComplianceScan(self, profile: 's') -> 's':
         # OpenSCAP compliance scan, changes nothing (issues #76, #78).
         await self._authorize("ComplianceScan")
-        with self._guard("compliance-scan"):
-            return json.dumps(await self._in_thread(run_compliance_scan, profile))
+        with self._guard("compliance-scan"), \
+                self._record("compliance-scan", buffered=True) as run:
+            return json.dumps(await self._in_thread(feeding, run.output.write,
+                                                    run_compliance_scan, profile))
 
     @method()
     async def ListBackups(self) -> 's':
@@ -249,17 +363,19 @@ class LinuxSetupService(ServiceInterface):
     async def RestoreBackup(self, backup: 's', target: 's') -> 's':
         # Root-level restore: polkit-guarded; GUI asks consent first (#86 flow).
         await self._authorize("RestoreBackup")
-        with self._guard(RUN):
-            return json.dumps(await self._in_thread(restore_backup, backup, target))
+        with self._guard(RUN), self._record("restore", buffered=True) as run:
+            return json.dumps(await self._in_thread(feeding, run.output.write,
+                                                    restore_backup, backup, target))
 
     @method()
     async def Audit(self, profile: 's', quick: 'b') -> 's':
         profile = _profile_arg(profile)
         await self._authorize("Audit")
-        with self._guard(RUN):
+        with self._guard(RUN), self._record("audit") as run:
             extra_env = await self._caller_env()
             ok, meta = await self._in_thread(run_provision, "audit", profile=profile,
-                                             quick=bool(quick), extra_env=extra_env)
+                                             quick=bool(quick), extra_env=extra_env,
+                                             on_log=run.set_log)
         return json.dumps(meta)
 
     @method()
@@ -271,30 +387,33 @@ class LinuxSetupService(ServiceInterface):
         # preview, one passes the comparison.
         self._take(RUN)
         try:
-            # Consent binding (issue #86): apply only the exact previewed plan.
-            sender = auth.current_sender.get()
-            expected = self._preview_hashes.get(sender) if sender else None
-            plan = await self._in_thread(run_plan, profile)
-            if not _is_plan(plan):
-                raise DBusError(
-                    PLAN_CHANGED,
-                    "No plan could be computed for this profile; request Preview and consent again",
-                )
-            current_hash = _plan_hash(plan)
-            if expected is None or expected != current_hash:
-                raise DBusError(
-                    PLAN_CHANGED,
-                    "No matching preview for this plan; request Preview and consent again",
-                )
-            self._preview_hashes.pop(sender, None)
-            # harden installs this daemon's code and unit anew. The script must
-            # not restart the service it runs in (that would end the script),
-            # so it is told who started it, and the daemon restarts itself
-            # once the caller has its answer.
-            env = await self._caller_env()
-            env["LS_DAEMON_RUN"] = "1"
-            ok, meta = await self._in_thread(run_provision, "harden", profile=profile,
-                                             extra_env=env)
+            # The caller sees the run from here on, while the plan is
+            # computed again too (issue #221).
+            with self._record("harden") as run:
+                # Consent binding (issue #86): apply only the exact previewed plan.
+                sender = auth.current_sender.get()
+                expected = self._preview_hashes.get(sender) if sender else None
+                plan = await self._in_thread(run_plan, profile)
+                if not _is_plan(plan):
+                    raise DBusError(
+                        PLAN_CHANGED,
+                        "No plan could be computed for this profile; request Preview and consent again",
+                    )
+                current_hash = _plan_hash(plan)
+                if expected is None or expected != current_hash:
+                    raise DBusError(
+                        PLAN_CHANGED,
+                        "No matching preview for this plan; request Preview and consent again",
+                    )
+                self._preview_hashes.pop(sender, None)
+                # harden installs this daemon's code and unit anew. The script must
+                # not restart the service it runs in (that would end the script),
+                # so it is told who started it, and the daemon restarts itself
+                # once the caller has its answer.
+                env = await self._caller_env()
+                env["LS_DAEMON_RUN"] = "1"
+                ok, meta = await self._in_thread(run_provision, "harden", profile=profile,
+                                                 extra_env=env, on_log=run.set_log)
         except BaseException:
             self._release(RUN)
             raise
@@ -332,24 +451,44 @@ class LinuxSetupService(ServiceInterface):
             store = settings.system_store()
             try:
                 value = json.loads(value_json)
+                stored = store.get(key)
                 store.set(key, value)
             except (KeyError, ValueError) as e:
                 raise DBusError("org.freedesktop.DBus.Error.InvalidArgs", str(e))
-            store.save()
-            # Apply the setting to the live system (issue #109).
+            # Apply the setting to the live system (issue #109), and store it
+            # only once it is applied: a value whose apply fails, a failed
+            # backup included, is not stored, so the next harden does not
+            # apply it either.
             try:
                 await self._in_thread(apply_system_setting, key, value)
             except Exception as e:
                 raise DBusError("org.astrapi.LinuxSetup1.Error.ApplyFailed", str(e))
+            try:
+                store.save()
+            except Exception as e:
+                raise DBusError("org.astrapi.LinuxSetup1.Error.ApplyFailed",
+                                await self._put_back_setting(key, stored, e))
             return json.dumps(store.as_dict())
+
+    async def _put_back_setting(self, key, stored, save_error):
+        """After a value was applied but could not be stored: apply the stored
+        value again, so that system and settings.json agree, and say which of
+        the two values the system now holds."""
+        cause = f"{key} was applied, but settings.json could not be written ({save_error})"
+        try:
+            await self._in_thread(apply_system_setting, key, stored)
+        except Exception as e:
+            return (f"{cause}; applying the stored value again failed too ({e}), "
+                    "so the system holds the new value and settings.json the old one")
+        return f"{cause}; the stored value was applied again, so the system holds it as before"
 
     @method()
     async def Fix(self, fix_id: 's') -> 's':
         await self._authorize("Fix")
-        with self._guard(RUN):
+        with self._guard(RUN), self._record("fix") as run:
             extra_env = await self._caller_env()
             ok, meta = await self._in_thread(run_provision, "fix", profile=fix_id,
-                                             extra_env=extra_env)
+                                             extra_env=extra_env, on_log=run.set_log)
         return json.dumps(meta)
 
     async def _caller_env(self):

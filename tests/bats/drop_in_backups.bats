@@ -94,12 +94,14 @@ run_harden() {
 }
 
 # Number of backups of the drop-in <path> (backup_config names them
-# <basename>_<date>_<time>).
+# <basename>_<date>_<time>, and a second one of the same second
+# <basename>_<date>_<time>.1, so each backup counts).
 backup_count() {
   sudo bash -c 'ls -1 "$1" 2>/dev/null | grep -c "^${2}_[0-9]" || true' _ "$BACKUPS" "$(basename "$1")"
 }
 
-# The content of the newest backup of the drop-in <path>.
+# The content of the newest backup of the drop-in <path>: the names sort by
+# their time, and a name with .1 after the time after the one without.
 newest_backup_content() {
   sudo bash -c 'newest="$(ls -1 "$1" | grep "^${2}_[0-9]" | sort | tail -n 1)" && [ -n "$newest" ] && cat "$1/$newest"' \
     _ "$BACKUPS" "$(basename "$1")"
@@ -128,8 +130,8 @@ file_stamp() {
     file="$(drop_in_file "$entry")"
     stamp[$file]="$(file_stamp "$file")"
   done
-  # Backup names have a resolution of one second (backup_config).
-  sleep 1
+  # No wait: a backup the second harden took, also within the same second,
+  # would have a name of its own and be counted below.
   run_harden
   for entry in "${DROP_INS[@]}"; do
     name="$(drop_in_name "$entry")"
@@ -148,7 +150,6 @@ file_stamp() {
   local entry name file
   plant_all "before the first harden"
   run_harden
-  sleep 1
   plant_all "changed between the runs"
   run_harden
   for entry in "${DROP_INS[@]}"; do
