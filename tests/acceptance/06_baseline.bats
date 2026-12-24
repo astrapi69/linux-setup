@@ -41,8 +41,12 @@ profile_has() {
     grep -q '^Default: deny (incoming), allow (outgoing)' <<< "$status_out"
   fi
   # ufw status verbose names an application rule by its port and the
-  # profile in parentheses: "22/tcp (OpenSSH)   ALLOW IN   Anywhere".
-  grep -Eq '^(22/tcp( \(OpenSSH\))?|OpenSSH) +ALLOW IN +Anywhere$' <<< "$status_out"
+  # profile in parentheses: "22/tcp (OpenSSH)   ALLOW IN   Anywhere", the
+  # last column padded with blanks (run 51589616100: the line as the log
+  # shows it did not match without them). The rule lines, every byte
+  # shown, for the log:
+  grep 'ALLOW' <<< "$status_out" | cat -A
+  grep -Eq '^(22/tcp( \(OpenSSH\))?|OpenSSH) +ALLOW IN +Anywhere[[:blank:]]*$' <<< "$status_out"
   [ "$(systemctl is-enabled ufw.service)" = enabled ]
 }
 
