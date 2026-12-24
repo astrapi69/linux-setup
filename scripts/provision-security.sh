@@ -173,15 +173,9 @@ log "Profile: $PROFILE (falco=$ENABLE_FALCO aide=$ENABLE_AIDE outgoing=$UFW_DEFA
 # A security check always runs fresh; a setup step may be skipped when its
 # effect is already present. The paths and the limit are seams for tests.
 #
-# apt update: apt touches update-success-stamp after every successful
-# update, through APT::Update::Post-Invoke-Success in
-# /etc/apt/apt.conf.d/15update-stamp (package update-notifier-common).
-# Without that file the newest list in the lists directory gives the age;
-# apt dates a downloaded list with the server's time, so that age errs
-# towards one update too many. No lists at all are not fresh.
-APT_UPDATE_STAMP="${LS_APT_UPDATE_STAMP:-/var/lib/apt/periodic/update-success-stamp}"
-APT_LISTS_DIR="${LS_APT_LISTS_DIR:-/var/lib/apt/lists}"
-APT_LISTS_MAX_AGE="${LS_APT_LISTS_MAX_AGE:-21600}"
+# apt update: the package lists and their age limit are read as common.sh
+# says (apt_lists_fresh); a limit that is not a number ends the run here,
+# before it changes anything.
 [[ "$APT_LISTS_MAX_AGE" =~ ^(0|[1-9][0-9]*)$ ]] \
   || die "LS_APT_LISTS_MAX_AGE must be a number of seconds, not: $APT_LISTS_MAX_AGE"
 # rkhunter --propupd: rkhunter keeps the file properties it compares in
@@ -190,28 +184,6 @@ APT_LISTS_MAX_AGE="${LS_APT_LISTS_MAX_AGE:-21600}"
 RKHUNTER_DAT="${LS_RKHUNTER_DAT:-/var/lib/rkhunter/db/rkhunter.dat}"
 DPKG_STATUS="${LS_DPKG_STATUS:-/var/lib/dpkg/status}"
 
-# "<n> <unit>" or "<n> <unit>s".
-count_text() {
-  if [[ "$1" == "1" ]]; then printf '1 %s\n' "$2"; else printf '%s %ss\n' "$1" "$2"; fi
-}
-
-# A limit in seconds as words, in whole hours or minutes where it has them.
-limit_text() {
-  local s="$1"
-  if (( s > 0 && s % 3600 == 0 )); then
-    count_text $((s / 3600)) hour
-  elif (( s > 0 && s % 60 == 0 )); then
-    count_text $((s / 60)) minute
-  else
-    count_text "$s" second
-  fi
-}
-
-# An age in seconds as words, in minutes from one minute on.
-age_text() {
-  if (( $1 >= 60 )); then count_text $(($1 / 60)) minute; else count_text "$1" second; fi
-}
-
 # UFW reads its own sysctl file (IPT_SYSCTL in /etc/default/ufw, by default
 # /etc/ufw/sysctl.conf) when it starts the firewall, and that file overrides
 # /etc/sysctl.d (ufw-framework(8), KERNEL PARAMETERS). It ships
@@ -219,6 +191,9 @@ age_text() {
 # seam for the path.
 UFW_SYSCTL_CONF="${LS_UFW_SYSCTL_CONF:-/etc/ufw/sysctl.conf}"
 SYSCTL_BASELINE="${CFG_DIR}/sysctl-hardening.conf"
+# UFW's own configuration, whose ENABLED says whether UFW starts at boot
+# (ufw.conf(5)). LS_UFW_CONF is the test seam for the path.
+UFW_CONF="${LS_UFW_CONF:-/etc/ufw/ufw.conf}"
 
 # Read the baseline and UFW's file (keys with slashes there, with dots and
 # spaces around "=" in the baseline; compared normalized). mode "list" prints
@@ -607,52 +582,8 @@ apt_install_packages() {
   apt install -y lynis rkhunter chkrootkit ufw fail2ban lsof iproute2 logrotate mailutils auditd audispd-plugins unattended-upgrades apt-listchanges apparmor apparmor-utils jq python3-venv curl gnupg
 }
 
-# Set APT_LISTS_AGE to the age of the package lists in seconds and
-# APT_LISTS_AGE_FROM to the file it was read from; both stay empty when
-# there are no lists.
-apt_lists_age() {
-  APT_LISTS_AGE=""
-  APT_LISTS_AGE_FROM=""
-  local mtime="" from="" newest=""
-  if [[ -f "$APT_UPDATE_STAMP" ]]; then
-    mtime="$(stat -c %Y -- "$APT_UPDATE_STAMP" 2>/dev/null || true)"
-    from="$APT_UPDATE_STAMP"
-  elif [[ -d "$APT_LISTS_DIR" ]]; then
-    # The lists themselves: apt's lock file and the partial directory are
-    # none. %T@ is the modification time in seconds with a fractional part
-    # (find(1)).
-    newest="$(find "$APT_LISTS_DIR" -maxdepth 1 -type f ! -name lock -printf '%T@ %p\n' 2>/dev/null \
-      | sort -n | tail -n 1 || true)"
-    mtime="${newest%%.*}"
-    from="${newest#* }"
-  fi
-  [[ "$mtime" =~ ^[0-9]+$ ]] || return 0
-  APT_LISTS_AGE=$(( $(date +%s) - mtime ))
-  APT_LISTS_AGE_FROM="$from"
-}
-
-# True when the package lists are younger than the limit. Says whether apt
-# update runs or is skipped, and why.
-apt_lists_fresh() {
-  apt_lists_age
-  local limit
-  limit="$(limit_text "$APT_LISTS_MAX_AGE")"
-  if [[ -z "$APT_LISTS_AGE" ]]; then
-    log "apt update runs: no package lists found (neither $APT_UPDATE_STAMP nor a list in $APT_LISTS_DIR)"
-    return 1
-  fi
-  if (( APT_LISTS_AGE < 0 )); then
-    log "apt update runs: the package lists are dated in the future ($APT_LISTS_AGE_FROM), which does not count as fresh"
-    return 1
-  fi
-  if (( APT_LISTS_AGE >= APT_LISTS_MAX_AGE )); then
-    log "apt update runs: the package lists are $(age_text "$APT_LISTS_AGE") old, the limit is $limit (age of $APT_LISTS_AGE_FROM)"
-    return 1
-  fi
-  log "apt update skipped: the package lists are $(age_text "$APT_LISTS_AGE") old, the limit is $limit (age of $APT_LISTS_AGE_FROM)"
-}
-
-# apt update runs only when the package lists are not fresh (issue #151).
+# apt update runs only when the package lists are not fresh (issue #151,
+# apt_lists_fresh in common.sh).
 # When the install fails after a skipped update, for a package the older
 # lists do not know, apt update runs once and the install is tried again; a
 # failure then ends the run, as a failed install always did.
@@ -727,6 +658,33 @@ ufw_is_active() {
   local state
   state="$(LC_ALL=C ufw status 2>/dev/null)" || return 1
   [[ "$state" == "Status: active"* ]]
+}
+
+# True when UFW starts at boot: ENABLED is yes in its configuration, read as
+# ufw reads it (ufw 0.36.2, backend.py: the key without case, the value
+# without case and quotes, the last line wins).
+ufw_enabled_at_boot() {
+  awk -F= '
+    /^[A-Za-z0-9_]+=/ && tolower($1) == "enabled" { v = tolower($2); gsub(/["\047 \t\r]/, "", v) }
+    END { exit !(v == "yes") }' "$UFW_CONF" 2>/dev/null
+}
+
+# ufw_default <policy> <direction>: set UFW's default policy for
+# <direction>, unless UFW is active and ufw status verbose reports that
+# policy already. ufw default rewrites /etc/default/ufw, after.rules and
+# after6.rules and stops and starts an enabled firewall whatever the policy
+# was (ufw 0.36.2, frontend.py and backend_iptables.py: set_default_policy),
+# so a repeated harden calls it only for a policy that differs. ufw
+# reports the policies only while it is active; then it always runs.
+ufw_default() {
+  local state
+  state="$(LC_ALL=C ufw status verbose 2>/dev/null)" || state=""
+  if [[ "$state" == "Status: active"* ]] \
+    && grep -q -E "^Default: (.*, )?$1 \\($2\\)" <<< "$state"; then
+    log "ufw default $1 $2 skipped: ufw status verbose reports $1 ($2)"
+    return 0
+  fi
+  ufw default "$1" "$2"
 }
 
 # Record what UFW says about itself, never what a run hoped for. The id
@@ -839,20 +797,44 @@ code_tree_keeps() {
   fi
 }
 
-# install_code_tree <source> <destination> [<name pattern>...]: install the
-# python tree <source> at <destination> as the checkout has it (issue
-# #146): every directory and every file whose name matches a pattern (every
-# file when none is given), root-owned, directories 0755 and files 0644,
-# without the byte-code caches a python run leaves. What <destination>
-# holds beyond that is removed first: a module the checkout renamed or no
-# longer has, a byte-code cache, a link. So an installation that is updated
-# does not keep a module of an earlier layout beside the current one.
+# code_tree_mode <relative path> [<name pattern> <mode>]...: the mode a file
+# of a code tree is installed with: that of the first pattern its name
+# matches, 0644 when it matches none.
+code_tree_mode() {
+  local name="${1##*/}"
+  shift
+  while (($# >= 2)); do
+    case "$name" in
+      $1) printf '%s\n' "$2"; return 0 ;;
+    esac
+    shift 2
+  done
+  printf '0644\n'
+}
+
+# install_code_tree [--mode <name pattern> <mode>]... <source> <destination>
+# [<name pattern>...]: install the tree <source> at <destination> as the
+# checkout has it (issues #146, #151): every directory and every file whose
+# name matches a pattern (every file when none is given), root-owned,
+# directories 0755 and files with the mode of the first --mode pattern
+# their name matches, 0644 when none does, without the byte-code caches a
+# python run leaves. What <destination> holds beyond that is removed first:
+# a file the checkout renamed or no longer has, a byte-code cache, a link.
+# So an installation that is updated does not keep a module or a script of
+# an earlier layout beside the current one. A directory or file that is
+# already as it would be installed is not written again, nor are its owner
+# and mode set again (install_root_dir and install_root_file, common.sh).
 install_code_tree() {
-  local src="$1" dst="$2" rel
+  local modes=() src dst rel
+  while [[ "${1:-}" == "--mode" ]]; do
+    modes+=("$2" "$3")
+    shift 3
+  done
+  src="$1" dst="$2"
   shift 2
   # Without its source the installed tree stays as it is.
   [[ -d "$src" ]] || die "No code tree at $src to install at $dst"
-  install -d -m 0755 -o root -g root "$dst"
+  install_root_dir 0755 "$dst"
   (cd "$dst" && find . -mindepth 1 -depth -print0) |
     while IFS= read -r -d '' rel; do
       rel="${rel#./}"
@@ -860,13 +842,13 @@ install_code_tree() {
     done
   (cd "$src" && find . -mindepth 1 -name __pycache__ -prune -o -type d -print0) |
     while IFS= read -r -d '' rel; do
-      install -d -m 0755 -o root -g root "$dst/${rel#./}"
+      install_root_dir 0755 "$dst/${rel#./}"
     done
   (cd "$src" && find . -name __pycache__ -prune -o -type f -print0) |
     while IFS= read -r -d '' rel; do
       rel="${rel#./}"
       code_tree_file "$rel" "$@" || continue
-      install -m 0644 -o root -g root "$src/$rel" "$dst/$rel"
+      install_root_file "$(code_tree_mode "$rel" "${modes[@]+"${modes[@]}"}")" "$src/$rel" "$dst/$rel"
     done
 }
 
@@ -905,12 +887,12 @@ if [[ "$MODE" == "harden" ]]; then
     log "System settings: disabling automatic updates"
     AUTO_UPGRADES_VALUE=0
   fi
-  install -d -m 0755 /etc/apt/apt.conf.d
+  install_root_dir 0755 /etc/apt/apt.conf.d
   AUTO_UPGRADES_NEW="$(mktemp)"
   printf 'APT::Periodic::Update-Package-Lists "%s";\nAPT::Periodic::Unattended-Upgrade "%s";\n' \
     "$AUTO_UPGRADES_VALUE" "$AUTO_UPGRADES_VALUE" >"$AUTO_UPGRADES_NEW"
   backup_config_if_changed /etc/apt/apt.conf.d/20auto-upgrades "$AUTO_UPGRADES_NEW"
-  install -m 0644 "$AUTO_UPGRADES_NEW" /etc/apt/apt.conf.d/20auto-upgrades
+  install_root_file 0644 "$AUTO_UPGRADES_NEW" /etc/apt/apt.conf.d/20auto-upgrades
   rm -f -- "$AUTO_UPGRADES_NEW"
 
   # Apply system settings (issue #109): updates.auto (above), timer.schedule,
@@ -930,15 +912,16 @@ OnCalendar=Sun *-*-* 03:00:00
 EOF
     if [[ "$(jq -r '.["timer.schedule"] // "daily-07:00"' "$SETTINGS_FILE")" == "weekly-sun-03:00" ]]; then
       log "System settings: weekly timer schedule (Sun 03:00)"
-      install -d -m 0755 /etc/systemd/system/security-check.timer.d
+      install_root_dir 0755 /etc/systemd/system/security-check.timer.d
+      # An override that holds the weekly schedule already is left as it is
+      # (issue #151). Any other is backed up first when it holds something
+      # (issue #70), then rewritten in place, so its owner and mode stay.
       if [[ ! -f /etc/systemd/system/security-check.timer.d/override.conf ]] \
         || ! cmp -s -- /etc/systemd/system/security-check.timer.d/override.conf "$TIMER_OVERRIDE_WEEKLY"; then
         TIMER_RESTART=1
+        backup_config_if_changed /etc/systemd/system/security-check.timer.d/override.conf "$TIMER_OVERRIDE_WEEKLY"
+        cat -- "$TIMER_OVERRIDE_WEEKLY" >/etc/systemd/system/security-check.timer.d/override.conf
       fi
-      # Backed up first when it holds something else (issue #70), then
-      # rewritten in place, so its owner and mode stay.
-      backup_config_if_changed /etc/systemd/system/security-check.timer.d/override.conf "$TIMER_OVERRIDE_WEEKLY"
-      cat -- "$TIMER_OVERRIDE_WEEKLY" >/etc/systemd/system/security-check.timer.d/override.conf
     elif [[ -f /etc/systemd/system/security-check.timer.d/override.conf ]] \
       && cmp -s -- /etc/systemd/system/security-check.timer.d/override.conf "$TIMER_OVERRIDE_WEEKLY"; then
       # The daily schedule is the timer's own: the override the weekly
@@ -963,7 +946,12 @@ EOF
     MAIL_RCPT_JSON="$(jq -c '.["mail.recipient"] // ""' "$SETTINGS_FILE")"
     if [[ "$MAIL_RCPT_JSON" != '""' ]]; then
       SEC_ENV="${LS_SECURITY_ENV:-/etc/linux-setup/security.env}"
-      install -d -m 0755 "$(dirname -- "$SEC_ENV")"
+      # The directory gets mode 0755 only when it is missing or has another
+      # mode; its owner stays as it is.
+      SEC_ENV_DIR="$(dirname -- "$SEC_ENV")"
+      if [[ ! -d "$SEC_ENV_DIR" || "$(stat -c '%a' -- "$SEC_ENV_DIR")" != "755" ]]; then
+        install -d -m 0755 "$SEC_ENV_DIR"
+      fi
       MAIL_RCPT="${MAIL_RCPT_JSON#\"}"
       MAIL_RCPT="${MAIL_RCPT%\"}"
       if [[ "$MAIL_RCPT_JSON" == "\"$MAIL_RCPT\"" ]] && is_mail_address "$MAIL_RCPT"; then
@@ -975,14 +963,17 @@ EOF
       fi
       # The line is set in a copy first, so that security.env is backed up
       # only when the line changes it (issue #70); the copy is
-      # then written into the file in place, so its owner and mode stay.
+      # then written into the file in place, so its owner and mode stay. A
+      # file that holds the line already is left as it is (issue #151).
       SEC_ENV_NEW="$(mktemp)"
       if [[ -f "$SEC_ENV" ]]; then
         cat -- "$SEC_ENV" >"$SEC_ENV_NEW"
       fi
       set_mail_recipient "$SEC_ENV_NEW" "$MAIL_RCPT"
-      backup_config_if_changed "$SEC_ENV" "$SEC_ENV_NEW"
-      cat -- "$SEC_ENV_NEW" >"$SEC_ENV"
+      if [[ ! -f "$SEC_ENV" ]] || ! cmp -s -- "$SEC_ENV" "$SEC_ENV_NEW"; then
+        backup_config_if_changed "$SEC_ENV" "$SEC_ENV_NEW"
+        cat -- "$SEC_ENV_NEW" >"$SEC_ENV"
+      fi
       rm -f -- "$SEC_ENV_NEW"
     fi
   fi
@@ -999,12 +990,12 @@ EOF
     log "Installing Fail2ban jail.local"
     # This drop-in and the three below are backed up as the other files
     # harden backs up: only when the content changes (issue #70), so a
-    # repeated harden adds no copy. install -C leaves a file whose content,
-    # mode and owner are already right untouched (install(1), --compare).
+    # repeated harden adds no copy. install_root_file leaves a file whose
+    # content, mode and owner are already right untouched (common.sh).
     JAIL_CHANGED=false
     cmp -s -- "${CFG_DIR}/fail2ban/jail.local" /etc/fail2ban/jail.d/linux-setup.local || JAIL_CHANGED=true
     backup_config_if_changed /etc/fail2ban/jail.d/linux-setup.local "${CFG_DIR}/fail2ban/jail.local"
-    install -C -D -m 0644 -o root -g root "${CFG_DIR}/fail2ban/jail.local" /etc/fail2ban/jail.d/linux-setup.local
+    install_root_file 0644 "${CFG_DIR}/fail2ban/jail.local" /etc/fail2ban/jail.d/linux-setup.local
     # A running Fail2ban keeps the jails it read at its start, and enable
     # --now below only starts one that is not running. So a running one
     # reloads its configuration when this run changed the jail: the unit's
@@ -1023,7 +1014,7 @@ EOF
   if [[ -f "${CFG_DIR}/audit.rules" ]]; then
     log "Installing audit rules"
     backup_config_if_changed /etc/audit/rules.d/linux-setup.rules "${CFG_DIR}/audit.rules"
-    install -C -D -m 0640 -o root -g root "${CFG_DIR}/audit.rules" /etc/audit/rules.d/linux-setup.rules
+    install_root_file 0640 "${CFG_DIR}/audit.rules" /etc/audit/rules.d/linux-setup.rules
     # An older install-auditd.sh wrote the same rules under this name; both
     # files would be merged by augenrules (augenrules(8)).
     rm -f /etc/audit/rules.d/99-linux-setup.rules
@@ -1033,7 +1024,7 @@ EOF
   if [[ -f "${CFG_DIR}/sysctl-hardening.conf" ]]; then
     log "Installing sysctl hardening baseline"
     backup_config_if_changed /etc/sysctl.d/99-linux-setup.conf "${CFG_DIR}/sysctl-hardening.conf"
-    install -C -D -m 0644 -o root -g root "${CFG_DIR}/sysctl-hardening.conf" /etc/sysctl.d/99-linux-setup.conf
+    install_root_file 0644 "${CFG_DIR}/sysctl-hardening.conf" /etc/sysctl.d/99-linux-setup.conf
     load_sysctl_files
   fi
 
@@ -1119,7 +1110,8 @@ EOF
   esac
 
   # Falco runtime detection (issue #68): install-falco.sh installs the
-  # package, then deploys the local rules and restarts Falco. The rules file
+  # package, then deploys the local rules and restarts a running Falco when
+  # it installed the package or changed the rules (issue #151). The rules file
   # is a conffile of the package, so it must not exist before the install.
   # Without this, harden left runtime behavioral detection absent. Skipped in
   # minimal profile.
@@ -1162,17 +1154,26 @@ EOF
   # as well, not only in the SSH block above, which does not always run.
   ensure_sshd_runtime_dir
   if ufw_allow_ssh; then
-    ufw --force enable || true
-    ufw default deny incoming
+    # ufw --force enable starts the firewall even when it runs, and that
+    # writes user.rules and user6.rules again (ufw 0.36.2: set_enabled,
+    # start_firewall, update_logging). An active UFW that starts at boot is
+    # left as it is. A rule that is there already is not written again by
+    # ufw allow ("Skipping adding existing rule").
+    if ufw_is_active && ufw_enabled_at_boot; then
+      log "ufw --force enable skipped: UFW is active (ufw status) and starts at boot (ENABLED=yes in $UFW_CONF)"
+    else
+      ufw --force enable || true
+    fi
+    ufw_default deny incoming
     if [[ "$UFW_DEFAULT_OUTGOING" == "deny" ]]; then
       # Egress filtering (issue #73): allow DNS, HTTP/HTTPS, NTP only.
-      ufw default deny outgoing
+      ufw_default deny outgoing
       ufw allow out 53
       ufw allow out 80/tcp
       ufw allow out 443/tcp
       ufw allow out 123/udp
     else
-      ufw default allow outgoing
+      ufw_default allow outgoing
     fi
     if ((UFW_SSH_RULES > 0)); then
       json_append "findings" '{"id":"ufw.openssh_allowed","title":"OpenSSH allowed before enabling UFW","severity":"info","status":"ok","source":"ufw"}'
@@ -1198,7 +1199,7 @@ EOF
   # The polkit policy before the daemon's code: it declares every action the
   # running daemon and the new code ask for, so a run that stops half way
   # leaves no daemon asking polkit for an action it does not know.
-  install -D -m 0644 "${REPO_ROOT}/packaging/polkit/org.astrapi.linux-setup.policy" \
+  install_root_file 0644 "${REPO_ROOT}/packaging/polkit/org.astrapi.linux-setup.policy" \
     /usr/share/polkit-1/actions/org.astrapi.linux-setup.policy
   if [[ "$REPO_ROOT" -ef "$LS_BASE" ]]; then
     # Started from the installed tree: the daemon and the installed CLI run
@@ -1212,10 +1213,11 @@ EOF
     # file and interface XML below backend/, as the checkout has them.
     install_code_tree "${REPO_ROOT}/backend" "$LS_BASE/backend" '*.py' '*.xml'
     # Full scripts + security trees: the installed backend resolves them
-    # relative to its own location (issue #120).
-    install -d -m 0755 -o root -g root "$LS_BASE/scripts" "$LS_BASE/security"
-    cp -a "${REPO_ROOT}/scripts/." "$LS_BASE/scripts/"
-    cp -a "${REPO_ROOT}/security/." "$LS_BASE/security/"
+    # relative to its own location (issue #120). Every script is executable
+    # (the TUI, the daemon and the timers run them), but common.sh, which
+    # the scripts source and the timer scripts below install 0644.
+    install_code_tree --mode common.sh 0644 --mode '*.sh' 0755 "${REPO_ROOT}/scripts" "$LS_BASE/scripts"
+    install_code_tree "${REPO_ROOT}/security" "$LS_BASE/security"
     # gui/ completes the self-contained tree (issue #125), every file as the
     # checkout has it. The CLI no longer imports it: its texts are
     # backend/core's (issue #146).
@@ -1224,12 +1226,10 @@ EOF
     # those trees: the polkit policy and the bus configuration (packaging/)
     # and the logrotate entry. A harden started from the installed tree
     # reads them there.
-    install -d -m 0755 -o root -g root "$LS_BASE/packaging" "$LS_BASE/etc/logrotate.d"
-    cp -a "${REPO_ROOT}/packaging/." "$LS_BASE/packaging/"
-    install -m 0644 -o root -g root "${REPO_ROOT}/etc/logrotate.d/linux-setup" "$LS_BASE/etc/logrotate.d/linux-setup"
-    chown -R root:root "$LS_BASE/scripts" "$LS_BASE/security" "$LS_BASE/gui" "$LS_BASE/packaging" "$LS_BASE/etc"
-    find "$LS_BASE/scripts" -type d -exec chmod 0755 {} +
-    find "$LS_BASE/scripts" -type f -name '*.sh' -exec chmod 0755 {} +
+    install_code_tree "${REPO_ROOT}/packaging" "$LS_BASE/packaging"
+    install_root_dir 0755 "$LS_BASE/etc"
+    install_root_dir 0755 "$LS_BASE/etc/logrotate.d"
+    install_root_file 0644 "${REPO_ROOT}/etc/logrotate.d/linux-setup" "$LS_BASE/etc/logrotate.d/linux-setup"
   fi
   if [[ ! -x "$LS_BASE/venv/bin/python" ]]; then
     python3 -m venv "$LS_BASE/venv" || warn "daemon venv creation failed"
@@ -1249,9 +1249,9 @@ EOF
         || warn "dbus-next install failed"
     fi
   fi
-  install -D -m 0644 "${REPO_ROOT}/packaging/dbus/org.astrapi.LinuxSetup1.conf" \
+  install_root_file 0644 "${REPO_ROOT}/packaging/dbus/org.astrapi.LinuxSetup1.conf" \
     /etc/dbus-1/system.d/org.astrapi.LinuxSetup1.conf
-  install -D -m 0644 "${SYS_DIR}/linux-setupd.service" /etc/systemd/system/linux-setupd.service
+  install_root_file 0644 "${SYS_DIR}/linux-setupd.service" /etc/systemd/system/linux-setupd.service
   systemctl daemon-reload
   systemctl enable --now linux-setupd.service
   # Restart so a previously running (stale) daemon picks up new methods
@@ -1277,10 +1277,10 @@ EOF
     log "Timer scripts are in place in $LS_LIB (root-owned)"
   else
     log "Installing timer scripts to $LS_LIB (root-owned)"
-    install -d -m 0755 -o root -g root "$LS_LIB"
-    install -m 0755 -o root -g root "${SCRIPT_DIR}/verify-security.sh" "$LS_LIB/verify-security.sh"
-    install -m 0755 -o root -g root "${SCRIPT_DIR}/verify-security-json.sh" "$LS_LIB/verify-security-json.sh"
-    install -m 0644 -o root -g root "${SCRIPT_DIR}/common.sh" "$LS_LIB/common.sh"
+    install_root_dir 0755 "$LS_LIB"
+    install_root_file 0755 "${SCRIPT_DIR}/verify-security.sh" "$LS_LIB/verify-security.sh"
+    install_root_file 0755 "${SCRIPT_DIR}/verify-security-json.sh" "$LS_LIB/verify-security-json.sh"
+    install_root_file 0644 "${SCRIPT_DIR}/common.sh" "$LS_LIB/common.sh"
   fi
 
   SERVICE_DST="/etc/systemd/system/security-check.service"
@@ -1289,10 +1289,10 @@ EOF
   # Single source of truth: security/systemd/ (issue #69). The same units
   # are installed by install-security-timer.sh.
   log "Installing systemd units"
-  install -D -m 0644 "${SYS_DIR}/security-check.service" "${SERVICE_DST}"
-  install -D -m 0644 "${SYS_DIR}/security-check.timer" "${TIMER_DST}"
+  install_root_file 0644 "${SYS_DIR}/security-check.service" "${SERVICE_DST}"
+  install_root_file 0644 "${SYS_DIR}/security-check.timer" "${TIMER_DST}"
   # Rotate the daily check log and prune the per-run files in LOG_DIR.
-  install -D -m 0644 -o root -g root "${REPO_ROOT}/etc/logrotate.d/linux-setup" /etc/logrotate.d/linux-setup
+  install_root_file 0644 "${REPO_ROOT}/etc/logrotate.d/linux-setup" /etc/logrotate.d/linux-setup
 
   systemctl daemon-reload
   systemctl enable --now security-check.timer
