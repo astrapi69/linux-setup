@@ -1,16 +1,14 @@
 #!/usr/bin/env bats
 # install-firewall.sh installs UFW and Fail2ban, sets UFW's default
-# policies, allows 22/tcp and enables both. Pins today's behaviour: it also
-# copies the jail template, security/config/fail2ban/jail.local, to
-# /etc/fail2ban/jail.d/jail.local, a second jail file beside the one harden
-# installs (/etc/fail2ban/jail.d/linux-setup.local), and replaces a file of
-# that name that is already there. The change that leaves the jail to
-# harden turns these assertions.
+# policies, allows 22/tcp and enables both. The Fail2ban jail of linux-setup
+# is the one harden installs, /etc/fail2ban/jail.d/linux-setup.local; the
+# installer installs no jail file of its own beside it, and leaves alone a
+# /etc/fail2ban/jail.d/jail.local an earlier version of it copied there.
 #
 # Runs as root on the disposable CI runner with apt-get, ufw and systemctl
 # replaced by stand-ins that log their calls (nothing is installed, the
 # firewall is not touched); skipped everywhere else, because the installer
-# runs as root and writes below /etc/fail2ban.
+# runs as root and may write below /etc/fail2ban.
 
 FAIL2BAN=/etc/fail2ban
 JAIL_D=/etc/fail2ban/jail.d
@@ -56,16 +54,26 @@ teardown() {
   sudo rm -rf "$STUB"
 }
 
+# The names in jail.d, one per line; nothing when there is no jail.d.
+jail_d_names() {
+  if sudo test -d "$JAIL_D"; then
+    sudo ls -A "$JAIL_D"
+  fi
+}
+
 run_installer() {
   run sudo env PATH="$STUB:$PATH" bash "$REPO_ROOT/scripts/install-firewall.sh"
   printf '%s\n' "$output"
 }
 
-@test "the installer configures UFW and Fail2ban and copies the jail template to jail.d/jail.local" {
+@test "the installer configures UFW and Fail2ban and installs no jail file beside harden's" {
+  jail_d_names > "$STUB/jail.d.before"
   run_installer
   [ "$status" -eq 0 ]
-  sudo cmp "$REPO_ROOT/security/config/fail2ban/jail.local" "$SECOND"
-  grep -qx 'systemctl restart fail2ban' "$CALLS"
+  run sudo test -e "$SECOND"
+  [ "$status" -ne 0 ]
+  jail_d_names > "$STUB/jail.d.after"
+  cmp "$STUB/jail.d.before" "$STUB/jail.d.after"
   # The firewall part: UFW's default policies, the SSH rule, UFW and
   # Fail2ban enabled.
   grep -q '^apt-get install -y ufw fail2ban$' "$CALLS"
@@ -76,10 +84,11 @@ run_installer() {
   grep -qx 'systemctl enable --now fail2ban' "$CALLS"
 }
 
-@test "a jail.d/jail.local that is there is replaced by the jail template" {
+@test "a jail.d/jail.local an earlier version of the installer left stays as it is" {
   sudo mkdir -p "$JAIL_D"
   printf '[sshd]\nmaxretry = 7\n' | sudo tee "$SECOND" > /dev/null
+  sudo cp -a "$SECOND" "$STUB/second.before"
   run_installer
   [ "$status" -eq 0 ]
-  sudo cmp "$REPO_ROOT/security/config/fail2ban/jail.local" "$SECOND"
+  sudo cmp "$STUB/second.before" "$SECOND"
 }
