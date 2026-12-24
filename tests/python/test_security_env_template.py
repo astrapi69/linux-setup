@@ -1,12 +1,11 @@
-"""The keys security/config/security.env sets, and which of them are read.
+"""security/config/security.env sets only keys that something reads.
 
 install-security-timer.sh installs the template as
-/etc/linux-setup/security.env. Pins today's behaviour: the template sets
-EMAIL and FALCO_MIN_LEVEL, and no program reads either. The change that
-lets the template set only keys something reads turns these assertions.
-The readers are the repository's shell scripts and Python code outside
-tests/: a shell script reads KEY as $KEY or ${KEY...}, Python as the string
-"KEY" or 'KEY'.
+/etc/linux-setup/security.env. A key that no program reads promises a
+setting that does nothing, such as an address for e-mail reports that
+nothing sends. The readers are the repository's shell scripts and Python
+code outside tests/: a shell script reads KEY as $KEY or ${KEY...}, Python
+as the string "KEY" or 'KEY'.
 """
 
 import re
@@ -50,9 +49,7 @@ def test_the_reader_pattern_tells_a_read_from_a_mention():
     assert not is_read("EMAIL", "EMAIL_TO=$x")
 
 
-def test_the_template_sets_two_keys_that_no_script_reads():
+def test_every_key_the_template_sets_is_read_by_a_script():
     texts = reader_texts()
-    keys = template_keys()
-    unread = [key for key in keys if not any(is_read(key, t) for t in texts)]
-    assert keys == ["EMAIL", "FALCO_MIN_LEVEL"]
-    assert unread == ["EMAIL", "FALCO_MIN_LEVEL"]
+    unread = [key for key in template_keys() if not any(is_read(key, t) for t in texts)]
+    assert unread == []

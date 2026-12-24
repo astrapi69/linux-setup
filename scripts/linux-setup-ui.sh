@@ -225,7 +225,7 @@ action_install_single() {
     "lynis"        "Security audit tool" \
     "falco"        "Runtime threat detection" \
     "auditd"       "Linux audit daemon" \
-    "mailutils"    "Email for reports (Debian/Ubuntu)" \
+    "mailutils"    "The mail command (Debian/Ubuntu)" \
     "back"         "Back to main menu" 3>&1 1>&2 2>&3) || return
 
   case "$choice" in
