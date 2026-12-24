@@ -88,7 +88,8 @@ Opens the backup browser:
    firewall fix, `install-aide.sh`, `install-auditd.sh`, `install-falco.sh`,
    `install-firewall.sh` or `install-ufw.sh` changes one of the files listed in
    [Rollback & Recovery](Rollback-&-Recovery.md); you never need to
-   create them yourself.
+   create them yourself. With no backup yet, the browser names harden,
+   each fix that makes a backup and each of these installers.
 2. Select one → the content is fetched (`ReadBackup`) and shown in the
    restore confirmation via **Show Details** — inspect before restoring.
 3. **Restore** (consent) → `RestoreBackup` as root; `sshd_config`

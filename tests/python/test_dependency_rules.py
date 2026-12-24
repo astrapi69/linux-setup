@@ -39,6 +39,7 @@ LAYERS = {
     "backend.linux_setupd": "interfaces",
     "backend.linux_setup_cli": "interfaces",
     "gui.audit_actions": "gui-logic",
+    "gui.backup_texts": "gui-logic",
     "gui.consent": "gui-logic",
     "gui.findings_logic": "gui-logic",
     "gui.settings_logic": "gui-logic",
