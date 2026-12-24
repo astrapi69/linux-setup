@@ -9,7 +9,7 @@ installers), so a fresh system gets the detection stack with one command:
 | Installed by harden | Produces findings |
 |---------------------|-------------------|
 | lynis | `lynis.*` (audit warnings/suggestions; in `audit` only) |
-| Falco + local rules | none: no script turns its runtime alerts into findings; verify validates the rules (`falco_rules_validation` in its JSON) and reports a stopped Falco unit (`service.not_running.*`) |
+| Falco + local rules | `falco.alerts`: its alerts of priority warning and above since the run before, as one finding (see [Falco alerts](#falco-alerts)); verify also validates the rules (`falco_rules_validation` in its JSON) and reports a stopped Falco unit (`service.not_running.*`) |
 | AIDE + baseline + weekly timer | `aide.*` (integrity changes, missing DB) |
 | sysctl baseline (dev-sec) | `sysctl.*` (deviations from the baseline) |
 | SSH drop-in (dev-sec) | `ssh.*` (effective config deviations) |
@@ -60,7 +60,7 @@ xdg-open ~/linux-setup-report/latest.md
 All findings share the schema `id`, `title`, `severity`, `status`, `source`.
 Sources: `lynis`, `processes`, `ufw`, `sysctl`, `ssh`, `updates`, `apparmor`,
 `usbguard`, `aide`, `openscap`, `scan`, `services`, `packages`, `auditd`,
-`baseline`.
+`baseline`, `falco`, `settings`.
 
 ```bash
 jq '.findings[] | {id, title, severity, source}' /var/log/linux-setup/provision-security_*.json
