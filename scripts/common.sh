@@ -119,7 +119,12 @@ EARLIER_LAYOUT_TREE=/opt/linux-setup
 # restore (rollback.sh) copies a backup back onto one of these only, and
 # only a backup of that file. backup_config names a backup by the file's
 # name and the time, so no two of these may share a file name. A test
-# compares this list with the scripts.
+# compares this list with the scripts. A change of a system setting
+# (apply_system_setting in backend/services.py) rewrites 20auto-upgrades,
+# security.env and the timer override, which harden writes as well, and
+# backs each up with these functions first. override.conf is a name any
+# unit's drop-in may have: it is the only entry of that name, and the test
+# keeps it so.
 BACKED_UP_FILES=(
   /etc/ssh/sshd_config
   /etc/ssh/sshd_config.d/00-linux-setup.conf
@@ -127,6 +132,8 @@ BACKED_UP_FILES=(
   /etc/fail2ban/jail.d/linux-setup.local
   /etc/audit/rules.d/linux-setup.rules
   /etc/apt/apt.conf.d/20auto-upgrades
+  /etc/linux-setup/security.env
+  /etc/systemd/system/security-check.timer.d/override.conf
   /etc/ufw/sysctl.conf
   /etc/ufw/ufw.conf
   /etc/default/ufw
@@ -143,7 +150,7 @@ BACKED_UP_FILES=(
 # the caller's check. The characters are listed, not given as ranges: a
 # range in a bracket expression follows the locale's collating sequence
 # (bash(1), Pattern Matching). The same rule for Python:
-# check_profile_name in backend/linux_setup_backend.py.
+# check_profile_name in backend/validation/names.py.
 is_profile_name() {
   local name="${1-}"
   case "$name" in
@@ -179,7 +186,7 @@ is_mail_address() {
 # <address> is empty (no mail) or passes is_mail_address, so the line is
 # plain data for the shell; any other value is refused (return 1) before
 # the file is touched. The file is rewritten in place with cat, so its owner
-# and mode stay. apply_system_setting in backend/linux_setup_backend.py
+# and mode stay. apply_system_setting in backend/services.py
 # writes the same line.
 set_mail_recipient() {
   local file="$1" address="$2" line found=false tmp
@@ -207,16 +214,59 @@ set_mail_recipient() {
 # backup_config <path>: copy a config file to the backup dir before it is
 # changed (issue #70). Prints the created backup path; missing files are
 # skipped silently. LS_BACKUP_DIR overrides the location (test seam). The
-# backup is named <file name>_<YYYY-MM-DD>_<HHMMSS>; a file passed here
-# belongs in BACKED_UP_FILES, or rollback.sh will not restore its backups.
+# backup is named <file name>_<YYYY-MM-DD>_<HHMMSS>, and a second or later
+# backup of the same file name in the same second gets ".1", ".2" and so on
+# after the stamp (is_backup_of). A file passed here belongs in
+# BACKED_UP_FILES, or rollback.sh will not restore its backups.
+# A backup is never overwritten: the copy is made under a hidden name of its
+# own (mktemp) in the backup directory, then given its name with ln, which
+# fails when the name exists (link(2): "If newpath exists, it will not be
+# overwritten"; -T keeps ln from linking into a directory of that name).
+# So two runs in the same second keep a backup each, and a backup's name
+# never stands for a part of a copy. A copy that fails leaves nothing and
+# returns 1.
 backup_config() {
   local src="$1"
   [[ -f "$src" ]] || return 0
   local dir="${LS_BACKUP_DIR:-/var/backups/linux-setup}"
   install -d -m 0700 "$dir"
-  local dst="$dir/$(basename -- "$src")_$(date +%F_%H%M%S)"
-  cp -a -- "$src" "$dst"
+  local name stamp tmp dst n=0
+  name="$(basename -- "$src")"
+  stamp="$(date +%F_%H%M%S)"
+  tmp="$(mktemp -- "$dir/.$name.XXXXXX")" || return 1
+  if ! cp -a -- "$src" "$tmp"; then
+    rm -f -- "$tmp"
+    return 1
+  fi
+  dst="$dir/${name}_$stamp"
+  until ln -T -- "$tmp" "$dst" 2>/dev/null; do
+    # A taken name moves on to the next number; any other failure ends here.
+    if [[ ! -e "$dst" && ! -L "$dst" ]]; then
+      printf 'backup_config: cannot create the backup %s of %s\n' "$dst" "$src" >&2
+      rm -f -- "$tmp"
+      return 1
+    fi
+    n=$((n + 1))
+    dst="$dir/${name}_$stamp.$n"
+  done
+  rm -f -- "$tmp"
   printf '%s\n' "$dst"
+}
+
+# is_backup_of <backup name> <file>: true when <backup name> is a name
+# backup_config gives a backup of <file>: the file's name, "_", the stamp
+# YYYY-MM-DD_HHMMSS and, for the second and later backup of one second, "."
+# and a number from 1 without a leading zero. rollback.sh restores a backup
+# only onto the file this binds it to. [[:digit:]] is 0 to 9 in every
+# locale, unlike a range, and the digits 1 to 9 are listed for the same
+# reason. The same rule for Python: is_backup_of in
+# backend/validation/names.py.
+is_backup_of() {
+  local backup="${1-}" file="${2-}"
+  local file_name="${file##*/}"
+  local stamp="${backup#"${file_name}_"}"
+  local re='^[[:digit:]]{4}-[[:digit:]]{2}-[[:digit:]]{2}_[[:digit:]]{6}(\.[123456789][[:digit:]]*)?$'
+  [[ -n "$file_name" && "$stamp" != "$backup" && $stamp =~ $re ]]
 }
 
 # backup_config_if_changed <path> <new-content-file>: backup_config only
@@ -262,9 +312,11 @@ backup_drop_unchanged() {
 # /etc/default/linux-setup, the EnvironmentFile= of security-check.service,
 # root-owned with mode 0644, one KEY="value" line per key. The unit's
 # ExecStart reads LOG_DIR, verify-security-json.sh reads LS_PROFILE; LS_REPO
-# names the tree the file was written from. Only harden passes a profile,
-# because only harden applies one. Works as root and, through sudo, as a
-# normal user (install-security.sh calls sudo itself).
+# names the tree the file was written from. harden passes the profile it
+# applies; install-security-timer.sh applies none and passes the one harden
+# recorded, if any. Its callers, harden and
+# install-security-timer.sh, run as root; a normal user's call writes
+# through sudo.
 write_defaults_file() {
   local tmp rc=0
   tmp="$(mktemp)" || return 1
@@ -284,4 +336,113 @@ write_defaults_file() {
   fi
   rm -f -- "$tmp"
   return "$rc"
+}
+
+# ufw writes these itself (ufw/backend.py, backend_iptables.py), so what a
+# step that runs ufw changes in them cannot be compared beforehand. Before
+# the step, backup_config_ufw_files backs up each of them that is there and
+# keeps the backups' paths in UFW_BACKUPS (empty for a missing file); after
+# it, backup_drop_unchanged_ufw_files removes the backups of the files the
+# step left as they were. harden's firewall step, the fix firewall.disabled,
+# install-ufw.sh and install-firewall.sh run ufw between the two. Both work
+# as root and, through sudo, as a normal user (the installers call sudo
+# themselves): a normal user hands the step to a root shell that sources
+# this file again, as backup_config_if_changed does, since ufw keeps its
+# rules files readable by root only.
+UFW_FILES=(/etc/ufw/ufw.conf /etc/default/ufw /etc/ufw/user.rules /etc/ufw/user6.rules)
+UFW_BACKUPS=()
+backup_config_ufw_files() {
+  local f
+  UFW_BACKUPS=()
+  if [[ ${EUID:-$(id -u)} -ne 0 ]]; then
+    local envarg=() out
+    [[ -z "${LS_BACKUP_DIR:-}" ]] || envarg=(LS_BACKUP_DIR="$LS_BACKUP_DIR")
+    # One line per file, each after a "+", so that the empty path of a
+    # missing file is a line too.
+    out="$(sudo env "${envarg[@]+"${envarg[@]}"}" \
+      bash -c 'source "$1" && backup_config_ufw_files && printf "+%s\n" "${UFW_BACKUPS[@]}"' _ "${BASH_SOURCE[0]}")" || return 1
+    while IFS= read -r f; do
+      UFW_BACKUPS+=("${f#+}")
+    done <<< "$out"
+    return 0
+  fi
+  for f in "${UFW_FILES[@]}"; do
+    UFW_BACKUPS+=("$(backup_config "$f")") || return 1
+  done
+}
+
+backup_drop_unchanged_ufw_files() {
+  if [[ ${EUID:-$(id -u)} -ne 0 ]]; then
+    sudo bash -c 'source "$1" && shift && UFW_BACKUPS=("$@") && backup_drop_unchanged_ufw_files' \
+      _ "${BASH_SOURCE[0]}" "${UFW_BACKUPS[@]+"${UFW_BACKUPS[@]}"}"
+    return
+  fi
+  local i
+  for i in "${!UFW_FILES[@]}"; do
+    backup_drop_unchanged "${UFW_BACKUPS[$i]:-}" "${UFW_FILES[$i]}"
+  done
+}
+
+# sshd_effective_config: read the SSH server's effective configuration into
+# SSHD_CONFIG, one lowercase keyword and its value per line (sshd(8)), and
+# succeed only when sshd printed one. Every caller reads it here.
+#
+# sshd -T first. It prints the configuration only after the checks sshd
+# runs before it starts, among them that the privilege separation directory
+# exists (sshd.c, OpenSSH 9.6p1, lines 1981-2001); the SSH service creates
+# that directory when it starts, so where the service has not run yet,
+# sshd -T prints nothing. Then sshd -G: it prints the same configuration
+# through the same function before those checks and before it loads the
+# host keys (lines 1815-1816 and 1522-1535), and it needs no root. -G came
+# with OpenSSH 9.3 (release notes of 9.3); an older sshd, such as 8.9 of
+# Ubuntu 22.04, rejects it and prints nothing on standard output.
+#
+# SSHD_CONFIG_FROM names the command that printed the configuration.
+# SSHD_CONFIG_ERROR holds the first line sshd -T wrote to standard error
+# when it printed nothing, from a second run of it that keeps only that
+# stream, so that nothing is written to a file. The function changes
+# nothing on the system: the audit and plan stay read-only.
+SSHD_CONFIG=""
+SSHD_CONFIG_FROM=""
+SSHD_CONFIG_ERROR=""
+sshd_effective_config() {
+  SSHD_CONFIG=""
+  SSHD_CONFIG_FROM=""
+  SSHD_CONFIG_ERROR=""
+  SSHD_CONFIG="$(sshd -T 2>/dev/null)" || SSHD_CONFIG=""
+  if [[ -n "$SSHD_CONFIG" ]]; then
+    SSHD_CONFIG_FROM="sshd -T"
+    return 0
+  fi
+  SSHD_CONFIG_ERROR="$(sshd -T 2>&1 >/dev/null)" || true
+  SSHD_CONFIG_ERROR="${SSHD_CONFIG_ERROR%%$'\n'*}"
+  SSHD_CONFIG="$(sshd -G 2>/dev/null)" || SSHD_CONFIG=""
+  if [[ -n "$SSHD_CONFIG" ]]; then
+    SSHD_CONFIG_FROM="sshd -G"
+    return 0
+  fi
+  return 1
+}
+
+# ensure_sshd_runtime_dir: create the privilege separation directory that
+# sshd -t and sshd -T need before they accept the configuration, as the
+# distribution does when the SSH service starts: owner root, mode 0755
+# (RuntimeDirectory=sshd and RuntimeDirectoryMode=0755 in ssh.service, and
+# check_privsep_dir in /etc/init.d/ssh, of openssh-server). So a validation
+# judges the configuration, not whether the service runs. For the modes
+# that change the system (harden and the fixes), as root. Whatever is at
+# the path already stays as it is, and the directory is never removed: a
+# running sshd needs it for every new connection. Nothing to do without an
+# SSH server. LS_SSHD_RUNTIME_DIR is the test seam for the path; sshd itself
+# always checks /run/sshd.
+ensure_sshd_runtime_dir() {
+  local dir="${LS_SSHD_RUNTIME_DIR:-/run/sshd}"
+  command -v sshd >/dev/null 2>&1 || return 0
+  [[ ! -e "$dir" && ! -L "$dir" ]] || return 0
+  if install -d -m 0755 -o root -g root "$dir"; then
+    log "Created $dir (owner root, mode 0755), which sshd needs to check its configuration; the SSH service creates it when it starts"
+  else
+    warn "Could not create $dir; sshd cannot check its configuration without it"
+  fi
+  return 0
 }

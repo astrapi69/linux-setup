@@ -1,67 +1,118 @@
 #!/usr/bin/env python3
-import json, os, glob, re, subprocess, datetime, pathlib, pwd, tempfile, errno, stat
+"""What the interfaces ask the backend to do (issue #146).
 
-from . import settings
+The functions run a script of the tree (provision-security.sh, a check,
+rollback.sh) and return what it reports; run_provision and get_latest
+keep and read the outcome through backend/storage. apply_system_setting
+applies a system setting to the live system. The daemon and the CLI call
+these functions; the scripts do the work.
+"""
 
-LOG_BASE   = "/var/log/linux-setup"
-REPORT_DIR = "/var/lib/linux-setup/reports"   # backend-owned
-STATE_DIR  = "/var/lib/linux-setup/state"     # backend-owned
+import contextvars, datetime, json, os, pathlib, pwd, selectors, subprocess, tempfile, time
+
+from .core.texts import format_run_report
+from .storage import files, reports, runs, state
+from .validation.names import backup_targets, check_profile_name, is_backup_name
+from .validation.settings import MAIL_ADDRESS_ERROR, is_mail_address
+
 FIX_NOT_REPORTED = "the script did not report the fix as applied"
-# Optional: per-user copies can be added later
 
-# A profile is a name, never a path: 1 to 64 ASCII letters, digits, "_" and
-# "-", the first a letter or digit. provision-security.sh reads
-# security/profiles/<name>.conf of its own tree and refuses a name without
-# that file. The same rule for the scripts: is_profile_name in
-# scripts/common.sh.
-PROFILE_NAME_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}")
-PROFILE_NAME_ERROR = "not a profile name; a profile is the name of a file in security/profiles"
+# Where the output of a script that a function below captures goes while the
+# script runs (issue #221): the daemon sets it through feeding, to the write
+# of the record its method RunOutput reads. Unset (the CLI and every other
+# caller) the output is only captured, with subprocess.run, as before.
+_output_sink = contextvars.ContextVar("output_sink", default=None)
 
 
-def check_profile_name(profile):
-    """Return profile when it is a profile name; raise ValueError otherwise.
+def feeding(sink, fn, *args, **kwargs):
+    """Call fn(*args, **kwargs) and hand the output of the scripts it runs to
+    sink, a piece of bytes at a time as it arrives (issue #221).
 
-    The message does not repeat the value.
+    For the functions that capture a script's output: run_plan,
+    run_process_check, run_aide_check, run_compliance_scan and
+    restore_backup. What they return, and their timeouts, stay the same as
+    without it.
     """
-    if not isinstance(profile, str) or PROFILE_NAME_RE.fullmatch(profile) is None:
-        raise ValueError(PROFILE_NAME_ERROR)
-    return profile
+    token = _output_sink.set(sink)
+    try:
+        return fn(*args, **kwargs)
+    finally:
+        _output_sink.reset(token)
+
+
+def _capture(cmd, timeout, **kwargs):
+    """subprocess.run(cmd, capture_output=True, text=True, timeout=timeout,
+    **kwargs); with a sink set by feeding, the output also goes to the sink
+    while the script runs."""
+    sink = _output_sink.get()
+    if sink is None:
+        return subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, **kwargs)
+    return _run_feeding(cmd, timeout, sink, **kwargs)
+
+
+def _run_feeding(cmd, timeout, sink, **kwargs):
+    """What subprocess.run(cmd, capture_output=True, text=True,
+    timeout=timeout, **kwargs) returns and raises, with each piece of stdout
+    and stderr also handed to sink as it arrives (issue #221).
+
+    The loop is the one subprocess.run runs on POSIX (Popen._communicate,
+    Python 3.12): both pipes are read through a selector, at most 32 KiB at
+    a time, until both are closed, then the script's end is waited for, all
+    within the timeout. The bytes are decoded with the encoding and the
+    errors of Popen's text mode, and their newlines translated, as
+    communicate does. When the time is up, the script is killed and waited
+    for, and TimeoutExpired raised, as subprocess.run does.
+    """
+    endtime = time.monotonic() + timeout
+    with subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                          text=True, **kwargs) as proc:
+        try:
+            out, err = _pump(proc, endtime, timeout, sink)
+            proc.wait(timeout=max(0.0, endtime - time.monotonic()))
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.wait()
+            raise
+        except BaseException:
+            proc.kill()
+            raise
+        stdout = _translated(out, proc.stdout)
+        stderr = _translated(err, proc.stderr)
+    return subprocess.CompletedProcess(proc.args, proc.returncode, stdout, stderr)
+
+
+def _pump(proc, endtime, timeout, sink):
+    """Read both pipes of proc until they are closed; return (stdout, stderr) as bytes."""
+    pieces = {proc.stdout: [], proc.stderr: []}
+    with selectors.DefaultSelector() as selector:
+        for stream in pieces:
+            selector.register(stream, selectors.EVENT_READ)
+        while selector.get_map():
+            left = endtime - time.monotonic()
+            if left <= 0:
+                raise subprocess.TimeoutExpired(proc.args, timeout)
+            for key, _ in selector.select(left):
+                data = os.read(key.fd, 32768)
+                if not data:
+                    selector.unregister(key.fileobj)
+                    continue
+                pieces[key.fileobj].append(data)
+                sink(data)
+    return b"".join(pieces[proc.stdout]), b"".join(pieces[proc.stderr])
+
+
+def _translated(data, stream):
+    """data as text, as Popen.communicate gives it for the text-mode stream."""
+    return data.decode(stream.encoding, stream.errors).replace("\r\n", "\n").replace("\r", "\n")
 
 
 def _ts():
     return datetime.datetime.now(datetime.timezone.utc).isoformat()
 
 def _ensure_dirs():
-    for d in (LOG_BASE, REPORT_DIR, STATE_DIR):
-        os.makedirs(d, exist_ok=True)
-
-# The stamp in the names of a run's log and JSON, as provision-security.sh
-# takes it from its clock (date +%F_%H%M%S) and from LS_RUN_STAMP.
-RUN_STAMP_FORMAT = "%Y-%m-%d_%H%M%S"
-
-
-def _reserve_run():
-    """Choose the stamp of a new run; return it, its log open, and its JSON path.
-
-    The stamp is the first second from now on for which neither
-    provision-security_<stamp>.log nor .json exists in LOG_BASE, so a run
-    never shares its files with another run, also when both start in the
-    same second. The log is created with O_EXCL (open mode "x"): of two runs
-    that choose at the same time only one gets a stamp, the other goes on
-    to the next second.
-    """
-    second = datetime.datetime.now()
-    while True:
-        stamp = second.strftime(RUN_STAMP_FORMAT)
-        json_file = os.path.join(LOG_BASE, f"provision-security_{stamp}.json")
-        if not os.path.exists(json_file):
-            try:
-                log = open(os.path.join(LOG_BASE, f"provision-security_{stamp}.log"), "xb")
-            except FileExistsError:
-                pass
-            else:
-                return stamp, log, json_file
-        second += datetime.timedelta(seconds=1)
+    runs.ensure_dir()
+    reports.ensure_dir()
+    state.ensure_dir()
 
 def _report_path():
     """Mirror the report path provision-security.sh computes for $USER_HOME."""
@@ -93,10 +144,7 @@ def run_plan(profile: str = "desktop"):
     env = os.environ.copy()
     env["LS_PLAN_OUT"] = plan_path
     try:
-        proc = subprocess.run(
-            ["bash", str(script), "plan", "--profile", profile],
-            env=env, capture_output=True, text=True, timeout=120,
-        )
+        proc = _capture(["bash", str(script), "plan", "--profile", profile], 120, env=env)
         if proc.returncode != 0:
             return {
                 "error": f"plan failed (rc={proc.returncode})",
@@ -132,7 +180,7 @@ def run_process_check():
         cmd += ["--allowlist", str(allowlist)]
     proc = None
     try:
-        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=120)
+        proc = _capture(cmd, 120)
         with open(report_path, encoding="utf-8") as f:
             doc = json.load(f)
         doc["output"] = (proc.stdout or "")[-20000:]
@@ -167,7 +215,7 @@ def _run_report_script(script_name, extra_args=()):
     cmd = ["bash", str(script), "--json-out", report_path, *extra_args]
     proc = None
     try:
-        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=600)
+        proc = _capture(cmd, 600)
         with open(report_path, encoding="utf-8") as f:
             doc = json.load(f)
         doc["output"] = (proc.stdout or "")[-20000:]
@@ -201,59 +249,39 @@ def run_compliance_scan(profile="cis"):
     return _run_report_script("compliance-scan.sh", ["--profile", profile])
 
 
+def _backed_up_files():
+    """BACKED_UP_FILES of scripts/common.sh: the files rollback.sh
+    restores, read from the script, the one place that lists them."""
+    common = pathlib.Path(__file__).resolve().parents[1] / "scripts" / "common.sh"
+    proc = subprocess.run(
+        ["bash", "-c", 'source "$1" && printf "%s\\n" "${BACKED_UP_FILES[@]}"', "_", str(common)],
+        capture_output=True, text=True, timeout=60, check=True,
+    )
+    return [line for line in proc.stdout.splitlines() if line]
+
+
 def list_backups():
-    """List config backups (issue #78)."""
+    """List config backups (issue #78).
+
+    "backups": the names rollback.sh --list prints; a line that is no
+    backup name, such as the script's message when there is no backup
+    directory yet, is left out. "targets": for each backup of a file that
+    rollback.sh restores, that file (backup_targets over BACKED_UP_FILES);
+    a backup of no listed file has no entry. The GUI restores a backup onto
+    its target and holds no list of its own.
+    """
     repo = pathlib.Path(__file__).resolve().parents[1]
     script = repo / "scripts" / "rollback.sh"
     try:
+        restorable = _backed_up_files()
         proc = subprocess.run(
             ["bash", str(script), "--list"], capture_output=True, text=True, timeout=60
         )
-        lines = [l for l in proc.stdout.splitlines() if l.strip()]
-        return {"backups": lines, "ok": proc.returncode == 0}
+        names = [l for l in proc.stdout.splitlines() if l.strip() and is_backup_name(l)]
+        return {"backups": names, "ok": proc.returncode == 0,
+                "targets": backup_targets(names, restorable)}
     except Exception as e:
         return {"error": str(e), "backups": []}
-
-
-def is_backup_name(name):
-    """A backup is named as rollback.sh --list prints it.
-
-    The name of a file directly in the backup directory: not empty, no "/",
-    not "." or "..", not starting with "-". rollback.sh --restore takes the
-    same names.
-    """
-    return (isinstance(name, str) and name not in ("", ".", "..")
-            and "/" not in name and "\0" not in name and not name.startswith("-"))
-
-
-def read_backup(name):
-    """Read a config backup for inspection (issue #128). Root daemon only.
-
-    Only a regular file directly in the backup directory is read, never a
-    link: O_NOFOLLOW makes the open fail on a link (open(2), ELOOP), and
-    O_NONBLOCK keeps a FIFO from holding the open until fstat says it is
-    not a regular file (O_NONBLOCK has no effect on a regular file).
-    """
-    backup_dir = os.environ.get("LS_BACKUP_DIR", "/var/backups/linux-setup")
-    if not is_backup_name(name):
-        return {"error": "invalid backup name"}
-    path = os.path.join(backup_dir, name)
-    try:
-        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
-    except OSError as e:
-        if e.errno == errno.ELOOP:
-            return {"error": "the backup is a link, not a file"}
-        return {"error": str(e)}
-    try:
-        if not stat.S_ISREG(os.fstat(fd).st_mode):
-            return {"error": "the backup is not a regular file"}
-        with open(fd, encoding="utf-8", errors="replace", closefd=False) as f:
-            content = f.read(200000)
-        return {"name": name, "path": path, "content": content}
-    except OSError as e:
-        return {"error": str(e)}
-    finally:
-        os.close(fd)
 
 
 def restore_backup(backup, target):
@@ -266,10 +294,7 @@ def restore_backup(backup, target):
     repo = pathlib.Path(__file__).resolve().parents[1]
     script = repo / "scripts" / "rollback.sh"
     try:
-        proc = subprocess.run(
-            ["bash", str(script), "--restore", backup, target],
-            capture_output=True, text=True, timeout=120,
-        )
+        proc = _capture(["bash", str(script), "--restore", backup, target], 120)
         return {
             "ok": proc.returncode == 0,
             "returncode": proc.returncode,
@@ -279,29 +304,80 @@ def restore_backup(backup, target):
         return {"ok": False, "error": str(e)}
 
 
+def setting_file(key):
+    """The file apply_system_setting rewrites for the setting key, or None.
+
+    Each one is in BACKED_UP_FILES (scripts/common.sh), so that rollback.sh
+    restores the backup a change takes. Path seams (env):
+    LS_APT_PERIODIC_FILE, LS_SECURITY_ENV, LS_TIMER_OVERRIDE_DIR.
+    """
+    if key == "updates.auto":
+        return os.environ.get("LS_APT_PERIODIC_FILE", "/etc/apt/apt.conf.d/20auto-upgrades")
+    if key == "mail.recipient":
+        return os.environ.get("LS_SECURITY_ENV", "/etc/linux-setup/security.env")
+    if key == "timer.schedule":
+        directory = os.environ.get("LS_TIMER_OVERRIDE_DIR", "/etc/systemd/system/security-check.timer.d")
+        return os.path.join(directory, "override.conf")
+    return None
+
+
+def _back_up(path, new_text):
+    """Back up the file at path before a setting replaces it with new_text,
+    or removes it (new_text None), by the scripts' own rule.
+
+    The shell functions of scripts/common.sh run, so a backup gets the name,
+    place and mode of one the scripts take, and the rule is stated once:
+    backup_config_if_changed (a backup when the file exists and new_text
+    differs from it; its step without the hand-over to sudo, since this
+    process writes the file itself) and, before a removal, backup_config.
+    A backup that fails raises OSError, and the caller writes nothing.
+    """
+    if not os.path.isfile(path):
+        return
+    if new_text is None:
+        command = 'source "$1" && backup_config "$2" >/dev/null'
+        stdin = None
+    else:
+        command = 'source "$1" && backup_config_if_changed_as_root "$2" /dev/stdin'
+        stdin = new_text.encode("utf-8")
+    common = pathlib.Path(__file__).resolve().parents[1] / "scripts" / "common.sh"
+    proc = subprocess.run(["bash", "-c", command, "_", str(common), path],
+                          input=stdin, capture_output=True, timeout=60)
+    if proc.returncode != 0:
+        reason = proc.stderr.decode("utf-8", errors="replace").strip()[-300:]
+        raise OSError(f"no backup of {path} could be taken, so it is left as it was: {reason}")
+
+
+def _replace(path, text):
+    """Put text at path after a backup of the file there (_back_up): whole
+    (write_whole), with the owner and mode the file had; a new file gets
+    them as open() gave them before."""
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    _back_up(path, text)
+    files.write_whole(path, text, keep_owner_and_mode=True)
+
+
 def apply_system_setting(key, value):
     """Apply a system-level setting to the live system (issue #109).
 
-    Path seams (env): LS_APT_PERIODIC_FILE, LS_SECURITY_ENV,
-    LS_TIMER_OVERRIDE_DIR. process.allowlist / listeners.expected are
-    consumed directly by verify-processes.sh from the settings store.
+    The file a setting rewrites (setting_file) is backed up first when it
+    exists and its content changes, as the scripts back up a file, and is
+    then replaced whole. process.allowlist /
+    listeners.expected are consumed directly by verify-processes.sh from
+    the settings store.
     """
+    path = setting_file(key)
     if key == "updates.auto":
-        path = os.environ.get("LS_APT_PERIODIC_FILE", "/etc/apt/apt.conf.d/20auto-upgrades")
         v = "1" if value else "0"
-        os.makedirs(os.path.dirname(path), exist_ok=True)
-        with open(path, "w", encoding="utf-8") as f:
-            f.write(f'APT::Periodic::Update-Package-Lists "{v}";\n')
-            f.write(f'APT::Periodic::Unattended-Upgrade "{v}";\n')
+        _replace(path, f'APT::Periodic::Update-Package-Lists "{v}";\n'
+                       f'APT::Periodic::Unattended-Upgrade "{v}";\n')
     elif key == "mail.recipient":
         # security.env is sourced by root shells (etc/cron.daily/chkrootkit.sh):
         # only an empty value or one address is written, so the line is plain
         # data for the shell. The same line as set_mail_recipient in
         # scripts/common.sh writes.
-        if value != "" and not settings.is_mail_address(value):
-            raise ValueError(f"mail.recipient {settings.MAIL_ADDRESS_ERROR}")
-        path = os.environ.get("LS_SECURITY_ENV", "/etc/linux-setup/security.env")
-        os.makedirs(os.path.dirname(path), exist_ok=True)
+        if value != "" and not is_mail_address(value):
+            raise ValueError(f"mail.recipient {MAIL_ADDRESS_ERROR}")
         lines = []
         if os.path.exists(path):
             with open(path, encoding="utf-8") as f:
@@ -315,18 +391,14 @@ def apply_system_setting(key, value):
                 out.append(line)
         if not found:
             out.append(f'CHKROOTKIT_MAIL_TO="{value}"')
-        with open(path, "w", encoding="utf-8") as f:
-            f.write("\n".join(out) + "\n")
+        _replace(path, "\n".join(out) + "\n")
     elif key == "timer.schedule":
-        d = os.environ.get("LS_TIMER_OVERRIDE_DIR", "/etc/systemd/system/security-check.timer.d")
-        override = os.path.join(d, "override.conf")
         if value == "weekly-sun-03:00":
-            os.makedirs(d, exist_ok=True)
-            with open(override, "w", encoding="utf-8") as f:
-                f.write("[Timer]\nOnCalendar=\nOnCalendar=Sun *-*-* 03:00:00\n")
+            _replace(path, "[Timer]\nOnCalendar=\nOnCalendar=Sun *-*-* 03:00:00\n")
         else:
+            _back_up(path, None)
             try:
-                os.unlink(override)
+                os.unlink(path)
             except OSError:
                 pass
         try:
@@ -337,7 +409,8 @@ def apply_system_setting(key, value):
     # process.allowlist / listeners.expected: read live by verify-processes.sh
 
 
-def run_provision(mode: str, profile: str = "", quick: bool=False, extra_env=None):
+def run_provision(mode: str, profile: str = "", quick: bool=False, extra_env=None,
+                  on_log=None):
     """
     Calls scripts/provision-security.sh with proper flags.
     Returns (ok, meta_dict)
@@ -345,13 +418,17 @@ def run_provision(mode: str, profile: str = "", quick: bool=False, extra_env=Non
     In fix mode `profile` is the fix id. In every other mode it is a
     profile name, or "" for the script's default; anything else raises
     ValueError before anything runs (check_profile_name).
+
+    on_log, when given, is called with the path of the run's log once the
+    log exists and before the script starts, so that the caller can read
+    the output while the script writes it (the daemon's RunOutput, issue
+    #221). It is called in the thread run_provision runs in.
     """
     if mode != "fix" and profile:
         check_profile_name(profile)
     _ensure_dirs()
-    report_md = _report_path()
 
-    script = pathlib.Path(__file__).resolve().parents[1] / "scripts" / "provision-security.sh"
+    script =pathlib.Path(__file__).resolve().parents[1] / "scripts" / "provision-security.sh"
     if not script.exists():
         return False, {"error": "provision-security.sh not found", "script": str(script)}
 
@@ -380,10 +457,12 @@ def run_provision(mode: str, profile: str = "", quick: bool=False, extra_env=Non
     # The script names the run's log and JSON after the stamp it is handed
     # here, so the JSON read below is that of this run and of no other. Set
     # after extra_env: no caller chooses it.
-    stamp, lf, json_file = _reserve_run()
+    stamp, lf, json_file = runs.reserve_run()
     log_file = lf.name
     env["LS_RUN_STAMP"] = stamp
     with lf:
+        if on_log is not None:
+            on_log(log_file)
         proc = subprocess.run(cmd, stdout=lf, stderr=subprocess.STDOUT, env=env,
                               timeout=int(os.environ.get("LS_PROVISION_TIMEOUT", "1800")))
 
@@ -401,28 +480,10 @@ def run_provision(mode: str, profile: str = "", quick: bool=False, extra_env=Non
         meta["artifacts"]["json"] = json_file
 
     # Surface the run's findings so the GUI dashboard can show them.
-    findings: list = []
-    run_json: dict = {}
-    json_path = meta["artifacts"]["json"]
-    if json_path and os.path.exists(json_path):
-        try:
-            with open(json_path, encoding="utf-8") as jf:
-                loaded = json.load(jf)
-            if isinstance(loaded, dict):
-                run_json = loaded
-            findings = run_json.get("findings", [])
-            if not isinstance(findings, list):
-                findings = []
-        except Exception:
-            findings = []
-    meta["findings"] = findings
+    run_json, meta["findings"] = runs.read_run_json(meta["artifacts"]["json"])
 
     # Surface the run's shell output for the GUI log view (issue #128).
-    try:
-        with open(log_file, encoding="utf-8", errors="replace") as lf2:
-            meta["output"] = "".join(lf2.readlines()[-200:])
-    except OSError:
-        meta["output"] = ""
+    meta["output"] = runs.read_log_tail(log_file)
 
     # Summarize success/failure
     meta["returncode"] = proc.returncode
@@ -449,136 +510,41 @@ def run_provision(mode: str, profile: str = "", quick: bool=False, extra_env=Non
             meta["error"] = problem
 
     # Persist a lightweight state snapshot
-    state_file = os.path.join(STATE_DIR, "latest.json")
     try:
-        with open(state_file, "w", encoding="utf-8") as f:
-            json.dump(meta, f, indent=2)
+        state.save_latest(meta)
     except Exception as e:
         meta["state_write_error"] = str(e)
 
     # Write the promised report_md so the GUI/dashboard can serve it.
-    # REPORT_DIR is defined at module level but was never used; provision-
-    # security.sh writes its own report under $USER_HOME, but the canonical
-    # location promised by the backend is REPORT_DIR/latest.md.
+    # provision-security.sh writes its own report under $USER_HOME, but the
+    # canonical location promised by the backend is REPORT_DIR/latest.md.
     _ensure_dirs()
-    report_md_path = os.path.join(REPORT_DIR, "latest.md")
+    report_md_path = reports.latest_report_path()
     try:
-        ok_str = "ok" if meta["ok"] else f"failed (rc={meta['returncode']})"
-        lines = [
-            "# Linux-Setup Security Report",
-            "",
-            f"**Generated:** {meta['ts']}",
-            f"**Mode:** {meta['mode']}",
-            f"**Profile:** {meta['profile']}",
-            f"**Quick:** {meta['quick']}",
-            f"**Status:** {ok_str}",
-            "",
-            "## Artifacts",
-            "",
-            f"- Log: {meta['artifacts']['log']}",
-            f"- JSON: {meta['artifacts']['json'] or 'n/a'}",
-            f"- Report (this file): {report_md_path}",
-            "",
-            "## Findings",
-            "",
-        ]
-        if meta["findings"]:
-            for finding in meta["findings"]:
-                lines.append(
-                    f"- **[{finding.get('severity','?').upper()}]** "
-                    f"{finding.get('title','?')} (`{finding.get('id','?')}`)"
-                )
-        else:
-            lines.append("- No findings recorded.")
-        lines.append("")
-        with open(report_md_path, "w", encoding="utf-8") as rf:
-            rf.write("\n".join(lines))
+        reports.write_latest_report(format_run_report(meta, report_md_path))
         meta["artifacts"]["report_md"] = report_md_path
     except Exception as e:
         meta["report_md_write_error"] = str(e)
 
     return meta["ok"], meta
 
-RUN_JSON_RE = re.compile(r"^provision-security_(\d{4}-\d{2}-\d{2}_\d{6})\.json$")
-RUN_JSON_LOOKBACK = 20   # newest run JSON files looked at, at most
-
-
-def _parse_aware(value):
-    """A timezone-aware datetime from an ISO string, None when it is not one."""
-    try:
-        parsed = datetime.datetime.fromisoformat(str(value))
-    except (TypeError, ValueError):
-        return None
-    return parsed if parsed.tzinfo is not None else None
-
-
-def _newest_finished_run():
-    """State derived from the newest finished audit or harden run JSON.
-
-    provision-security.sh writes `finished` as the last JSON write of a run,
-    so a run started in a terminal (make audit, make harden, the TUI) is
-    found here although it never went through run_provision. Files are
-    ordered by the timestamp in their name, which the script writes, not by
-    mtime. Fix runs and runs without `finished` are skipped, as is any file
-    that cannot be read. Reading only; None when there is no such run.
-    """
-    try:
-        names = [n for n in os.listdir(LOG_BASE) if RUN_JSON_RE.match(n)]
-    except OSError:
-        return None
-    names.sort(key=lambda n: RUN_JSON_RE.match(n).group(1), reverse=True)
-    for name in names[:RUN_JSON_LOOKBACK]:
-        path = os.path.join(LOG_BASE, name)
-        try:
-            with open(path, encoding="utf-8") as f:
-                doc = json.load(f)
-        except (OSError, ValueError):
-            continue
-        if not isinstance(doc, dict) or doc.get("mode") not in ("audit", "harden"):
-            continue
-        finished = _parse_aware(doc.get("finished"))
-        if finished is None:
-            continue
-        findings = doc.get("findings", [])
-        if not isinstance(findings, list):
-            continue
-        # The script writes `finished` only after every earlier step
-        # succeeded (set -e), so a run that has it ended with return code 0.
-        # The key is absent from a finding-free run: none were appended.
-        return {
-            "mode": doc["mode"],
-            "profile": doc.get("profile") or "default",
-            "ts": doc["finished"],
-            "findings": findings,
-            "ok": True,
-            "returncode": 0,
-            "artifacts": {"json": path},
-            "origin": "run-json",
-            "_finished": finished,
-        }
-    return None
-
 
 def get_latest():
     _ensure_dirs()
-    latest_state = os.path.join(STATE_DIR, "latest.json")
     result = {"ts": _ts(), "state": None}
-    stored = None
-    if os.path.exists(latest_state):
-        try:
-            with open(latest_state, "r", encoding="utf-8") as f:
-                stored = json.load(f)
-            result["state"] = stored
-        except Exception as e:
-            result["error"] = f"Failed to read state: {e}"
+    stored, error = state.read_latest()
+    if error is not None:
+        result["error"] = f"Failed to read state: {error}"
+    elif stored is not None:
+        result["state"] = stored
 
     # A run started outside the backend leaves only its run JSON. It wins
     # when it finished after the stored run (run_provision stores `ts` after
     # its script ended, in UTC with an offset like the script's `finished`).
-    derived = _newest_finished_run()
+    derived = runs.newest_finished_run()
     if derived is not None:
         finished = derived.pop("_finished")
-        stored_ts = _parse_aware(stored.get("ts")) if isinstance(stored, dict) else None
+        stored_ts = runs.parse_aware(stored.get("ts")) if isinstance(stored, dict) else None
         if stored is None or (stored_ts is not None and finished > stored_ts):
             result["state"] = derived
             result.pop("error", None)

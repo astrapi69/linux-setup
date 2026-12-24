@@ -1,17 +1,23 @@
 """Tests for issue #62: polkit enforcement in the D-Bus daemon.
 
-TDD: written before the implementation. The daemon must check
-org.astrapi.linux-setup.manage via polkit for state-changing methods
-(Audit, Harden, Fix), fail closed when polkit is unavailable, and the
-D-Bus conf must allow unprivileged method calls (polkit then gates them).
+TDD: written before the implementation. The daemon must check the caller
+via polkit, for org.astrapi.linux-setup.read or org.astrapi.linux-setup.manage
+as linux_setupd.AUTHORIZATION says per method (the table is bound in
+test_daemon_method_authorization.py), fail closed when polkit is
+unavailable, and the D-Bus conf must allow unprivileged method calls
+(polkit then gates them).
 """
 
 import asyncio
+import io
+import os
+import pwd
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
 import pytest
 from dbus_next import BusType, Message, MessageType, Variant
+from dbus_next._private.unmarshaller import Unmarshaller
 from dbus_next.errors import DBusError
 from dbus_next.service import ServiceInterface, method
 
@@ -22,7 +28,13 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 
 
 class FakeBus:
-    """Minimal bus stub: call() returns a canned reply or raises."""
+    """Minimal bus stub: call() returns a canned reply or raises.
+
+    Each message is first marshalled with the library's own code, as
+    MessageBus.send does, so a body the library would refuse to send fails
+    here too (see "the messages as the library sends and delivers them"
+    below).
+    """
 
     def __init__(self, reply=None, error=None):
         self.reply = reply
@@ -31,6 +43,7 @@ class FakeBus:
 
     async def call(self, msg):
         self.calls.append(msg)
+        msg._marshall()
         if self.error:
             raise self.error
         return self.reply
@@ -84,6 +97,25 @@ def test_require_authorization_passes_when_polkit_authorizes():
             auth.current_sender.reset(token)
 
     asyncio.run(run())
+
+
+def test_require_authorization_asks_polkit_for_the_action_it_is_given():
+    async def run():
+        token = auth.current_sender.set(":1.42")
+        try:
+            bus = FakeBus(reply=polkit_reply(True))
+            assert await auth.require_authorization(bus, "org.astrapi.linux-setup.read") is True
+            return [msg.body[1] for msg in bus.calls]
+        finally:
+            auth.current_sender.reset(token)
+
+    assert asyncio.run(run()) == ["org.astrapi.linux-setup.read"]
+
+
+def test_the_action_asked_for_by_default_is_manage():
+    # A call that names no action is held to the stronger one.
+    assert auth.ACTION_ID == auth.MANAGE_ACTION == "org.astrapi.linux-setup.manage"
+    assert auth.READ_ACTION == "org.astrapi.linux-setup.read"
 
 
 def test_require_authorization_denies_when_polkit_refuses():
@@ -217,13 +249,19 @@ def test_daemon_state_changing_methods_require_authorization(monkeypatch):
     asyncio.run(run())
 
 
-def test_daemon_readonly_methods_do_not_require_authorization(monkeypatch):
+def test_version_answers_without_asking_for_an_authorization(monkeypatch):
+    asked = []
+
     async def deny(bus, action_id=auth.ACTION_ID):
+        asked.append(action_id)
         raise DBusError("org.freedesktop.DBus.Error.AccessDenied", "denied")
 
     monkeypatch.setattr(auth, "require_authorization", deny)
-    svc = linux_setupd.LinuxSetupService(bus=FakeBus())
+    bus = FakeBus()
+    svc = linux_setupd.LinuxSetupService(bus=bus)
     assert svc.Version.__wrapped__(svc) == linux_setupd.VERSION
+    assert asked == []
+    assert bus.calls == []
 
 
 # What counts as a grant. dbus_next's MessageBus.call hands back the reply
@@ -397,3 +435,105 @@ def test_a_daemon_method_does_not_run_when_polkit_answers_with_an_error(call, mo
     outcome = asyncio.run(run())
     assert outcome == auth.ACCESS_DENIED
     assert started == []
+
+
+# --- the messages as the library sends and delivers them ----------------------
+# dbus_next 0.2.3 checks a message's body against its signature only when it
+# sends it: MessageBus.call hands the message to MessageBus.send, whose writer
+# runs Message._marshall (aio/message_bus.py, buffer_message, lines 76-78);
+# _marshall builds a Marshaller (message.py, line 215), and the Marshaller's
+# constructor runs SignatureTree.verify (_private/marshaller.py, line 8). There
+# a STRUCT must be a Python list; a tuple is refused with
+# SignatureBodyMismatchError (signature.py, _verify_struct, lines 231-235).
+# A reply reaches the caller as the library's Unmarshaller reads it
+# (aio/message_bus.py, line 401): a STRUCT as a list (read_struct), a BOOLEAN
+# as True or False (read_boolean), an ARRAY of DICT_ENTRY as a dict.
+# FakeBus above marshals every message it is given the same way.
+
+
+def delivered(message):
+    """The message as the library delivers it to the receiver: marshalled
+    with the library's own code, then read back by its Unmarshaller."""
+    if message is None:
+        return None
+    return Unmarshaller(io.BytesIO(bytes(message._marshall()))).unmarshall()
+
+
+class LibraryBus(FakeBus):
+    """A stand-in bus that sends each message through the library's own
+    marshalling, as MessageBus.send does, and hands back its reply as the
+    library's Unmarshaller would deliver it."""
+
+    async def call(self, msg):
+        return delivered(await super().call(msg))
+
+
+def test_polkit_is_asked_with_a_body_the_library_sends():
+    # The subject of CheckAuthorization, the STRUCT (sa{sv}), is a list, so
+    # the library sends the message and polkit's answer decides.
+    bus = LibraryBus(reply=polkit_reply(True))
+
+    async def run():
+        token = auth.current_sender.set(CALLER)
+        try:
+            return await auth.require_authorization(bus, auth.READ_ACTION)
+        finally:
+            auth.current_sender.reset(token)
+
+    assert asyncio.run(run()) is True
+    assert len(bus.calls) == 1
+    subject, action, details, flags, cancellation_id = bus.calls[0].body
+    assert subject == ["system-bus-name", {"name": Variant("s", CALLER)}]
+    assert (action, details, cancellation_id) == (auth.READ_ACTION, {}, "")
+
+
+def test_a_refusal_delivered_by_the_library_is_access_denied():
+    bus = LibraryBus(reply=polkit_reply(False))
+    assert asyncio.run(authorization_outcome(bus)) == "denied"
+    assert len(bus.calls) == 1
+
+
+@pytest.mark.parametrize(
+    "reply",
+    [
+        pytest.param(polkit_reply(True), id="authorized"),
+        pytest.param(polkit_reply(False), id="not-authorized"),
+        pytest.param(method_return(POLKIT_RESULT_SIGNATURE, [[False, True, {}]]), id="challenge"),
+        pytest.param(method_return(POLKIT_RESULT_SIGNATURE,
+                                   [[True, False, {"polkit.retains_authorization_after_challenge": "1"}]]),
+                     id="authorized-with-details"),
+        pytest.param(error_reply(), id="error-reply"),
+    ],
+)
+def test_the_stand_in_replies_have_the_shape_the_library_delivers(reply):
+    received = delivered(reply)
+    assert received.message_type is reply.message_type
+    assert received.signature == reply.signature
+    assert received.body == reply.body
+    assert auth._is_grant(received) is auth._is_grant(reply)
+
+
+def test_only_the_delivered_answer_authorized_is_a_grant():
+    assert auth._is_grant(delivered(polkit_reply(True))) is True
+    for reply in (polkit_reply(False),
+                  method_return(POLKIT_RESULT_SIGNATURE, [[False, True, {}]]),
+                  error_reply()):
+        assert auth._is_grant(delivered(reply)) is False
+
+
+def test_the_daemon_asks_the_bus_for_the_callers_user_with_a_body_the_library_sends():
+    # Audit, Harden and Fix learn the caller's user from the bus (issue #130).
+    uid = os.getuid()
+    bus = LibraryBus(reply=method_return("u", [uid]))
+    svc = linux_setupd.LinuxSetupService(bus=bus)
+
+    async def run():
+        token = auth.current_sender.set(CALLER)
+        try:
+            return await svc._caller_env()
+        finally:
+            auth.current_sender.reset(token)
+
+    assert asyncio.run(run()) == {"SUDO_USER": pwd.getpwuid(uid).pw_name, "HOME": "/root"}
+    assert [msg.member for msg in bus.calls] == ["GetConnectionUnixUserID"]
+    assert bus.calls[0].body == [CALLER]

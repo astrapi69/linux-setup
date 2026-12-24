@@ -525,16 +525,23 @@ install_apt() {
 # --- firewall and remote access
 #
 # Print the TCP ports the SSH server listens on, one per line; nothing
-# when no SSH server is installed. sshd -T prints the effective
-# configuration: a "listenaddress ADDR:PORT" line per address it binds and
-# a "port N" line per Port option (sshd(8), sshd_config(5)). A
-# ListenAddress with a port of its own is not covered by Port, so the
-# listen addresses decide where sshd -T names them. When it names nothing,
-# 22 is assumed, the default of sshd_config(5).
+# when no SSH server is installed. The effective configuration
+# (sshd_effective_config, common.sh) holds a "listenaddress ADDR:PORT" line
+# per address sshd binds and a "port N" line per Port option (sshd(8),
+# sshd_config(5)). A ListenAddress with a port of its own is not covered by
+# Port, so the listen addresses decide where the configuration names them.
+# When a configuration that was read names no port, 22 is assumed, the
+# default of sshd_config(5). When sshd printed no configuration, the ports
+# are unknown: the function says so and fails, and no port is guessed.
 ssh_server_ports() {
   command -v sshd >/dev/null 2>&1 || return 0
+  if ! sshd_effective_config; then
+    # To standard error: the callers read the ports from standard output.
+    warn "The ports of the SSH server are unknown: sshd printed no configuration (${SSHD_CONFIG_ERROR:-no message}); no port is assumed" >&2
+    return 1
+  fi
   local ports
-  ports="$(sshd -T 2>/dev/null | awk '
+  ports="$(awk '
     tolower($1) == "listenaddress" {
       n = split($2, part, ":")
       if (part[n] ~ /^[0-9]+$/) { listen[part[n]] = 1; listening = 1 }
@@ -543,17 +550,18 @@ ssh_server_ports() {
     tolower($1) == "port" && $2 ~ /^[0-9]+$/ { port[$2] = 1 }
     END {
       if (listening) { for (p in listen) print p } else { for (p in port) print p }
-    }' | sort -un)" || true
+    }' <<< "$SSHD_CONFIG" | sort -un)" || true
   printf '%s\n' "${ports:-22}"
 }
 
 # Add the UFW rule for every port the SSH server listens on and leave
-# their number in UFW_SSH_RULES. Fails when a rule could not be added;
-# succeeds without a rule when there is no SSH server.
+# their number in UFW_SSH_RULES. Fails when the ports are unknown or a rule
+# could not be added; succeeds without a rule when there is no SSH server.
 UFW_SSH_RULES=0
 ufw_allow_ssh() {
-  local port
+  local port ports
   UFW_SSH_RULES=0
+  ports="$(ssh_server_ports)" || return 1
   while IFS= read -r port; do
     [[ -n "$port" ]] || continue
     if [[ "$port" == "22" ]]; then
@@ -564,32 +572,8 @@ ufw_allow_ssh() {
       ufw allow "${port}/tcp" || return 1
     fi
     UFW_SSH_RULES=$((UFW_SSH_RULES + 1))
-  done < <(ssh_server_ports)
+  done <<< "$ports"
   return 0
-}
-
-# ufw writes these itself (ufw/backend.py, backend_iptables.py), so what a
-# step that runs ufw changes in them cannot be compared beforehand. Before
-# the step, backup_config_ufw_files backs up each of them that is there and
-# keeps the backups' paths in UFW_BACKUPS (empty for a missing file); after
-# it, backup_drop_unchanged_ufw_files removes the backups of the files the
-# step left as they were. harden's firewall step and the fix
-# firewall.disabled both run ufw between the two.
-UFW_FILES=(/etc/ufw/ufw.conf /etc/default/ufw /etc/ufw/user.rules /etc/ufw/user6.rules)
-UFW_BACKUPS=()
-backup_config_ufw_files() {
-  local f
-  UFW_BACKUPS=()
-  for f in "${UFW_FILES[@]}"; do
-    UFW_BACKUPS+=("$(backup_config "$f")")
-  done
-}
-
-backup_drop_unchanged_ufw_files() {
-  local i
-  for i in "${!UFW_FILES[@]}"; do
-    backup_drop_unchanged "${UFW_BACKUPS[$i]}" "${UFW_FILES[$i]}"
-  done
 }
 
 # True when UFW is active. ufw status prints "Status: active" then;
@@ -635,6 +619,24 @@ align_ufw_sysctl() {
   rm -f -- "$tmp"
 }
 
+# Load the sysctl files (sysctl --system). sysctl ends with 1 when it
+# cannot write a value it read, an unknown key aside (procps-ng,
+# src/sysctl.c: --system sets IgnoreError, which passes over ENOENT only),
+# for example on a read-only /proc/sys. Then the kernel does not run with
+# the baseline: a warning and the finding sysctl.baseline_not_applied, once
+# per run, and the run goes on, as after a failed reload of Fail2ban.
+SYSCTL_NOT_APPLIED=false
+load_sysctl_files() {
+  if sysctl --system; then
+    return 0
+  fi
+  warn "sysctl --system failed; values of the sysctl baseline may not be in effect"
+  if [[ "$SYSCTL_NOT_APPLIED" != "true" ]]; then
+    SYSCTL_NOT_APPLIED=true
+    json_append "findings" '{"id":"sysctl.baseline_not_applied","title":"The sysctl baseline is installed, but sysctl --system failed: values of it may not be in effect","severity":"medium","status":"unfixed","source":"sysctl"}'
+  fi
+}
+
 # record_aide_renewal <mark> - say in the run's findings what a renewal of
 # the AIDE baseline accepted. install-aide.sh --renew writes what the check
 # found against the old baseline to its pre-renewal report; a report older
@@ -658,6 +660,70 @@ record_aide_renewal() {
   if [[ -n "$finding" ]]; then
     json_append "findings" "$finding"
   fi
+}
+
+# code_tree_file <relative path> [<name pattern>...]: whether a file of a
+# code tree is installed: its name matches one of the patterns, or no
+# pattern is given.
+code_tree_file() {
+  local name="${1##*/}" pattern
+  shift
+  (($# > 0)) || return 0
+  for pattern in "$@"; do
+    case "$name" in
+      $pattern) return 0 ;;
+    esac
+  done
+  return 1
+}
+
+# code_tree_keeps <source> <destination> <relative path> [<name pattern>...]:
+# whether an entry of the installed tree <destination> stays: a directory
+# <source> has, or a regular file <source> has and installs. Nothing below
+# a byte-code cache and no link stays.
+code_tree_keeps() {
+  local src="$1" dst="$2" rel="$3"
+  shift 3
+  case "/$rel/" in
+    */__pycache__/*) return 1 ;;
+  esac
+  if [[ -d "$dst/$rel" && ! -L "$dst/$rel" ]]; then
+    [[ -d "$src/$rel" && ! -L "$src/$rel" ]]
+  else
+    [[ -f "$dst/$rel" && ! -L "$dst/$rel" && -f "$src/$rel" && ! -L "$src/$rel" ]] &&
+      code_tree_file "$rel" "$@"
+  fi
+}
+
+# install_code_tree <source> <destination> [<name pattern>...]: install the
+# python tree <source> at <destination> as the checkout has it (issue
+# #146): every directory and every file whose name matches a pattern (every
+# file when none is given), root-owned, directories 0755 and files 0644,
+# without the byte-code caches a python run leaves. What <destination>
+# holds beyond that is removed first: a module the checkout renamed or no
+# longer has, a byte-code cache, a link. So an installation that is updated
+# does not keep a module of an earlier layout beside the current one.
+install_code_tree() {
+  local src="$1" dst="$2" rel
+  shift 2
+  # Without its source the installed tree stays as it is.
+  [[ -d "$src" ]] || die "No code tree at $src to install at $dst"
+  install -d -m 0755 -o root -g root "$dst"
+  (cd "$dst" && find . -mindepth 1 -depth -print0) |
+    while IFS= read -r -d '' rel; do
+      rel="${rel#./}"
+      code_tree_keeps "$src" "$dst" "$rel" "$@" || rm -rf -- "${dst:?}/$rel"
+    done
+  (cd "$src" && find . -mindepth 1 -name __pycache__ -prune -o -type d -print0) |
+    while IFS= read -r -d '' rel; do
+      install -d -m 0755 -o root -g root "$dst/${rel#./}"
+    done
+  (cd "$src" && find . -name __pycache__ -prune -o -type f -print0) |
+    while IFS= read -r -d '' rel; do
+      rel="${rel#./}"
+      code_tree_file "$rel" "$@" || continue
+      install -m 0644 -o root -g root "$src/$rel" "$dst/$rel"
+    done
 }
 
 # --- provisioning: only harden changes the system; audit is read-only
@@ -687,16 +753,42 @@ if [[ "$MODE" == "harden" ]]; then
 
   # Apply system settings (issue #109): updates.auto (above), timer.schedule,
   # mail.recipient from /etc/linux-setup/settings.json (LS_SETTINGS_FILE seam).
+  # The timer is restarted after the units are installed below when this
+  # writes, changes or removes the override, as a change of the setting
+  # restarts it.
+  TIMER_RESTART=0
   if [[ -f "$SETTINGS_FILE" ]] && command -v jq >/dev/null 2>&1; then
-    if [[ "$(jq -r '.["timer.schedule"] // "daily-07:00"' "$SETTINGS_FILE")" == "weekly-sun-03:00" ]]; then
-      log "System settings: weekly timer schedule (Sun 03:00)"
-      install -d -m 0755 /etc/systemd/system/security-check.timer.d
-      cat >/etc/systemd/system/security-check.timer.d/override.conf <<'EOF'
+    # What the weekly schedule writes into the override. The override's path
+    # is written out in each backup call, where the tests read it.
+    TIMER_OVERRIDE_WEEKLY="$(mktemp)"
+    cat >"$TIMER_OVERRIDE_WEEKLY" <<'EOF'
 [Timer]
 OnCalendar=
 OnCalendar=Sun *-*-* 03:00:00
 EOF
+    if [[ "$(jq -r '.["timer.schedule"] // "daily-07:00"' "$SETTINGS_FILE")" == "weekly-sun-03:00" ]]; then
+      log "System settings: weekly timer schedule (Sun 03:00)"
+      install -d -m 0755 /etc/systemd/system/security-check.timer.d
+      if [[ ! -f /etc/systemd/system/security-check.timer.d/override.conf ]] \
+        || ! cmp -s -- /etc/systemd/system/security-check.timer.d/override.conf "$TIMER_OVERRIDE_WEEKLY"; then
+        TIMER_RESTART=1
+      fi
+      # Backed up first when it holds something else (issue #70), then
+      # rewritten in place, so its owner and mode stay.
+      backup_config_if_changed /etc/systemd/system/security-check.timer.d/override.conf "$TIMER_OVERRIDE_WEEKLY"
+      cat -- "$TIMER_OVERRIDE_WEEKLY" >/etc/systemd/system/security-check.timer.d/override.conf
+    elif [[ -f /etc/systemd/system/security-check.timer.d/override.conf ]] \
+      && cmp -s -- /etc/systemd/system/security-check.timer.d/override.conf "$TIMER_OVERRIDE_WEEKLY"; then
+      # The daily schedule is the timer's own: the override the weekly
+      # schedule wrote goes, after a backup, as a change of the setting to
+      # daily removes it. An override with other content, or none, is not
+      # this setting's and stays as it is.
+      log "System settings: daily timer schedule, removing the weekly override"
+      backup_config /etc/systemd/system/security-check.timer.d/override.conf >/dev/null
+      rm -f -- /etc/systemd/system/security-check.timer.d/override.conf
+      TIMER_RESTART=1
     fi
+    rm -f -- "$TIMER_OVERRIDE_WEEKLY"
     # mail.recipient goes into security.env, which root shells source, only
     # as one e-mail address (is_mail_address, common.sh). jq prints the
     # stored value as JSON text: a string in quotes, with any character
@@ -714,12 +806,22 @@ EOF
       MAIL_RCPT="${MAIL_RCPT%\"}"
       if [[ "$MAIL_RCPT_JSON" == "\"$MAIL_RCPT\"" ]] && is_mail_address "$MAIL_RCPT"; then
         log "System settings: mail recipient"
-        set_mail_recipient "$SEC_ENV" "$MAIL_RCPT"
       else
         warn "System settings: mail.recipient is not an e-mail address; it is not written, and chkrootkit mails nothing until it is set again"
-        set_mail_recipient "$SEC_ENV" ""
+        MAIL_RCPT=""
         json_append "findings" '{"id":"settings.mail_recipient_invalid","title":"The stored mail recipient is not an e-mail address; chkrootkit mails nothing until it is set again","severity":"medium","status":"unfixed","source":"settings"}'
       fi
+      # The line is set in a copy first, so that security.env is backed up
+      # only when the line changes it (issue #70); the copy is
+      # then written into the file in place, so its owner and mode stay.
+      SEC_ENV_NEW="$(mktemp)"
+      if [[ -f "$SEC_ENV" ]]; then
+        cat -- "$SEC_ENV" >"$SEC_ENV_NEW"
+      fi
+      set_mail_recipient "$SEC_ENV_NEW" "$MAIL_RCPT"
+      backup_config_if_changed "$SEC_ENV" "$SEC_ENV_NEW"
+      cat -- "$SEC_ENV_NEW" >"$SEC_ENV"
+      rm -f -- "$SEC_ENV_NEW"
     fi
   fi
 
@@ -770,7 +872,7 @@ EOF
     log "Installing sysctl hardening baseline"
     backup_config_if_changed /etc/sysctl.d/99-linux-setup.conf "${CFG_DIR}/sysctl-hardening.conf"
     install -C -D -m 0644 -o root -g root "${CFG_DIR}/sysctl-hardening.conf" /etc/sysctl.d/99-linux-setup.conf
-    sysctl --system || true
+    load_sysctl_files
   fi
 
   # SSH baseline drop-in (issue #66; follows dev-sec ssh-hardening, see #74)
@@ -778,6 +880,7 @@ EOF
     log "Installing SSH baseline drop-in"
     backup_config_if_changed /etc/ssh/sshd_config.d/00-linux-setup.conf "${CFG_DIR}/ssh/00-linux-setup.conf"
     install -C -D -m 0644 -o root -g root "${CFG_DIR}/ssh/00-linux-setup.conf" /etc/ssh/sshd_config.d/00-linux-setup.conf
+    ensure_sshd_runtime_dir
     if sshd -t; then
       systemctl reload sshd || true
     else
@@ -825,6 +928,10 @@ EOF
   # aligned first (even when UFW is left as it is below: a later reload
   # reads it).
   align_ufw_sysctl
+  # sshd -T, which names the ports for the rule, needs its privilege
+  # separation directory (ensure_sshd_runtime_dir, common.sh). Created here
+  # as well, not only in the SSH block above, which does not always run.
+  ensure_sshd_runtime_dir
   if ufw_allow_ssh; then
     ufw --force enable || true
     ufw default deny incoming
@@ -851,7 +958,7 @@ EOF
   # (ufw-init-functions, ufw_start), so it does not read the aligned file
   # then. Apply the baseline again so the live values are the baseline's.
   if [[ "$UFW_SYSCTL_ALIGNED" == "true" ]]; then
-    sysctl --system || true
+    load_sysctl_files
   fi
   record_ufw_state
 
@@ -859,6 +966,11 @@ EOF
   # conf and a running daemon the GUI security model is non-functional.
   log "Deploying linux-setup D-Bus daemon"
   LS_BASE="/usr/local/lib/linux-setup"
+  # The polkit policy before the daemon's code: it declares every action the
+  # running daemon and the new code ask for, so a run that stops half way
+  # leaves no daemon asking polkit for an action it does not know.
+  install -D -m 0644 "${REPO_ROOT}/packaging/polkit/org.astrapi.linux-setup.policy" \
+    /usr/share/polkit-1/actions/org.astrapi.linux-setup.policy
   if [[ "$REPO_ROOT" -ef "$LS_BASE" ]]; then
     # Started from the installed tree: the daemon and the installed CLI run
     # this copy of the script, so the repository root is the tree itself.
@@ -868,25 +980,17 @@ EOF
     log "Running from the installed tree $LS_BASE: its files stay as installed"
   else
     # The backend is a package tree (issue #146): every directory, python
-    # file and interface XML below backend/, root-owned, without the
-    # byte-code caches a python run leaves in the checkout.
-    (cd "${REPO_ROOT}/backend" && find . -name __pycache__ -prune -o -type d -print0) |
-      while IFS= read -r -d '' ls_dir; do
-        install -d -m 0755 -o root -g root "$LS_BASE/backend/${ls_dir#./}"
-      done
-    (cd "${REPO_ROOT}/backend" && find . -name __pycache__ -prune -o -type f \( -name '*.py' -o -name '*.xml' \) -print0) |
-      while IFS= read -r -d '' ls_file; do
-        install -m 0644 -o root -g root "${REPO_ROOT}/backend/$ls_file" "$LS_BASE/backend/${ls_file#./}"
-      done
+    # file and interface XML below backend/, as the checkout has them.
+    install_code_tree "${REPO_ROOT}/backend" "$LS_BASE/backend" '*.py' '*.xml'
     # Full scripts + security trees: the installed backend resolves them
     # relative to its own location (issue #120).
     install -d -m 0755 -o root -g root "$LS_BASE/scripts" "$LS_BASE/security"
     cp -a "${REPO_ROOT}/scripts/." "$LS_BASE/scripts/"
     cp -a "${REPO_ROOT}/security/." "$LS_BASE/security/"
-    # gui/ completes the self-contained tree (issue #125). The CLI no
-    # longer imports it: its texts are backend/core's (issue #146).
-    install -d -m 0755 -o root -g root "$LS_BASE/gui"
-    cp -a "${REPO_ROOT}/gui/." "$LS_BASE/gui/"
+    # gui/ completes the self-contained tree (issue #125), every file as the
+    # checkout has it. The CLI no longer imports it: its texts are
+    # backend/core's (issue #146).
+    install_code_tree "${REPO_ROOT}/gui" "$LS_BASE/gui"
     # What this script installs from below its repository root besides
     # those trees: the polkit policy and the bus configuration (packaging/)
     # and the logrotate entry. A harden started from the installed tree
@@ -916,8 +1020,6 @@ EOF
         || warn "dbus-next install failed"
     fi
   fi
-  install -D -m 0644 "${REPO_ROOT}/packaging/polkit/org.astrapi.linux-setup.policy" \
-    /usr/share/polkit-1/actions/org.astrapi.linux-setup.policy
   install -D -m 0644 "${REPO_ROOT}/packaging/dbus/org.astrapi.LinuxSetup1.conf" \
     /etc/dbus-1/system.d/org.astrapi.LinuxSetup1.conf
   install -D -m 0644 "${SYS_DIR}/linux-setupd.service" /etc/systemd/system/linux-setupd.service
@@ -956,7 +1058,7 @@ EOF
   TIMER_DST="/etc/systemd/system/security-check.timer"
 
   # Single source of truth: security/systemd/ (issue #69). The same units
-  # are installed by install-security.sh and install-security-timer.sh.
+  # are installed by install-security-timer.sh.
   log "Installing systemd units"
   install -D -m 0644 "${SYS_DIR}/security-check.service" "${SERVICE_DST}"
   install -D -m 0644 "${SYS_DIR}/security-check.timer" "${TIMER_DST}"
@@ -965,6 +1067,9 @@ EOF
 
   systemctl daemon-reload
   systemctl enable --now security-check.timer
+  if [[ "${TIMER_RESTART:-0}" == 1 ]]; then
+    systemctl try-restart security-check.timer
+  fi
 
   # The units and launchers of an earlier layout (common.sh) go; the
   # baseline below is taken after this.
@@ -1198,10 +1303,12 @@ fi
 # (sshd(8)). LS_SSHD_CONFIG_D is the test seam for the drop-in directory.
 SSHD_CONFIG_D="${LS_SSHD_CONFIG_D:-/etc/ssh/sshd_config.d}"
 
-# The value of passwordauthentication that sshd -T reports, nothing when it
-# reports none.
+# The value of passwordauthentication in the effective configuration
+# (sshd_effective_config, common.sh), nothing when sshd printed none or
+# the configuration names none.
 sshd_effective_password_auth() {
-  { sshd -T 2>/dev/null || true; } | awk '$1 == "passwordauthentication" { print $2; exit }'
+  sshd_effective_config || return 0
+  awk '$1 == "passwordauthentication" { print $2; exit }' <<< "$SSHD_CONFIG"
 }
 
 # The drop-ins that set PasswordAuthentication to anything but no, one per
@@ -1260,6 +1367,9 @@ if [[ "$MODE" == "fix" && -n "$TARGET" ]]; then
       log "Fix: Disabling SSH password authentication"
       # The script runs as root here: its root check at the top ends every
       # mode but plan for any other user. So nothing goes through sudo.
+      # sshd -t needs its privilege separation directory, which the SSH
+      # service creates when it starts (ensure_sshd_runtime_dir, common.sh).
+      ensure_sshd_runtime_dir
       SSHD_BAK="$(backup_config /etc/ssh/sshd_config)"
       sed -i 's/#\?PasswordAuthentication.*/PasswordAuthentication no/' /etc/ssh/sshd_config
       if ! sshd -t; then
@@ -1290,7 +1400,10 @@ if [[ "$MODE" == "fix" && -n "$TARGET" ]]; then
       # Same order as harden: the rule for SSH first, the firewall only
       # when the rule is there, and applied only when UFW says it is active.
       # The files ufw writes are backed up first, and the backups of those
-      # it left alone are dropped at the end, as in harden.
+      # it left alone are dropped at the end, as in harden. sshd -T, which
+      # names the ports, needs its privilege separation directory
+      # (ensure_sshd_runtime_dir, common.sh).
+      ensure_sshd_runtime_dir
       backup_config_ufw_files
       if ! command -v ufw >/dev/null 2>&1; then
         json_add "fix_applied" "false"

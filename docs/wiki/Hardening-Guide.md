@@ -9,6 +9,7 @@ runs no scanner; see [What harden skips, and what always runs fresh](#what-harde
 
 ## 🔥 Firewall (UFW)
 - Default: deny incoming; OpenSSH allowed **before** enabling (no lockout)
+- The rule is for the ports the SSH server listens on, read from its effective configuration (`sshd -T`, or `sshd -G` where `sshd -T` prints nothing); port 22 when that configuration names none. When sshd prints no configuration at all, the ports are unknown: no port is guessed, UFW is left as it is and the run records `firewall.ssh_rule_missing`. The firewall fix (`firewall.disabled`) then does not enable UFW either.
 - Outgoing per profile: `desktop`/`minimal` allow; `server` **deny** + allowlist (DNS, HTTP/HTTPS, NTP)
 - Logs: `/var/log/ufw.log`
 
@@ -23,6 +24,7 @@ runs no scanner; see [What harden skips, and what always runs fresh](#what-harde
 
 ## 🧮 Kernel / sysctl baseline (dev-sec os-hardening)
 - `security/config/sysctl-hardening.conf` → `/etc/sysctl.d/99-linux-setup.conf`, applied with `sysctl --system`
+- A failed `sysctl --system` (sysctl could not write a value it read, for example on a read-only `/proc/sys`; an unknown key does not count) is a warning and the finding `sysctl.baseline_not_applied`, once per run, and the run goes on; the file stays installed, and `sudo sysctl --system` shows which value it cannot set
 - dmesg/kptr restrict, ASLR, ptrace scope, rp_filter, redirects, syncookies, protected links, …
 - UFW reads its own `/etc/ufw/sysctl.conf` when it starts and that file overrides `/etc/sysctl.d`, so harden first sets the values the baseline names in it (for example `log_martians`, which UFW ships as 0), after a backup, and applies the baseline again after the firewall step. Other lines of that file are left as they are.
 
@@ -33,6 +35,8 @@ runs no scanner; see [What harden skips, and what always runs fresh](#what-harde
 - Drop-in: `security/config/ssh/00-linux-setup.conf` → `/etc/ssh/sshd_config.d/00-linux-setup.conf`
 - PermitRootLogin no, PasswordAuthentication no, MaxAuthTries 3, modern Ciphers/MACs/Kex
 - Validated with `sshd -t` before reload; removed again on validation failure
+- `sshd -t` and `sshd -T` accept the configuration only when the directory `/run/sshd` exists, which the SSH service creates when it starts; on a machine where the service has not run yet they fail with `Missing privilege separation directory: /run/sshd`. So harden, and the fixes `ssh.password_auth_enabled` and `firewall.disabled`, create it first when it is missing (owner root, mode 0755, as the service does) and never remove it. `/run` is emptied at every boot, so it lasts until the next reboot.
+- The check reads the effective configuration with `sshd -T`, and with `sshd -G` where `sshd -T` prints nothing (`sshd -G` needs neither `/run/sshd` nor the host keys; OpenSSH 9.3 and later have it, Ubuntu 22.04's 8.9 does not). When neither prints a configuration, the check reports `ssh.config_unreadable` (high) with the first line `sshd -T` wrote, and the SSH baseline is not checked. It has no automatic fix: run `sudo sshd -t` to see the reason. When it is the missing `/run/sshd`, the check can read the configuration after the SSH service has started once, or after a harden run.
 - Password login and root login over SSH end with it (`PermitRootLogin no` keeps root out with a key too, sshd_config(5)): key login as a user other than root must work before harden runs. The preview (`plan`) says so in a note on the drop-in's entry.
 - Keyboard-interactive login is a second way to log in with a password: with `UsePAM yes`, sshd asks PAM, and PAM usually asks for the account's password, even with `PasswordAuthentication no` (sshd_config(5) says to disable one of the two). The drop-in leaves `KbdInteractiveAuthentication` as it is. When `sshd -T` shows `kbdinteractiveauthentication yes` together with `usepam yes`, the check reports `ssh.kbd_interactive_with_pam` (medium). It has no automatic fix: set `KbdInteractiveAuthentication no` where sshd reads it first (the files in `/etc/ssh/sshd_config.d/` come before `/etc/ssh/sshd_config` on Debian and Ubuntu, and sshd takes the first value it reads), run `sudo sshd -t`, reload sshd and confirm with `sudo sshd -T`. Ubuntu's shipped `/etc/ssh/sshd_config` sets it to no.
 
@@ -109,6 +113,12 @@ harden also deploys the GUI backend stack (issue #108):
   with `pip install --require-hashes --no-deps`, so pip takes only the wheel or
   sdist whose sha256 the file lists; a venv that already holds that version
   gets no install call
+- a harden started in a checkout installs `backend/` and `gui/` below
+  `/usr/local/lib/linux-setup/` as the checkout has them, root-owned,
+  without python's byte-code caches: a module the checkout no longer has
+  (renamed or removed by an update) is removed from the installed tree, so
+  the daemon never runs beside a module of an earlier layout. `scripts/` and
+  `security/` are copied over the installed ones; nothing is removed there
 - `linux-setupd.service` (canonical unit in `security/systemd/`) installed and enabled
 
 ➡️ **See also:** [🔍 Audit & Reporting](Audit-&-Reporting.md)

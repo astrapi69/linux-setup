@@ -21,9 +21,10 @@ if __name__ == "__main__" and not __package__:
 import argparse, json, os, subprocess, sys
 from pathlib import Path
 
-from . import settings
+from .storage import settings
 from .core.texts import format_plan, format_applied, format_fix_plan
-from .linux_setup_backend import run_provision, get_latest, run_plan, check_profile_name
+from .services import run_provision, get_latest, run_plan
+from .validation.names import check_profile_name
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 SCRIPTS_DIR = REPO_ROOT / "scripts"
@@ -32,11 +33,31 @@ COMPLIANCE_REPORT = os.path.expanduser("~/tmp/linux_setup_compliance_report.json
 
 
 def _print_report(path):
+    """Print the report at path for --json: one JSON document on stdout."""
     try:
         with open(path, encoding="utf-8") as f:
-            print(f.read())
+            text = f.read()
     except OSError:
         print(json.dumps({"findings": [], "info": "no report yet"}))
+        return
+    try:
+        json.loads(text)
+    except json.JSONDecodeError:
+        print(json.dumps({"findings": [], "error": f"the report {path} is not JSON"}))
+        return
+    print(text)
+
+
+def _run_script(cmd, as_json):
+    """Run a check script; with --json its lines for a person go to stderr.
+
+    With --json, standard output holds the one JSON document the CLI prints
+    after the script, so the script's own standard output goes to standard
+    error. Without --json it goes to standard output, as before.
+    """
+    if as_json:
+        return subprocess.run(cmd, stdout=sys.stderr)
+    return subprocess.run(cmd)
 
 
 def _summarize_report(path):
@@ -140,7 +161,7 @@ def main():
         allowlist = REPO_ROOT / "security" / "config" / "process-allowlist"
         if allowlist.exists():
             cmd += ["--allowlist", str(allowlist)]
-        proc = subprocess.run(cmd)
+        proc = _run_script(cmd, args.json)
         if args.json:
             _print_report(PROCESSES_REPORT)
         else:
@@ -159,7 +180,7 @@ def main():
         exit(proc.returncode)
     if args.cmd == "compliance":
         cmd = ["bash", str(SCRIPTS_DIR / "compliance-scan.sh"), "--profile", args.profile]
-        proc = subprocess.run(cmd)
+        proc = _run_script(cmd, args.json)
         if args.json:
             _print_report(COMPLIANCE_REPORT)
         else:

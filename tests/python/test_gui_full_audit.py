@@ -19,10 +19,12 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from dbus_next import MessageFlag
 
 from backend import auth
-from backend import linux_setup_backend as backend
+from backend import services as backend
 from backend import linux_setupd
+from backend.storage import reports as report_store, runs as run_files, state as state_store
 from gui.backend_client import BackendClient
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -224,16 +226,20 @@ def test_the_quick_flag_reaches_the_script(quick, monkeypatch, tmp_path):
 
     monkeypatch.setattr(auth, "require_authorization", allow)
     monkeypatch.setattr(backend.subprocess, "run", fake_run)
-    monkeypatch.setattr(backend, "LOG_BASE", str(tmp_path / "log"))
-    monkeypatch.setattr(backend, "REPORT_DIR", str(tmp_path / "reports"))
-    monkeypatch.setattr(backend, "STATE_DIR", str(tmp_path / "state"))
+    monkeypatch.setattr(run_files, "LOG_BASE", str(tmp_path / "log"))
+    monkeypatch.setattr(report_store, "REPORT_DIR", str(tmp_path / "reports"))
+    monkeypatch.setattr(state_store, "STATE_DIR", str(tmp_path / "state"))
     monkeypatch.setattr(backend, "_report_path", lambda: str(tmp_path / "latest.md"))
     svc = linux_setupd.LinuxSetupService(bus=None)
 
     class Iface:
-        """Stands in for the dbus-next proxy: hands the arguments to the daemon."""
+        """Stands in for the dbus-next proxy: hands the arguments to the daemon.
 
-        async def call_audit(self, profile, quick_flag):
+        Its signature is the proxy's (dbus_next/aio/proxy_object.py,
+        method_fn(*args, flags=MessageFlag.NONE)).
+        """
+
+        async def call_audit(self, profile, quick_flag, flags=MessageFlag.NONE):
             return await svc.Audit.__wrapped__(svc, profile, quick_flag)
 
     client = BackendClient()

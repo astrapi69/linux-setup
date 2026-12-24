@@ -13,7 +13,7 @@ import subprocess
 
 import pytest
 
-from backend import linux_setup_backend as backend
+from backend import services as backend
 from backend.validation.documents import action_problems, plan_problems
 from backend.validation.problem import Problem
 from script_producers import run_writer, script_text
@@ -97,7 +97,7 @@ def test_the_error_document_of_a_plan_that_left_no_file(monkeypatch):
 
 
 def test_the_error_document_of_a_missing_script(monkeypatch, tmp_path):
-    monkeypatch.setattr(backend, "__file__", str(tmp_path / "backend" / "linux_setup_backend.py"))
+    monkeypatch.setattr(backend, "__file__", str(tmp_path / "backend" / "services.py"))
     plan = backend.run_plan("desktop")
     assert plan == {"error": "provision-security.sh not found", "actions": []}
     assert plan_problems(plan) == []

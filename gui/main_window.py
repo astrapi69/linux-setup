@@ -7,7 +7,8 @@ import os
 import pwd
 import subprocess
 from PySide6 import QtWidgets, QtCore, QtGui
-from . import audit_actions, consent, findings_logic
+from . import (audit_actions, backup_texts, backups_logic, consent, consent_logic,
+               findings_logic, run_progress)
 from .backend_client import BackendClient
 
 
@@ -28,11 +29,9 @@ class MainWindow(QtWidgets.QWidget):
         # Shell-like output log (issue #128): monospace, read-only.
         self.output_view = QtWidgets.QPlainTextEdit()
         self.output_view.setReadOnly(True)
-        self.output_view.setMaximumHeight(220)
         font = QtGui.QFont("Monospace")
         font.setStyleHint(QtGui.QFont.StyleHint.TypeWriter)
         self.output_view.setFont(font)
-        self.main_layout.addWidget(self.output_view)
 
         # Scroll area for findings
         self.scroll = QtWidgets.QScrollArea()
@@ -40,7 +39,15 @@ class MainWindow(QtWidgets.QWidget):
         self.scroll_content = QtWidgets.QWidget()
         self.findings_layout = QtWidgets.QVBoxLayout(self.scroll_content)
         self.scroll.setWidget(self.scroll_content)
-        self.main_layout.addWidget(self.scroll)
+
+        # The output log and the finding cards share the room; the user
+        # moves the border between them (issue #221).
+        self.splitter = QtWidgets.QSplitter(QtCore.Qt.Orientation.Vertical)
+        self.splitter.addWidget(self.output_view)
+        self.splitter.addWidget(self.scroll)
+        self.splitter.setChildrenCollapsible(False)
+        self.splitter.setSizes([240, 360])
+        self.main_layout.addWidget(self.splitter)
         self._current_findings = []
         self._detail_labels = []
 
@@ -74,14 +81,18 @@ class MainWindow(QtWidgets.QWidget):
         btn_row2.addWidget(self.btn_settings)
         self.main_layout.addLayout(btn_row2)
 
-        # Connect buttons
-        self.btn_audit.clicked.connect(
-            lambda: asyncio.create_task(self.run_audit(audit_actions.QUICK)))
-        self.btn_full_audit.clicked.connect(
-            lambda: asyncio.create_task(self.run_audit(audit_actions.FULL)))
-        self.btn_processes.clicked.connect(lambda: asyncio.create_task(self.run_process_check()))
-        self.btn_aide.clicked.connect(lambda: asyncio.create_task(self.run_aide_check()))
-        self.btn_compliance.clicked.connect(lambda: asyncio.create_task(self.run_compliance_scan()))
+        # Connect buttons. An action that changes nothing asks first only
+        # while the user wants that (consent.preview_readonly, issue #88).
+        self.btn_audit.clicked.connect(lambda: self._start_read_only(
+            "quick_audit", lambda: self.run_audit(audit_actions.QUICK)))
+        self.btn_full_audit.clicked.connect(lambda: self._start_read_only(
+            "full_audit", lambda: self.run_audit(audit_actions.FULL)))
+        self.btn_processes.clicked.connect(
+            lambda: self._start_read_only("process_check", self.run_process_check))
+        self.btn_aide.clicked.connect(
+            lambda: self._start_read_only("aide_check", self.run_aide_check))
+        self.btn_compliance.clicked.connect(
+            lambda: self._start_read_only("compliance_scan", self.run_compliance_scan))
         self.btn_backups.clicked.connect(lambda: asyncio.create_task(self.open_backups()))
         self.btn_harden.clicked.connect(lambda: asyncio.create_task(self.apply_all_safe()))
         self.btn_apply_all_fixes.clicked.connect(self._apply_all_fixes)
@@ -113,6 +124,32 @@ class MainWindow(QtWidgets.QWidget):
         label = QtWidgets.QLabel(f"⏳ {text} — please wait…")
         label.setStyleSheet("color: gray; font-size: 14px;")
         self.findings_layout.addWidget(label)
+
+    def _set_busy(self, busy):
+        """Disable the buttons that start a run while a call is pending (issue #221)."""
+        for name, enabled in run_progress.button_states(busy).items():
+            getattr(self, name).setEnabled(enabled)
+
+    async def _follow(self, label, call, on_text):
+        """Await a daemon call that starts a run, and show the run meanwhile (issue #221).
+
+        gui/run_progress.py follows the call: on_text gets the run's output
+        as the daemon reports it, the status line the action (label), the
+        time since the start and the step. The buttons that start a run are
+        disabled until the call has ended, however it ends; a call that
+        fails or is refused is written into the output log with its text.
+        """
+        self._set_busy(True)
+        try:
+            return await run_progress.follow(
+                self.client, call, on_text,
+                lambda progress: self.status_label.setText(
+                    run_progress.status_text(label, progress)))
+        except Exception as e:
+            self.append_output(run_progress.failure_text(e))
+            raise
+        finally:
+            self._set_busy(False)
 
     def display_error(self, text):
         """Central error card instead of a silent status line (issue #120)."""
@@ -236,9 +273,12 @@ class MainWindow(QtWidgets.QWidget):
         self._begin_action(f"Applying {len(fix_ids)} fix(es)")
         last_meta = {}
         outcomes = []
-        for fid in fix_ids:
+        for number, fid in enumerate(fix_ids, 1):
+            # One run per fix; its output follows the output of the one before.
             try:
-                meta = await self.client.fix(fid)
+                meta = await self._follow(
+                    f"Applying fix {number} of {len(fix_ids)}: {fid}",
+                    self.client.fix(fid), self.append_output)
             except Exception as e:
                 outcomes.append((fid, False, f"Fix {fid} was not applied: {e}"))
                 self.append_output(outcomes[-1][2])
@@ -247,8 +287,6 @@ class MainWindow(QtWidgets.QWidget):
             applied, message = findings_logic.fix_outcome(fid, meta)
             outcomes.append((fid, applied, message))
             self.append_output(message)
-            if meta.get("output"):
-                self.append_output(meta["output"])
         summary, any_applied = findings_logic.fix_batch_summary(outcomes)
         if not any_applied:
             self.display_error(summary)
@@ -273,8 +311,10 @@ class MainWindow(QtWidgets.QWidget):
         asyncio.create_task(self._apply_fix(fix_id))
 
     async def _apply_fix(self, fix_id: str):
+        progress = f"Applying fix {fix_id}"
+        self._begin_action(progress)
         try:
-            result = await self.client.fix(fix_id)
+            result = await self._follow(progress, self.client.fix(fix_id), self.append_output)
         except Exception as e:
             self.display_error(f"Fix failed: {e}")
             return
@@ -290,16 +330,34 @@ class MainWindow(QtWidgets.QWidget):
     def _default_profile(self):
         # Use the configured default profile (issue #78, settings #88).
         try:
-            from backend import settings
+            from backend.storage import settings
 
             return settings.user_store().get("profile.default")
         except Exception:
             return "desktop"
 
+    def _start_read_only(self, action, start):
+        """Start an action that changes nothing (issue #88).
+
+        consent_logic decides whether it first shows what will run and
+        asks; the user settings are read at each click. Sync slot: the
+        modal dialog must not run in an async task (issue #122).
+        """
+        if consent_logic.asks_first(action, self.client.user_settings()):
+            answer = QtWidgets.QMessageBox.question(
+                self, consent_logic.READ_ONLY[action].title,
+                consent_logic.read_only_preview(action, self._default_profile()),
+            )
+            if answer != QtWidgets.QMessageBox.StandardButton.Yes:
+                self.status_label.setText("Cancelled, nothing was run.")
+                return
+        asyncio.create_task(start())
+
     async def run_process_check(self):
-        self._begin_action("Checking running processes")
+        progress = "Checking running processes"
+        self._begin_action(progress)
         try:
-            report = await self.client.process_check()
+            report = await self._follow(progress, self.client.process_check(), self.append_output)
         except Exception as e:
             self.display_error(f"Process check failed: {e}")
             return
@@ -309,16 +367,16 @@ class MainWindow(QtWidgets.QWidget):
             )
             return
         findings = report.get("findings", [])
-        self.append_output(report.get("output", ""))
         self.display_findings(findings)
         self.status_label.setText(
             f"✅ Process check: {report.get('checked', '?')} processes | {len(findings)} findings"
         )
 
     async def run_aide_check(self):
-        self._begin_action("Running AIDE integrity check (can take a while)")
+        progress = "Running AIDE integrity check (can take a while)"
+        self._begin_action(progress)
         try:
-            report = await self.client.aide_check()
+            report = await self._follow(progress, self.client.aide_check(), self.append_output)
         except Exception as e:
             self.display_error(f"AIDE check failed: {e}")
             return
@@ -326,14 +384,14 @@ class MainWindow(QtWidgets.QWidget):
             self.display_error(f"AIDE check: {report['error']}\n{report.get('stderr', '')}")
             return
         findings = report.get("findings", [])
-        self.append_output(report.get("output", ""))
         self.display_findings(findings)
         self.status_label.setText(f"✅ AIDE check: {len(findings)} findings")
 
     async def run_compliance_scan(self):
-        self._begin_action("Running compliance scan (can take a while)")
+        progress = "Running compliance scan (can take a while)"
+        self._begin_action(progress)
         try:
-            report = await self.client.compliance_scan()
+            report = await self._follow(progress, self.client.compliance_scan(), self.append_output)
         except Exception as e:
             self.display_error(f"Compliance scan failed: {e}")
             return
@@ -343,7 +401,6 @@ class MainWindow(QtWidgets.QWidget):
             )
             return
         findings = report.get("findings", [])
-        self.append_output(report.get("output", ""))
         self.display_findings(findings)
         self.status_label.setText(f"✅ Compliance scan: {len(findings)} failed rules")
 
@@ -357,45 +414,30 @@ class MainWindow(QtWidgets.QWidget):
             self.display_error(f"Could not list backups: {data['error']}")
             return
         # Hand over to sync context for the modal dialogs (issue #122).
-        QtCore.QTimer.singleShot(0, lambda: self._choose_backup(data.get("backups", [])))
+        QtCore.QTimer.singleShot(0, lambda: self._choose_backup(data))
 
-    def _choose_backup(self, backups):
-        if not backups:
+    def _choose_backup(self, listing):
+        if not listing.get("backups"):
             QtWidgets.QMessageBox.information(
-                self, "Backups",
-                "No config backups yet.\n\n"
-                "Before harden changes the content of a file listed on the\n"
-                "wiki page Rollback & Recovery, it copies the file to\n"
-                "/var/backups/linux-setup/. The SSH fix does the same for\n"
-                "/etc/ssh/sshd_config before it edits it.",
+                self, "Backups", backup_texts.empty_backups_text()
             )
             return
         # Show the full location so the user knows where backups live.
-        items = [f"/var/backups/linux-setup/{b}" for b in backups]
         item, ok = QtWidgets.QInputDialog.getItem(
             self, "Backups",
             "Backups in /var/backups/linux-setup/ (created automatically\n"
             "before config changes). Select one to inspect and restore:",
-            items, 0, False,
+            backups_logic.items(listing), 0, False,
         )
         if not ok or not item:
             return
-        name = item.rsplit("/", 1)[-1]
-        # Derive the target from the backup name (<name>_<timestamp>). Each
-        # target is one of BACKED_UP_FILES in scripts/common.sh, the only
-        # files rollback.sh restores.
-        base = name.rsplit("_", 2)[0]
-        targets = {
-            "sshd_config": "/etc/ssh/sshd_config",
-            "00-linux-setup.conf": "/etc/ssh/sshd_config.d/00-linux-setup.conf",
-            "99-linux-setup.conf": "/etc/sysctl.d/99-linux-setup.conf",
-            "linux-setup.local": "/etc/fail2ban/jail.d/linux-setup.local",
-            "linux-setup.rules": "/etc/audit/rules.d/linux-setup.rules",
-        }
-        target = targets.get(base)
+        name = backups_logic.name_of(item)
+        # The target comes from the daemon's listing, which takes it from
+        # BACKED_UP_FILES in scripts/common.sh (backups_logic).
+        target = backups_logic.target_of(listing, name)
         if not target:
             QtWidgets.QMessageBox.warning(
-                self, "Backups", f"No known restore target for {name}; use the CLI."
+                self, "Backups", backups_logic.no_target_text(listing, name)
             )
             return
         asyncio.create_task(self._preview_backup(name, target))
@@ -432,23 +474,31 @@ class MainWindow(QtWidgets.QWidget):
 
     async def _restore_backup(self, item, target):
         # rollback.sh takes the backup by its name as --list prints it.
+        # The finding cards stay: a restore changes no finding.
+        progress = f"Restoring {item} -> {target}"
+        self.append_output(f"$ {progress} ...")
         try:
-            result = await self.client.restore_backup(item, target)
+            result = await self._follow(
+                progress, self.client.restore_backup(item, target), self.append_output)
         except Exception as e:
             self.display_error(f"Restore failed: {e}")
             return
         if result.get("ok"):
-            self.append_output(result.get("output", f"Restored {item} -> {target}"))
+            if not result.get("output"):
+                self.append_output(f"Restored {item} -> {target}")
             self.status_label.setText(f"✅ Restored {item} -> {target}")
         else:
             self.display_error(f"Restore failed: {result.get('output', '')[:200]}")
 
     async def apply_all_safe(self):
         # Preview -> explicit consent -> apply -> outcome report (issue #86).
+        # The preview asks for the read authorization, the apply for manage.
         profile = self._default_profile()
-        self._begin_action("Preparing preview")
+        progress = "Preparing preview (authentication may be required)"
+        self._begin_action(progress)
         try:
-            plan = await self.client.preview(profile=profile)
+            plan = await self._follow(progress, self.client.preview(profile=profile),
+                                      self.append_output)
         except Exception as e:
             self.display_error(f"Preview failed: {e}")
             return
@@ -486,14 +536,15 @@ class MainWindow(QtWidgets.QWidget):
         asyncio.create_task(self._apply_harden(profile))
 
     async def _apply_harden(self, profile):
-        self._begin_action("Applying (authentication may be required)")
+        progress = "Applying (authentication may be required)"
+        self._begin_action(progress)
         try:
-            meta = await self.client.harden(profile=profile)
+            meta = await self._follow(progress, self.client.harden(profile=profile),
+                                      self.append_output)
         except Exception as e:
             self.display_error(f"Harden failed: {e}")
             return
         findings = meta.get("findings", [])
-        self.append_output(meta.get("output", ""))
         self.display_findings(findings, findings_logic.empty_view_message(meta))
         text, good = findings_logic.last_run_status(meta)
         self.status_label.setText(("✅ " if good else "") + text)
@@ -510,12 +561,14 @@ class MainWindow(QtWidgets.QWidget):
         """Run the quick or the full audit (audit_actions.QUICK or .FULL)."""
         self._begin_action(action.progress)
         try:
-            meta = await self.client.audit(profile=self._default_profile(), quick=action.quick)
+            meta = await self._follow(
+                action.progress,
+                self.client.audit(profile=self._default_profile(), quick=action.quick),
+                self.append_output)
         except Exception as e:
             self.display_error(f"{action.name} failed: {e}")
             return
         findings = meta.get("findings", [])
-        self.append_output(meta.get("output", ""))
         self.display_findings(findings, findings_logic.empty_view_message(meta))
         text, good = findings_logic.last_run_status(meta)
         self.status_label.setText(("✅ " if good else "") + text)

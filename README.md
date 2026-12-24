@@ -2,7 +2,7 @@
 
 A **modular, open-source Linux setup and hardening toolkit**, combining dotfiles, automation scripts, and a full
 **Security Dashboard (Qt GUI)** for proactive defense.
-Tested on **Ubuntu**. Debian is expected to work (the provisioner is apt-based), but is not covered by CI. On Arch and Manjaro the verification scripts, the TUI and some installers have a pacman path, but the provisioner (`audit`, `harden`, `fix`) needs apt and stops. Fedora and openSUSE are not supported yet. See [Supported Distributions](docs/wiki/Supported-Distributions.md).
+Tested on **Ubuntu**. Debian is expected to work (the provisioner is apt-based), but is not covered by CI. On Arch and Manjaro the verification scripts, the TUI and some installers have a pacman path, but the provisioner (`audit`, `harden`, `fix`, and with `harden` `make install-stack` and the TUI's install entry) needs apt and stops. Fedora and openSUSE are not supported yet. See [Supported Distributions](docs/wiki/Supported-Distributions.md).
 
 > 🛡️ One command to secure your Linux system: provision, audit, detect, and recover. The GUI asks for your consent, after showing what will change, before any root change.
 
@@ -82,7 +82,8 @@ harden runs no scanner: Lynis and chkrootkit run in `audit`. A repeated harden s
 ## 🖥️ GUI Dashboard (Qt)
 
 The GUI runs **without root privileges**; root changes require
-**preview report → explicit consent → polkit authentication → outcome report**.
+**polkit authentication to read → preview report → explicit consent → polkit authentication to change → outcome report**
+(two polkit actions, read and manage; see [Password prompts](docs/wiki/GUI-Dashboard-(Qt).md#password-prompts)).
 
 ```bash
 poetry install --with gui
@@ -109,7 +110,7 @@ For SSH or server environments:
 bash scripts/linux-setup-ui.sh
 ```
 
-Verification, installs, services, Falco validation, process check, compliance scan, backup list, all without a GUI.
+Verification, full and quick audit, the preview of harden and harden after it, installs, services, Falco validation, process check, compliance scan, targeted fix, AIDE check, backup list and restore, all without a GUI.
 
 ---
 

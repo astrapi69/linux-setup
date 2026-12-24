@@ -9,7 +9,7 @@ from pathlib import Path
 
 import pytest
 
-from backend import linux_setup_backend as backend
+from backend import services as backend
 from backend import linux_setupd
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -113,6 +113,26 @@ def test_contract_xml_declares_new_methods():
     methods = {m.get("name") for m in ET.parse(xml).getroot().iter("method")}
     for name in ("AideCheck", "ComplianceScan", "ListBackups", "RestoreBackup"):
         assert name in methods
+
+
+def test_the_contract_declares_each_exported_method_with_its_signature():
+    """The interface file and the service name the same methods, each with
+    the same argument types (dbus-next exports what the service declares;
+    a client that introspects the daemon sees that, not the file)."""
+    from dbus_next.service import ServiceInterface
+
+    xml = REPO_ROOT / "backend" / "dbus-interfaces" / "org.astrapi.LinuxSetup1.xml"
+    declared = {
+        m.get("name"): (
+            "".join(a.get("type") for a in m.iter("arg") if a.get("direction") == "in"),
+            "".join(a.get("type") for a in m.iter("arg") if a.get("direction") == "out"),
+        )
+        for m in ET.parse(xml).getroot().iter("method")
+    }
+    svc = linux_setupd.LinuxSetupService(bus=None)
+    exported = {m.name: (m.in_signature, m.out_signature)
+                for m in ServiceInterface._get_methods(svc) if not m.disabled}
+    assert declared == exported
 
 
 def test_backend_client_has_new_methods():

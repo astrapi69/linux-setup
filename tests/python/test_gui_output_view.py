@@ -5,7 +5,8 @@ Applies to ALL checks (audit, process, AIDE, compliance, harden).
 
 from pathlib import Path
 
-from backend import linux_setup_backend as backend
+from backend import services as backend
+from backend.storage import reports as report_store, runs as run_files, state as state_store
 from gui import findings_logic
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -61,15 +62,15 @@ def test_report_script_response_includes_output(monkeypatch):
 
 
 def test_run_provision_meta_includes_output(monkeypatch, tmp_path):
-    monkeypatch.setattr(backend, "LOG_BASE", str(tmp_path / "log"))
-    monkeypatch.setattr(backend, "REPORT_DIR", str(tmp_path / "reports"))
-    monkeypatch.setattr(backend, "STATE_DIR", str(tmp_path / "state"))
+    monkeypatch.setattr(run_files, "LOG_BASE", str(tmp_path / "log"))
+    monkeypatch.setattr(report_store, "REPORT_DIR", str(tmp_path / "reports"))
+    monkeypatch.setattr(state_store, "STATE_DIR", str(tmp_path / "state"))
     monkeypatch.setattr(backend, "_report_path", lambda: str(tmp_path / "latest.md"))
     fake_script = tmp_path / "scripts" / "provision-security.sh"
     fake_script.parent.mkdir(parents=True, exist_ok=True)
     fake_script.write_text("#!/bin/sh\necho hello-from-script\nexit 0\n")
     fake_script.chmod(0o755)
-    monkeypatch.setattr(backend, "__file__", str(tmp_path / "backend" / "linux_setup_backend.py"))
+    monkeypatch.setattr(backend, "__file__", str(tmp_path / "backend" / "services.py"))
     ok, meta = backend.run_provision("audit")
     assert "hello-from-script" in meta.get("output", "")
 

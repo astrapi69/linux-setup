@@ -17,6 +17,16 @@
 `audit`, `harden`, `fix` and `rollback` run the scripts directly, not through
 the D-Bus daemon, and need root.
 
+With `--json`, `plan`, `processes` and `compliance` print exactly one JSON
+document on standard output, so a program can read it whole (for example
+`linux-setup processes --json | jq .findings`). What their script writes
+for a person while it runs goes to standard error. For `processes` and
+`compliance`, a report that is missing gives
+`{"findings": [], "info": "no report yet"}`, one that is not JSON
+`{"findings": [], "error": "the report <path> is not JSON"}`, and the exit
+code is the script's. Without `--json`, their script's lines and a summary
+of the report go to standard output.
+
 ## Core scripts (`scripts/`)
 
 | Script | Function |
@@ -27,7 +37,7 @@ the D-Bus daemon, and need root.
 | `check-aide.sh` | AIDE check → findings JSON |
 | `compliance-scan.sh` | oscap eval → findings JSON (`--parse-only` for existing results) |
 | `rollback.sh` | `--list` / `--restore` (sshd validated before reload) |
-| `install-security.sh` / `install-security-timer.sh` | Stack / canonical timer installers |
+| `install-security-timer.sh` | The daily check alone (`make install-timer`); `harden` installs it too |
 | `install-falco.sh`, `install-aide.sh`, `install-openscap.sh`, `install-usbguard.sh` | Component installers (openscap/usbguard opt-in) |
 | `linux-setup-ui.sh` | TUI menu |
 
@@ -47,6 +57,9 @@ out. `harden` provisions and runs no scanner; a repeated harden skips the
 setup steps whose effect is still fresh, see
 [What harden skips, and what always runs fresh](Hardening-Guide.md#what-harden-skips-and-what-always-runs-fresh).
 `fix` applies only the targeted fix.
+
+`harden` is the one way linux-setup installs its security stack:
+`make harden`, `make install-stack` and the TUI's install entry run it.
 
 ## JSON outputs
 
@@ -68,8 +81,8 @@ services, packages, auditd, baseline, falco, settings).
 Only these findings have an automatic fix (GUI "Apply Fix" / "Apply All
 Fixes", CLI `fix <id>`); all others are informational:
 
-- `ssh.password_auth_enabled`: the baseline check reports it when the effective sshd configuration (`sshd -T`) allows password login. The fix sets `PasswordAuthentication no` in `/etc/ssh/sshd_config` after a backup, validates with `sshd -t` and reloads sshd only when `sshd -T` then reports `passwordauthentication no`. When another file of the sshd configuration, such as a drop-in in `/etc/ssh/sshd_config.d`, keeps password login on (sshd takes the first value it reads, and the drop-ins come first), sshd_config is restored, sshd is not reloaded and the fix is reported as not applied, naming that drop-in.
-- `firewall.disabled`: adds the UFW rule for the SSH server's port, then enables UFW; not applied when the rule cannot be added or UFW is not active afterwards. Each UFW file the fix changes is backed up first, as in `harden`
+- `ssh.password_auth_enabled`: the baseline check reports it when the effective sshd configuration (`sshd -T`) allows password login. The fix sets `PasswordAuthentication no` in `/etc/ssh/sshd_config` after a backup, validates with `sshd -t` and reloads sshd only when `sshd -T` then reports `passwordauthentication no`. `sshd -t` needs the directory `/run/sshd`, which the SSH service creates when it starts: when it is missing, the fix creates it first (owner root, mode 0755) and never removes it. When another file of the sshd configuration, such as a drop-in in `/etc/ssh/sshd_config.d`, keeps password login on (sshd takes the first value it reads, and the drop-ins come first), sshd_config is restored, sshd is not reloaded and the fix is reported as not applied, naming that drop-in.
+- `firewall.disabled`: adds the UFW rule for the SSH server's port, then enables UFW; not applied when the rule cannot be added or UFW is not active afterwards. The port comes from the SSH server's effective configuration (`/run/sshd`, which `sshd -T` needs, is created first when it is missing); when sshd prints no configuration, the port is unknown, no rule is added and UFW is not enabled. Each UFW file the fix changes is backed up first, as in `harden`
 - `lynis.KRNL-5830` — notes that a reboot applies kernel patches
 
 ## Consent on the CLI (issue #86)
@@ -94,14 +107,14 @@ Which interface reaches which capability (a dash: not offered there):
 
 | Capability | CLI (`linux-setup …`) | GUI | TUI |
 |------------|----------------------|-----|-----|
-| Audit | `audit [--quick]` | Run Full Audit, Run Quick Audit (`--quick`) | verify (the baseline verification only, no Lynis or chkrootkit) |
-| Preview / plan | `plan [--json]` | shown before Apply | — (read-only, CLI) |
-| Harden | `harden [--yes]` | Apply All Safe Fixes (consent) | install runs `install-security.sh`, a smaller stack (no sysctl or SSH baseline, no AIDE, no daemon) |
-| Targeted fix | `fix <id> [--yes]` | Apply Fix per finding (consent) | none; apply installs the missing packages and enables and starts the stopped services that the verification JSON names |
+| Audit | `audit [--quick]` | Run Full Audit, Run Quick Audit (`--quick`) | audit, audit-quick (`--quick`): after a yes/no, `provision-security.sh audit` as root through sudo with the profile picked under plan; output on the terminal while it runs, then a box with how it ended and one with where the report is. verify: the baseline verification only, no Lynis or chkrootkit |
+| Preview / plan | `plan [--json]` | shown before Apply | plan: the CLI's `plan` for the profile picked there (desktop, server or minimal), in a box that scrolls, without root |
+| Harden | `harden [--yes]` | Apply All Safe Fixes (consent) | install: the preview of the profile picked under plan (desktop until then), then a yes/no, then `provision-security.sh harden --profile P` as root through sudo; a preview that failed asks nothing and runs nothing; output on the terminal while it runs, then a box with how it ended |
+| Targeted fix | `fix <id> [--yes]` | Apply Fix per finding (consent) | fix: the findings of the last run (the CLI's `latest`, read as root) that have an automatic fix; for the picked one the CLI's consent text, a yes/no, then the CLI's `fix <id> --yes` as root through sudo. apply: installs the missing packages and enables and starts the stopped services that the verification JSON names |
 | Process check | `processes [--json]` | Check Processes | processes |
-| AIDE check | via `check-aide.sh` | AIDE Check | — (weekly timer) |
+| AIDE check | via `check-aide.sh` | AIDE Check | aide: after a yes/no, `check-aide.sh` as root through sudo; a box with how it ended, what the script said and its findings |
 | Compliance scan | `compliance [--json]` | Compliance Scan | compliance |
-| Rollback | `rollback list / restore` | Backups browser (consent) | rollback (list) |
+| Rollback | `rollback list / restore` | Backups browser (consent) | rollback: the list, as root through sudo. restore: a backup of the list with the file it goes back to, a yes/no, then `rollback.sh --restore` as root through sudo; what rollback.sh refuses is shown as refused |
 | Settings | `config list/get/set` | Settings dialog | — |
 | Latest report | `latest` | loads on start | summary (of the last verification JSON, not of the last run) |
 

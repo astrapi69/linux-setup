@@ -32,7 +32,7 @@ from dbus_next.errors import DBusError
 
 from backend import auth
 from backend import linux_setupd
-from backend import settings
+from backend.storage import settings
 
 CALLER = ":1.42"
 # Seconds; the upper bound of every wait in this file.
@@ -213,6 +213,9 @@ class _Store:
 
     def as_dict(self):
         return {}
+
+    def get(self, key):
+        return None
 
     def set(self, key, value):
         pass

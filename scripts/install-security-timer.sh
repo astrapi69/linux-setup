@@ -13,10 +13,20 @@ fi
 
 install -d -m 0750 -o root -g adm "$LOG_DIR"
 
-# /etc/default/linux-setup, written the same way as by harden (common.sh)
+# /etc/default/linux-setup, written the same way as by harden (common.sh).
+# This installer applies no profile and keeps the one a harden run recorded
+# there: verify-security-json.sh reads LS_PROFILE to decide whether Falco
+# is expected, and without it the daily check expects the full stack. The
+# line is read as verify-security-json.sh reads it, and only a profile name
+# is written again. LS_REPO and LOG_DIR are this run's.
 # shellcheck source=./common.sh
 source "$SCRIPT_DIR/common.sh"
-write_defaults_file "$LS_REPO" "$LOG_DIR"
+RECORDED_PROFILE=""
+if [[ -r /etc/default/linux-setup ]]; then
+  RECORDED_PROFILE="$(sed -n 's/^LS_PROFILE="\{0,1\}\([A-Za-z0-9_-]*\)"\{0,1\}$/\1/p' /etc/default/linux-setup | tail -n 1)"
+fi
+is_profile_name "$RECORDED_PROFILE" || RECORDED_PROFILE=""
+write_defaults_file "$LS_REPO" "$LOG_DIR" "$RECORDED_PROFILE"
 
 install -D -m 0644 "$REPO_ROOT/security/systemd/security-check.service" /etc/systemd/system/security-check.service
 install -D -m 0644 "$REPO_ROOT/security/systemd/security-check.timer"   /etc/systemd/system/security-check.timer
@@ -29,10 +39,16 @@ install -m 0755 -o root -g root "$REPO_ROOT/scripts/verify-security.sh" /usr/loc
 install -m 0755 -o root -g root "$REPO_ROOT/scripts/verify-security-json.sh" /usr/local/lib/linux-setup/scripts/verify-security-json.sh
 install -m 0644 -o root -g root "$REPO_ROOT/scripts/common.sh" /usr/local/lib/linux-setup/scripts/common.sh
 
-# /etc/linux-setup/security.env is never installed by anything; provide it
-# so the security check script can read EMAIL and other config (issue #10 / C6).
+# /etc/linux-setup/security.env (issue #10 / C6): the settings that
+# etc/cron.daily/chkrootkit.sh reads (CHKROOTKIT_MAIL_TO). The daily check
+# reads nothing from it. It is installed only where there is none: harden
+# and the GUI's Mail recipient write CHKROOTKIT_MAIL_TO into it
+# (set_mail_recipient, apply_system_setting), and an administrator may have
+# set more there. A file that is there stays as it is.
 install -d -m 0755 /etc/linux-setup
-install -D -m 0644 "$REPO_ROOT/security/config/security.env" /etc/linux-setup/security.env
+if [[ ! -e /etc/linux-setup/security.env ]]; then
+  install -D -m 0644 "$REPO_ROOT/security/config/security.env" /etc/linux-setup/security.env
+fi
 
 systemctl daemon-reload
 systemctl enable --now security-check.timer

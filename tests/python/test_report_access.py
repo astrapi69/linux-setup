@@ -2,8 +2,9 @@
 
 from pathlib import Path
 
-from backend import linux_setup_backend as backend
+from backend import services as backend
 from backend import linux_setupd
+from backend.storage import reports as report_store, runs as run_files, state as state_store
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 
@@ -20,14 +21,14 @@ def test_run_provision_passes_extra_env(monkeypatch, tmp_path):
         return P()
 
     monkeypatch.setattr(backend.subprocess, "run", fake_run)
-    monkeypatch.setattr(backend, "LOG_BASE", str(tmp_path / "log"))
-    monkeypatch.setattr(backend, "REPORT_DIR", str(tmp_path / "reports"))
-    monkeypatch.setattr(backend, "STATE_DIR", str(tmp_path / "state"))
+    monkeypatch.setattr(run_files, "LOG_BASE", str(tmp_path / "log"))
+    monkeypatch.setattr(report_store, "REPORT_DIR", str(tmp_path / "reports"))
+    monkeypatch.setattr(state_store, "STATE_DIR", str(tmp_path / "state"))
     monkeypatch.setattr(backend, "_report_path", lambda: str(tmp_path / "latest.md"))
     fake_script = tmp_path / "scripts" / "provision-security.sh"
     fake_script.parent.mkdir(parents=True, exist_ok=True)
     fake_script.write_text("#!/bin/sh\nexit 0\n")
-    monkeypatch.setattr(backend, "__file__", str(tmp_path / "backend" / "linux_setup_backend.py"))
+    monkeypatch.setattr(backend, "__file__", str(tmp_path / "backend" / "services.py"))
     backend.run_provision("audit", extra_env={"SUDO_USER": "alice", "HOME": "/root"})
     assert captured["env"]["SUDO_USER"] == "alice"
 

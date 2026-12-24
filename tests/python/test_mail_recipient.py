@@ -22,9 +22,9 @@ import pytest
 from dbus_next.errors import DBusError
 
 from backend import auth
-from backend import linux_setup_backend as backend
+from backend import services as backend
 from backend import linux_setupd
-from backend import settings
+from backend.storage import settings
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 
@@ -181,6 +181,9 @@ def env_file(tmp_path, monkeypatch):
     path = tmp_path / "security.env"
     path.write_text('EMAIL="x@y.z"\nCHKROOTKIT_MAIL_TO="old@example.org"\n', encoding="utf-8")
     monkeypatch.setenv("LS_SECURITY_ENV", str(path))
+    # A change may back up the file first: never into the system's backup
+    # directory from a test.
+    monkeypatch.setenv("LS_BACKUP_DIR", str(tmp_path / "backups"))
     return path
 
 

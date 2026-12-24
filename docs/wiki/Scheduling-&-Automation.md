@@ -8,8 +8,9 @@
 | `aide-check.timer` / `aide-check.service` | Weekly, Sun 04:00 (+ up to 30m delay, idle IO) | `/usr/local/lib/linux-setup/scripts/check-aide.sh` (installed by `install-aide.sh`) |
 
 The `security-check` unit files live in `security/systemd/` (single source of truth) and are
-installed identically by `provision-security.sh harden`, `install-security.sh`
-and `install-security-timer.sh`. The executed scripts are copied to
+installed identically by `provision-security.sh harden` (also run by
+`make install-stack` and the TUI's install entry) and by
+`install-security-timer.sh`. The executed scripts are copied to
 `/usr/local/lib/linux-setup/scripts/` (root:root) so the timer never runs
 code from a user-writable checkout.
 

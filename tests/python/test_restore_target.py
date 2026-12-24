@@ -21,7 +21,9 @@ from pathlib import Path
 
 import pytest
 
-from backend import linux_setup_backend as backend
+from backend import services as backend
+from backend.storage import backups as backup_store
+from backend.validation import names
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 AUTO = "/etc/apt/apt.conf.d/20auto-upgrades"
@@ -84,20 +86,21 @@ def _read_case(tree, case):
 
 @pytest.mark.parametrize("case", READ_CASES)
 def test_read_backup_reads_only_a_regular_file_in_the_backup_directory(tree, case):
-    result = backend.read_backup(_read_case(tree, case))
+    result = backup_store.read_backup(_read_case(tree, case))
     assert "error" in result
     assert "content" not in result
     assert "MARKER-CONTENT" not in json.dumps(result)
 
 
-@pytest.mark.parametrize("name", [NAME, "sshd_config_2026-01-01_000000", "a-b.c_d"])
+@pytest.mark.parametrize("name", [NAME, "sshd_config_2026-01-01_000000", "a-b.c_d",
+                                  "20auto-upgrades_2026-01-01_000000.1"])
 def test_is_backup_name_takes_a_name_as_list_prints_it(name):
-    assert backend.is_backup_name(name)
+    assert names.is_backup_name(name)
 
 
 @pytest.mark.parametrize("name", ["", ".", "..", "-x", "a/b", "/abs", "../x", "a\0b", None])
 def test_is_backup_name_refuses_everything_else(name):
-    assert not backend.is_backup_name(name)
+    assert not names.is_backup_name(name)
 
 
 # --- restore_backup ------------------------------------------------------
@@ -149,6 +152,9 @@ SCRIPTS = REPO_ROOT / "scripts"
 # A call of backup_config or backup_config_if_changed and its first argument:
 # a literal path or a quoted variable.
 BACKUP_CALL = re.compile(r'\bbackup_config(?:_if_changed)?\s+("\$\{?\w+\}?"|[^\s")]+)')
+# A call of backup_config_ufw_files, which backs up each of UFW_FILES
+# (common.sh).
+UFW_BACKUP_CALL = re.compile(r"\bbackup_config_ufw_files\b")
 
 
 def _listed():
@@ -208,7 +214,8 @@ def _resolve(lines, index, var):
 
 def _backed_up_by_scripts():
     """Every path the scripts pass to backup_config or
-    backup_config_if_changed, and the calls whose argument is not known."""
+    backup_config_if_changed or back up with backup_config_ufw_files, and
+    the calls whose argument is not known."""
     paths, unknown = set(), []
     for script in sorted(SCRIPTS.glob("*.sh")):
         if script.name == "common.sh":  # the helpers themselves
@@ -217,6 +224,13 @@ def _backed_up_by_scripts():
         for i, line in enumerate(lines):
             if line.lstrip().startswith("#"):
                 continue
+            if UFW_BACKUP_CALL.search(line):
+                common = (SCRIPTS / "common.sh").read_text(encoding="utf-8").splitlines()
+                ufw_files = _array("UFW_FILES", common)
+                if ufw_files:
+                    paths.update(ufw_files)
+                else:
+                    unknown.append(f"{script.name}:{i + 1}: {line.strip()}")
             for m in BACKUP_CALL.finditer(line):
                 arg = m.group(1)
                 if arg.startswith("/"):
@@ -254,16 +268,20 @@ def _gui_functions():
 
 
 def test_the_gui_restores_only_listed_files_each_from_its_own_backups():
+    # The GUI holds no table of restore targets: the target of a backup is
+    # the one the daemon's listing gives (backups_logic.target_of), which
+    # list_backups takes from BACKED_UP_FILES (test_backup_targets.py).
     choose = _gui_functions()["_choose_backup"]
-    assigns = [n for n in ast.walk(choose) if isinstance(n, ast.Assign)
-               and any(isinstance(t, ast.Name) and t.id == "targets" for t in n.targets)]
-    assert len(assigns) == 1
-    targets = ast.literal_eval(assigns[0].value)
-    assert targets
-    listed = set(_listed())
-    for base, path in targets.items():
-        assert path in listed
-        assert Path(path).name == base
+    assert not [n for n in ast.walk(choose) if isinstance(n, ast.Dict)]
+    assert not [n for n in ast.walk(choose) if isinstance(n, ast.Constant)
+                and isinstance(n.value, str) and n.value.startswith("/etc/")]
+    calls = [n for n in ast.walk(choose) if isinstance(n, ast.Call)
+             and isinstance(n.func, ast.Attribute) and n.func.attr == "target_of"
+             and isinstance(n.func.value, ast.Name) and n.func.value.id == "backups_logic"]
+    assert len(calls) == 1
+    previews = [n for n in ast.walk(choose) if isinstance(n, ast.Call)
+                and isinstance(n.func, ast.Attribute) and n.func.attr == "_preview_backup"]
+    assert len(previews) == 1
 
 
 def test_the_gui_passes_the_backup_by_its_name():

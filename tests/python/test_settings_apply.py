@@ -5,9 +5,16 @@ import os
 
 import pytest
 
-from backend import linux_setup_backend as backend
+from backend import services as backend
 from backend import linux_setupd
-from backend import settings
+from backend.storage import settings
+
+
+@pytest.fixture(autouse=True)
+def backup_dir(tmp_path, monkeypatch):
+    # A setting may back up the file it rewrites: never into the system's
+    # backup directory from a test.
+    monkeypatch.setenv("LS_BACKUP_DIR", str(tmp_path / "backups"))
 
 
 def test_updates_auto_writes_periodic_config(tmp_path, monkeypatch):
@@ -36,7 +43,13 @@ def test_mail_recipient_replaces_and_appends(tmp_path, monkeypatch):
 def test_timer_schedule_writes_and_removes_override(tmp_path, monkeypatch):
     override_dir = tmp_path / "security-check.timer.d"
     monkeypatch.setenv("LS_TIMER_OVERRIDE_DIR", str(override_dir))
-    monkeypatch.setattr(backend.subprocess, "run", lambda *a, **k: None)
+    # A systemctl that does nothing, so that no unit of the test machine is
+    # reloaded; every other command runs.
+    stub = tmp_path / "bin"
+    stub.mkdir()
+    (stub / "systemctl").write_text("#!/usr/bin/env bash\nexit 0\n", encoding="utf-8")
+    (stub / "systemctl").chmod(0o755)
+    monkeypatch.setenv("PATH", f"{stub}:{os.environ['PATH']}")
     backend.apply_system_setting("timer.schedule", "weekly-sun-03:00")
     override = override_dir / "override.conf"
     assert override.exists()
@@ -73,3 +86,130 @@ def test_set_settings_applies_the_value(tmp_path, monkeypatch):
     asyncio.run(run())
     assert applied == [("mail.recipient", "a@b.c")]
     assert store.get("mail.recipient") == "a@b.c"
+
+
+def test_a_value_that_could_not_be_applied_is_not_stored(tmp_path, monkeypatch):
+    # SetSettings stores a value only once it is applied: when the apply
+    # fails (a failed backup included), settings.json keeps the value it
+    # held, so the next harden does not apply the other one, and the caller
+    # gets the error as before.
+    import asyncio
+
+    from dbus_next.errors import DBusError
+
+    from backend import auth
+
+    path = tmp_path / "sys.json"
+    before = settings.SettingsStore(path, settings.SYSTEM_SCHEMA)
+    before.set("mail.recipient", "old@example.org")
+    before.save()
+    # As in the daemon: each call reads the store anew from its file.
+    monkeypatch.setattr(settings, "system_store",
+                        lambda: settings.SettingsStore(path, settings.SYSTEM_SCHEMA))
+
+    def fails(key, value):
+        raise OSError(f"no backup of {key} could be taken, so it is left as it was")
+
+    monkeypatch.setattr(linux_setupd, "apply_system_setting", fails)
+
+    async def allow(bus, action_id=None):
+        return True
+
+    monkeypatch.setattr(auth, "require_authorization", allow)
+    svc = linux_setupd.LinuxSetupService(bus=None)
+
+    async def run():
+        await svc.SetSettings.__wrapped__(svc, "mail.recipient", '"new@example.org"')
+
+    with pytest.raises(DBusError) as exc:
+        asyncio.run(run())
+    assert exc.value.type == "org.astrapi.LinuxSetup1.Error.ApplyFailed"
+    assert "no backup of mail.recipient could be taken" in exc.value.text
+    stored = settings.SettingsStore(path, settings.SYSTEM_SCHEMA)
+    assert stored.get("mail.recipient") == "old@example.org"
+
+
+def test_a_value_is_stored_once_it_is_applied(tmp_path, monkeypatch):
+    import asyncio
+
+    from backend import auth
+
+    path = tmp_path / "sys.json"
+    monkeypatch.setattr(settings, "system_store",
+                        lambda: settings.SettingsStore(path, settings.SYSTEM_SCHEMA))
+    seen = []
+
+    def apply(key, value):
+        # What settings.json holds while the value is applied.
+        seen.append(settings.SettingsStore(path, settings.SYSTEM_SCHEMA).get(key))
+
+    monkeypatch.setattr(linux_setupd, "apply_system_setting", apply)
+
+    async def allow(bus, action_id=None):
+        return True
+
+    monkeypatch.setattr(auth, "require_authorization", allow)
+    svc = linux_setupd.LinuxSetupService(bus=None)
+
+    async def run():
+        return await svc.SetSettings.__wrapped__(svc, "mail.recipient", '"new@example.org"')
+
+    reply = asyncio.run(run())
+    assert seen == [""]
+    assert json.loads(reply)["mail.recipient"] == "new@example.org"
+    assert settings.SettingsStore(path, settings.SYSTEM_SCHEMA).get("mail.recipient") == "new@example.org"
+
+
+@pytest.mark.parametrize("put_back_fails", [False, True], ids=["put-back", "put-back-fails"])
+def test_a_value_applied_but_not_stored_is_put_back_and_the_error_says_where_the_system_is(
+        tmp_path, monkeypatch, put_back_fails):
+    # settings.json cannot be written after the value was applied: the
+    # stored value is applied again, so that system and store agree, and the
+    # error says which value the system holds.
+    import asyncio
+
+    from dbus_next.errors import DBusError
+
+    from backend import auth
+
+    path = tmp_path / "sys.json"
+    before = settings.SettingsStore(path, settings.SYSTEM_SCHEMA)
+    before.set("mail.recipient", "old@example.org")
+    before.save()
+    store = settings.SettingsStore(path, settings.SYSTEM_SCHEMA)
+
+    def save():
+        raise OSError("settings.json cannot be written")
+
+    monkeypatch.setattr(store, "save", save)
+    monkeypatch.setattr(settings, "system_store", lambda: store)
+    applied = []
+
+    def apply(key, value):
+        applied.append((key, value))
+        if put_back_fails and len(applied) == 2:
+            raise OSError("the second apply failed")
+
+    monkeypatch.setattr(linux_setupd, "apply_system_setting", apply)
+
+    async def allow(bus, action_id=None):
+        return True
+
+    monkeypatch.setattr(auth, "require_authorization", allow)
+    svc = linux_setupd.LinuxSetupService(bus=None)
+
+    async def run():
+        await svc.SetSettings.__wrapped__(svc, "mail.recipient", '"new@example.org"')
+
+    with pytest.raises(DBusError) as exc:
+        asyncio.run(run())
+    assert exc.value.type == "org.astrapi.LinuxSetup1.Error.ApplyFailed"
+    assert applied == [("mail.recipient", "new@example.org"),
+                       ("mail.recipient", "old@example.org")]
+    assert "settings.json could not be written (settings.json cannot be written)" in exc.value.text
+    if put_back_fails:
+        assert "the second apply failed" in exc.value.text
+        assert "the system holds the new value and settings.json the old one" in exc.value.text
+    else:
+        assert "the system holds it as before" in exc.value.text
+    assert settings.SettingsStore(path, settings.SYSTEM_SCHEMA).get("mail.recipient") == "old@example.org"
