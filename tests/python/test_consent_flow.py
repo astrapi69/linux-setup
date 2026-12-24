@@ -66,6 +66,13 @@ def test_run_plan_reports_errors_without_raising(monkeypatch):
 
 
 def test_daemon_preview_delegates_to_run_plan(monkeypatch):
+    # Which authorization Preview asks for is test_daemon_method_authorization.py's.
+    from backend import auth
+
+    async def allow(bus, action_id=auth.ACTION_ID):
+        return True
+
+    monkeypatch.setattr(auth, "require_authorization", allow)
     monkeypatch.setattr(linux_setupd, "run_plan", lambda profile: PLAN)
     svc = linux_setupd.LinuxSetupService(bus=None)
     import asyncio

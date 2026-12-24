@@ -217,13 +217,19 @@ def test_daemon_state_changing_methods_require_authorization(monkeypatch):
     asyncio.run(run())
 
 
-def test_daemon_readonly_methods_do_not_require_authorization(monkeypatch):
+def test_version_answers_without_asking_for_an_authorization(monkeypatch):
+    asked = []
+
     async def deny(bus, action_id=auth.ACTION_ID):
+        asked.append(action_id)
         raise DBusError("org.freedesktop.DBus.Error.AccessDenied", "denied")
 
     monkeypatch.setattr(auth, "require_authorization", deny)
-    svc = linux_setupd.LinuxSetupService(bus=FakeBus())
+    bus = FakeBus()
+    svc = linux_setupd.LinuxSetupService(bus=bus)
     assert svc.Version.__wrapped__(svc) == linux_setupd.VERSION
+    assert asked == []
+    assert bus.calls == []
 
 
 # What counts as a grant. dbus_next's MessageBus.call hands back the reply

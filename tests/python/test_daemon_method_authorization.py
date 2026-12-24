@@ -34,6 +34,29 @@ CONTRACT = REPO_ROOT / "backend" / "dbus-interfaces" / "org.astrapi.LinuxSetup1.
 
 WITHOUT_AUTHORIZATION = {"Version", "Preview"}
 
+MANAGE = "org.astrapi.linux-setup.manage"
+
+# The polkit action each method of the service asks for, None for none. Every
+# method the service exports has exactly one entry: a method added later
+# fails test_every_method_of_the_service_has_an_entry_in_the_table until
+# its entry says what it asks for.
+ASKS_FOR = {
+    "Version": None,
+    "Preview": None,
+    "GetLatest": MANAGE,
+    "GetSettings": MANAGE,
+    "ListBackups": MANAGE,
+    "ReadBackup": MANAGE,
+    "Audit": MANAGE,
+    "ProcessCheck": MANAGE,
+    "AideCheck": MANAGE,
+    "ComplianceScan": MANAGE,
+    "Harden": MANAGE,
+    "Fix": MANAGE,
+    "RestoreBackup": MANAGE,
+    "SetSettings": MANAGE,
+}
+
 # One argument per D-Bus type the methods take. A method that takes another
 # type needs an entry here; the test says which.
 SAMPLE_ARGS = {"s": "desktop", "b": True}
@@ -131,6 +154,31 @@ def test_the_rule_sees_every_method_of_the_contract():
     exported = {m.name for m in _exported_methods(svc)}
     assert _contract_methods() <= exported
     assert WITHOUT_AUTHORIZATION <= exported
+
+
+def test_every_method_of_the_service_has_an_entry_in_the_table():
+    svc = linux_setupd.LinuxSetupService(bus=None)
+    assert sorted(m.name for m in _exported_methods(svc)) == sorted(ASKS_FOR)
+
+
+def test_each_method_asks_for_the_action_of_its_entry_and_for_no_other(refused, started):
+    svc = linux_setupd.LinuxSetupService(bus=None)
+
+    async def run():
+        asked = {}
+        token = auth.current_sender.set(":1.42")
+        try:
+            for method in _exported_methods(svc):
+                before = len(refused)
+                await _call(svc, method)
+                asked[method.name] = refused[before:]
+        finally:
+            auth.current_sender.reset(token)
+        return asked
+
+    asked = asyncio.run(run())
+    assert asked == {name: [] if action is None else [action]
+                     for name, action in ASKS_FOR.items()}
 
 
 def test_every_method_but_version_and_preview_is_refused_without_authorization(refused, started):
