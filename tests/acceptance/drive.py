@@ -286,6 +286,472 @@ def cmd_aide_trees(args):
     return 0
 
 
+# --- capability matrix (AC-4.9, AC-4.11, AC-4.15) ----------------------------
+
+# The wiki marks a cell without the capability with a dash (U+2014).
+DASH = "\u2014"
+NONE_CELL = re.compile("^(" + DASH + r"|-|none\b)")
+
+
+def matrix_rows(page):
+    """The rows of the capability matrix: (line number, capability, cli, gui, tui)."""
+    rows = []
+    inside = False
+    with open(page, encoding="utf-8") as f:
+        for number, raw in enumerate(f, 1):
+            line = raw.rstrip("\n")
+            if line.startswith("| Capability |"):
+                inside = True
+                continue
+            if inside:
+                if not line.startswith("|"):
+                    break
+                cells = [c.strip() for c in line.strip("|").split("|")]
+                if len(cells) != 4 or set(cells[0]) <= {"-"}:
+                    continue
+                rows.append((number, *cells))
+    return rows
+
+
+def cmd_matrix(args):
+    """Every CLI command of the matrix exists; count the cells that say none.
+
+    A CLI cell names a subcommand in backticks (`audit [--quick]`): the
+    subcommand must be in `linux-setup --help`, and each option and each
+    word choice the cell names in `linux-setup <subcommand> --help`. A cell
+    "via `script`" names a script, which must exist in scripts/. A cell
+    that starts with a dash or with "none" says the interface does not
+    offer the capability; they are counted, not judged.
+    """
+    import subprocess
+
+    def helptext(*sub):
+        res = subprocess.run([args.cli, *sub, "--help"], capture_output=True, text=True)
+        return res.returncode, res.stdout + res.stderr
+
+    rc, top = helptext()
+    problems, none_cells, report = [], [], []
+    if rc != 0:
+        problems.append(f"linux-setup --help exited with {rc}")
+    for number, capability, cli, gui, tui in matrix_rows(args.page):
+        for column, cell in (("CLI", cli), ("GUI", gui), ("TUI", tui)):
+            if NONE_CELL.match(cell):
+                none_cells.append(f"line {number}, {capability}, {column}: {cell}")
+        codes = re.findall(r"`([^`]+)`", cli)
+        if cli.startswith("via "):
+            for script in codes:
+                ok = (REPO_ROOT / "scripts" / script).is_file()
+                report.append(f"line {number} {capability}: script {script} {'exists' if ok else 'MISSING'}")
+                if not ok:
+                    problems.append(f"line {number}: scripts/{script} does not exist")
+            continue
+        for code in codes:
+            words = code.replace("/", " ").split()
+            sub = words[0]
+            if not re.search(rf"\b{re.escape(sub)}\b", top):
+                problems.append(f"line {number}: subcommand {sub} not in linux-setup --help")
+                continue
+            src, text = helptext(sub)
+            if src != 0:
+                problems.append(f"line {number}: linux-setup {sub} --help exited with {src}")
+            for w in words[1:]:
+                w = w.strip("[]<>")
+                if not w or w == "id" or w == "…":
+                    continue
+                if w not in text:
+                    problems.append(f"line {number}: {w} not in linux-setup {sub} --help")
+            report.append(f"line {number} {capability}: linux-setup {code}")
+    for line in report:
+        sys.stdout.write(line + "\n")
+    sys.stdout.write(f"cells that say the interface offers none: {len(none_cells)}\n")
+    for line in none_cells:
+        sys.stdout.write(f"  {line}\n")
+    for p in problems:
+        sys.stderr.write(f"problem: {p}\n")
+    if args.none_count_file:
+        Path(args.none_count_file).write_text(f"{len(none_cells)}\n", encoding="utf-8")
+    return 1 if problems else 0
+
+
+def matrix_tui_entries(page):
+    """The menu entries the TUI column names: the first word of a cell, or
+    the word after "none;" ("none; apply installs ..." names apply)."""
+    entries = []
+    for _number, _cap, _cli, _gui, tui in matrix_rows(page):
+        cell = tui.strip()
+        if cell.startswith(DASH) or cell.startswith("-"):
+            continue
+        m = re.match(r"none;\s*(\w[\w-]*)", cell) or re.match(r"(\w[\w-]*)", cell)
+        if m and m.group(1) != "none":
+            entries.append(m.group(1))
+    return entries
+
+
+def matrix_gui_controls(page):
+    """The controls the GUI column names: the items of a cell, without what
+    is said in parentheses and without the words that say where they are."""
+    controls = []
+    for _number, _cap, _cli, gui, _tui in matrix_rows(page):
+        for item in gui.split(","):
+            name = re.sub(r"\([^)]*\)", "", item).strip()
+            name = re.sub(r"\s+(browser|dialog|per finding)$", "", name)
+            if not name or name.startswith(DASH):
+                continue
+            controls.append(name)
+    return controls
+
+
+def cmd_matrix_entries(args):
+    """Print the TUI entries or the GUI controls the matrix names, one per line."""
+    items = matrix_tui_entries(args.page) if args.column == "tui" else matrix_gui_controls(args.page)
+    for item in items:
+        sys.stdout.write(item + "\n")
+    return 0 if items else 1
+
+
+def cmd_quickstart_commands(args):
+    """Every command of a code block of the page, in the page's order.
+
+    With --section, only the code blocks below the "## " heading that
+    contains that text (for example "Step 1" or "make targets"). A trailing
+    comment (two spaces or more, then "#") is not part of the command. One
+    command per line; exit 1 when there is none.
+    """
+    inside = False
+    heading = ""
+    found = 0
+    with open(args.page, encoding="utf-8") as f:
+        for raw in f:
+            line = raw.rstrip("\n")
+            if line.startswith("```"):
+                inside = not inside
+                continue
+            if not inside:
+                if line.startswith("## "):
+                    heading = line
+                continue
+            if args.section and args.section not in heading:
+                continue
+            command = re.sub(r"\s{2,}#.*$", "", line).strip()
+            if command and not command.startswith("#"):
+                sys.stdout.write(command + "\n")
+                found += 1
+    return 0 if found else 1
+
+
+# --- TUI (AC-4.15) -----------------------------------------------------------
+
+ANSI = re.compile(r"\x1b(\[[0-9;?]*[ -/]*[@-~]|\][^\x07]*\x07|[()][0-9A-Za-z]|[=>78])")
+
+
+def cmd_tui(args):
+    """Drive the TUI through a pseudo terminal: read the menu, run verify, quit."""
+    import fcntl
+    import pty
+    import select
+    import struct
+    import subprocess
+    import termios
+
+    master, slave = pty.openpty()
+    fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 50, 160, 0, 0))
+    env = dict(os.environ, TERM="xterm", LINES="50", COLUMNS="160")
+    proc = subprocess.Popen(
+        ["bash", "scripts/linux-setup-ui.sh"], cwd=str(REPO_ROOT), stdin=slave, stdout=slave,
+        stderr=slave, env=env, start_new_session=True,
+    )
+    os.close(slave)
+    screen = []
+    transcript = open(args.transcript, "w", encoding="utf-8")
+
+    def read_for(seconds):
+        end = time.time() + seconds
+        while time.time() < end:
+            r, _, _ = select.select([master], [], [], 0.2)
+            if r:
+                try:
+                    data = os.read(master, 65536)
+                except OSError:
+                    return
+                text = data.decode("utf-8", "replace")
+                transcript.write(text)
+                screen.append(ANSI.sub(" ", text))
+            elif proc.poll() is not None:
+                return
+
+    def wait_for(pattern, seconds):
+        end = time.time() + seconds
+        while time.time() < end:
+            if re.search(pattern, "".join(screen)):
+                return True
+            read_for(0.5)
+            if proc.poll() is not None and not re.search(pattern, "".join(screen)):
+                return False
+        return False
+
+    result = {"menu": False, "entries": {}, "verify_confirm": False, "verify_done": False, "exit": None}
+    result["menu"] = wait_for(r"Select an action", 30)
+    read_for(1.0)
+    menu = "".join(screen)
+    for entry in args.entry:
+        result["entries"][entry] = bool(re.search(rf"(?<![\w-]){re.escape(entry)}(?![\w-])", menu))
+    # verify is the first entry of the menu: Enter runs it.
+    screen.clear()
+    os.write(master, b"\r")
+    result["verify_confirm"] = wait_for(r"Run verify-security-json\.sh now", 20)
+    screen.clear()
+    os.write(master, b"\r")
+    # The verification ends in a message box with its output.
+    result["verify_done"] = wait_for(r"<\s*Ok\s*>", 600)
+    read_for(1.0)
+    screen.clear()
+    os.write(master, b"\r")
+    wait_for(r"Select an action", 30)
+    os.write(master, b"\x1b")
+    try:
+        result["exit"] = proc.wait(timeout=30)
+    except subprocess.TimeoutExpired:
+        proc.kill()
+        result["exit"] = "killed after 30 s"
+    transcript.close()
+    json.dump(result, sys.stdout, indent=2)
+    sys.stdout.write("\n")
+    return 0
+
+
+# --- GUI (AC-4.10 to AC-4.14) ------------------------------------------------
+
+WINDOW_TITLE = "Linux Setup \u2013 Security Dashboard"
+
+
+def cmd_gui(args):
+    """Start the GUI as its entry point does and drive it through its own Qt objects.
+
+    gui.app.main() runs unchanged. When it sets its asyncio event loop, a
+    Qt timer is started that drives the window: it finds widgets by their
+    class, title and text, clicks with QAbstractButton.click() and answers
+    modal dialogs, all from Qt timer callbacks, so that a modal dialog's own
+    event loop never waits for the driver. The outcome goes to --out as JSON.
+    """
+    import asyncio
+
+    from PySide6 import QtCore, QtWidgets
+
+    import gui.app
+
+    out = {"scenario": args.scenario, "steps": [], "errors": [], "message_boxes": []}
+    state = {"step": "wait_window", "since": time.time(), "window": None}
+    started = time.time()
+
+    def note(text):
+        out["steps"].append(f"{time.time() - started:6.1f}s {text}")
+
+    def window():
+        for w in QtWidgets.QApplication.topLevelWidgets():
+            if w.isVisible() and w.windowTitle() == WINDOW_TITLE:
+                return w
+        return None
+
+    def button(parent, text):
+        for b in parent.findChildren(QtWidgets.QAbstractButton):
+            if b.text().replace("&", "") == text:
+                return b
+        return None
+
+    def status_text(w):
+        # The texts of the window's labels, the status line among them.
+        return " | ".join(lb.text() for lb in w.findChildren(QtWidgets.QLabel) if lb.text())
+
+    def finish():
+        if state["window"] is not None:
+            state["window"].close()
+        for w in QtWidgets.QApplication.topLevelWidgets():
+            w.close()
+        Path(args.out).write_text(json.dumps(out, indent=2), encoding="utf-8")
+        timer.stop()
+
+    def go(step):
+        state["step"] = step
+        state["since"] = time.time()
+        note(f"step {step}")
+
+    def elapsed():
+        return time.time() - state["since"]
+
+    def tick():
+        try:
+            _tick()
+        except Exception as e:  # recorded, then the run ends
+            out["errors"].append(f"{type(e).__name__}: {e}")
+            finish()
+
+    def _tick():
+        if time.time() - started > args.timeout:
+            out["errors"].append(f"timeout in step {state['step']}")
+            finish()
+            return
+        modal = QtWidgets.QApplication.activeModalWidget()
+        step = state["step"]
+        # A message box nobody expects: record its text, close it with OK.
+        if isinstance(modal, QtWidgets.QMessageBox) and step not in ("wait_confirm",):
+            out["message_boxes"].append(f"{modal.windowTitle()}: {modal.text()}")
+            ok = modal.button(QtWidgets.QMessageBox.StandardButton.Ok)
+            if ok is not None:
+                QtCore.QTimer.singleShot(0, ok.click)
+            else:
+                QtCore.QTimer.singleShot(0, modal.reject)
+            return
+        if step == "wait_window":
+            w = window()
+            if w is None:
+                if elapsed() > 60:
+                    out["errors"].append("no main window within 60 s")
+                    finish()
+                return
+            state["window"] = w
+            out["window_title"] = w.windowTitle()
+            out["window_class"] = type(w).__name__
+            go("settle")
+        elif step == "settle":
+            # load_latest runs on start; its outcome is the status line.
+            if elapsed() < args.settle:
+                return
+            w = state["window"]
+            out["status_on_start"] = status_text(w)
+            out["buttons"] = sorted({b.text() for b in w.findChildren(QtWidgets.QPushButton)})
+            go("consent_click" if args.scenario == "basic" else "audit_click")
+        elif step == "consent_click":
+            b = button(state["window"], "Apply All Safe Fixes")
+            if b is None:
+                out["errors"].append("no button Apply All Safe Fixes")
+                finish()
+                return
+            QtCore.QTimer.singleShot(0, b.click)
+            go("wait_consent")
+        elif step == "wait_consent":
+            if isinstance(modal, QtWidgets.QDialog) and modal.windowTitle() == "Confirm system changes":
+                out["consent_dialog"] = True
+                out["consent_text"] = " | ".join(
+                    t.toPlainText()[:300] for t in modal.findChildren(QtWidgets.QPlainTextEdit))
+                cancel = None
+                for box in modal.findChildren(QtWidgets.QDialogButtonBox):
+                    cancel = box.button(QtWidgets.QDialogButtonBox.StandardButton.Cancel)
+                if cancel is None:
+                    out["errors"].append("consent dialog without Cancel")
+                    finish()
+                    return
+                QtCore.QTimer.singleShot(0, cancel.click)
+                go("wait_cancelled")
+            elif elapsed() > 120:
+                out["errors"].append("no consent dialog within 120 s; status: " + status_text(state["window"]))
+                finish()
+        elif step == "wait_cancelled":
+            text = status_text(state["window"])
+            if "nothing was changed" in text:
+                out["status_after_decline"] = text
+                go("settings_click")
+            elif elapsed() > 30:
+                out["errors"].append("no cancel status within 30 s: " + text)
+                finish()
+        elif step == "settings_click":
+            b = button(state["window"], "Settings")
+            QtCore.QTimer.singleShot(0, b.click)
+            go("wait_settings")
+        elif step == "wait_settings":
+            if isinstance(modal, QtWidgets.QDialog) and type(modal).__name__ == "SettingsDialog":
+                if elapsed() < 3:
+                    return  # let it load the system values (or fail to)
+                spins = [s for s in modal.findChildren(QtWidgets.QSpinBox)
+                         if s.minimum() == 5 and s.maximum() == 3600]
+                if len(spins) != 1:
+                    out["errors"].append(f"{len(spins)} refresh interval fields in Settings")
+                    finish()
+                    return
+                spins[0].setValue(args.refresh)
+                out["settings_set"] = args.refresh
+                save = None
+                for box in modal.findChildren(QtWidgets.QDialogButtonBox):
+                    save = box.button(QtWidgets.QDialogButtonBox.StandardButton.Save)
+                QtCore.QTimer.singleShot(0, save.click)
+                go("wait_settings_closed")
+            elif elapsed() > 30:
+                out["errors"].append("no Settings dialog within 30 s")
+                finish()
+        elif step == "wait_settings_closed":
+            if modal is None or type(modal).__name__ != "SettingsDialog":
+                out["settings_saved"] = True
+                finish()
+            elif elapsed() > 30:
+                out["errors"].append("Settings dialog still open after Save")
+                finish()
+        elif step == "audit_click":
+            b = button(state["window"], "Run Quick Audit")
+            out["status_before_audit"] = status_text(state["window"])
+            QtCore.QTimer.singleShot(0, b.click)
+            go("wait_audit")
+        elif step == "wait_audit":
+            text = status_text(state["window"])
+            if elapsed() > 3 and "\u23f3" not in text:
+                out["status_after_audit"] = text
+                out["buttons_after_audit"] = sorted(
+                    {b.text() for b in state["window"].findChildren(QtWidgets.QPushButton)})
+                finish()
+            elif elapsed() > args.timeout:
+                out["errors"].append("audit did not end")
+                finish()
+
+    timer = QtCore.QTimer()
+    timer.setInterval(100)
+    timer.timeout.connect(tick)
+    original = asyncio.set_event_loop
+
+    def set_event_loop(loop):
+        original(loop)
+        if loop is not None and not timer.isActive():
+            timer.start()
+            note("driver started")
+
+    asyncio.set_event_loop = set_event_loop
+    try:
+        gui.app.main()
+    finally:
+        asyncio.set_event_loop = original
+    if not Path(args.out).exists():
+        out["errors"].append("the GUI ended before the driver finished")
+        Path(args.out).write_text(json.dumps(out, indent=2), encoding="utf-8")
+    return 0
+
+
+# --- polkit (AC-4.14) --------------------------------------------------------
+
+
+def cmd_polkit_rule(args):
+    """A polkit rules file that lets one user use the actions of a policy file.
+
+    The action ids are read from the installed policy file, not written
+    out. The file is written where --out says (under RUNNER_TEMP); the
+    case installs it.
+    """
+    import xml.etree.ElementTree as ET
+
+    ids = [a.get("id") for a in ET.parse(args.policy).getroot().iter("action") if a.get("id")]
+    if not ids:
+        sys.stderr.write(f"no action in {args.policy}\n")
+        return 1
+    rule = (
+        "// Written by the acceptance run (tests/acceptance/drive.py); never in the repository.\n"
+        "polkit.addRule(function(action, subject) {\n"
+        f"    var ids = {json.dumps(ids)};\n"
+        f"    if (ids.indexOf(action.id) >= 0 && subject.user == {json.dumps(args.user)}) {{\n"
+        "        return polkit.Result.YES;\n"
+        "    }\n"
+        "});\n"
+    )
+    Path(args.out).write_text(rule, encoding="utf-8")
+    sys.stdout.write("\n".join(ids) + "\n")
+    return 0
+
+
 # --- step summary ------------------------------------------------------------
 
 TAP_LINE = re.compile(r"^(not ok|ok) \d+ (.*?)(?: # (skip|SKIP)\b.*)?$")
@@ -372,6 +838,41 @@ def main(argv=None):
     p.add_argument("--tree", default="/usr/local/lib/linux-setup")
     p.add_argument("--unit", action="append", required=True)
     p.set_defaults(func=cmd_check_units)
+
+    p = sub.add_parser("matrix")
+    p.add_argument("--cli", required=True)
+    p.add_argument("--page", default=str(REPO_ROOT / "docs" / "wiki" / "CLI-&-Script-Reference.md"))
+    p.add_argument("--none-count-file")
+    p.set_defaults(func=cmd_matrix)
+
+    p = sub.add_parser("matrix-entries")
+    p.add_argument("--column", choices=["tui", "gui"], required=True)
+    p.add_argument("--page", default=str(REPO_ROOT / "docs" / "wiki" / "CLI-&-Script-Reference.md"))
+    p.set_defaults(func=cmd_matrix_entries)
+
+    p = sub.add_parser("quickstart-commands")
+    p.add_argument("--page", default=str(REPO_ROOT / "docs" / "wiki" / "Quick-Start.md"))
+    p.add_argument("--section")
+    p.set_defaults(func=cmd_quickstart_commands)
+
+    p = sub.add_parser("tui")
+    p.add_argument("--entry", action="append", default=[])
+    p.add_argument("--transcript", required=True)
+    p.set_defaults(func=cmd_tui)
+
+    p = sub.add_parser("gui")
+    p.add_argument("--scenario", choices=["basic", "authorized"], required=True)
+    p.add_argument("--out", required=True)
+    p.add_argument("--timeout", type=float, default=300)
+    p.add_argument("--settle", type=float, default=5)
+    p.add_argument("--refresh", type=int, default=137)
+    p.set_defaults(func=cmd_gui)
+
+    p = sub.add_parser("polkit-rule")
+    p.add_argument("--policy", required=True)
+    p.add_argument("--user", required=True)
+    p.add_argument("--out", required=True)
+    p.set_defaults(func=cmd_polkit_rule)
 
     p = sub.add_parser("aide-trees")
     p.add_argument("--conf", default="/etc/aide/aide.conf")

@@ -401,8 +401,98 @@ acc_falco_unit() {
   done
 }
 
+# acc_quickstart_run <section> <name>: run the commands of the code blocks
+# below the Quick Start heading that contains <section>, read from the page
+# at run time, in the page's order, each as written. The clone runs in a
+# directory of its own and "cd linux-setup" checks that it made the
+# directory; the commands after it run in the checkout under test (the
+# clone of the default branch would test that branch, not this commit).
+# xdg-open needs a desktop session, so the file it opens is checked
+# instead. The GUI counts as working when it still runs after 15 seconds
+# (DISPLAY=:99, the Xvfb of the case file). Each command's output goes to
+# logs/quickstart-<name>-<n>.log; fails when a command fails. A command
+# that calls sudo itself cannot be ended by timeout(1) run as the user, so
+# the case's BATS_TEST_TIMEOUT is its limit.
+acc_quickstart_run() {
+  local section="$1" name="$2" list cmd file rc bad=0 n=0 pid
+  list="$ACC_DIR/state/quickstart-$name.commands"
+  python3 -I "$ACC_DRIVE" quickstart-commands --section "$section" > "$list"
+  mkdir -p "$ACC_DIR/quickstart"
+  while IFS= read -r cmd; do
+    n=$((n + 1))
+    rc=0
+    case "$cmd" in
+      "git clone "*)
+        (cd "$ACC_DIR/quickstart" && timeout --kill-after=60 "$ACC_LIMIT_SHORT" bash -c "$cmd") \
+          > "$ACC_DIR/logs/quickstart-$name-$n.log" 2>&1 < /dev/null || rc=$?
+        ;;
+      "cd linux-setup")
+        [ -d "$ACC_DIR/quickstart/linux-setup/.git" ] || rc=1
+        ;;
+      "xdg-open "*)
+        file="${cmd#xdg-open }"
+        file="${file/#\~/$HOME}"
+        [ -s "$file" ] || rc=1
+        ;;
+      "poetry run linux-setup-gui")
+        (cd "$REPO_ROOT" && DISPLAY=:99 exec poetry run linux-setup-gui) > "$ACC_DIR/logs/quickstart-$name-$n.log" 2>&1 < /dev/null 3>&- &
+        pid=$!
+        sleep 15
+        kill -0 "$pid" || rc=1
+        kill "$pid" 2> /dev/null || true
+        wait "$pid" || true
+        ;;
+      *)
+        (cd "$REPO_ROOT" && DISPLAY=:99 bash -c "$cmd") > "$ACC_DIR/logs/quickstart-$name-$n.log" 2>&1 < /dev/null || rc=$?
+        # verify-processes.sh exits 1 when it has findings ("Exit codes: 0 =
+        # no findings, 1 = findings, 2 = usage/environment error", its
+        # header): it worked. make reports that as "Error 1" and exits 2.
+        if [ "$cmd" = "make verify-processes" ] && [ "$rc" -eq 2 ] &&
+          grep -q 'verify-processes\] Error 1$' "$ACC_DIR/logs/quickstart-$name-$n.log"; then
+          acc_note "- Quick Start, \`$cmd\`: the process check has findings (exit 1 of verify-processes.sh)"
+          rc=0
+        fi
+        ;;
+    esac
+    acc_note "- Quick Start, $section, \`$cmd\`: exit $rc"
+    printf '%s: exit %s\n' "$cmd" "$rc"
+    if [ "$rc" -ne 0 ]; then
+      tail -n 30 "$ACC_DIR/logs/quickstart-$name-$n.log" 2> /dev/null || true
+      bad=$((bad + 1))
+    fi
+  done < "$list"
+  [ "$n" -gt 0 ] && [ "$bad" -eq 0 ]
+}
+
+# acc_xvfb_start: an Xvfb for this run only, on display :99, its pid from
+# $! in state/xvfb.pid; succeeds once its socket exists.
+acc_xvfb_start() {
+  local i
+  Xvfb :99 -screen 0 1280x1024x24 -nolisten tcp > "$ACC_DIR/logs/xvfb.log" 2>&1 < /dev/null 3>&- &
+  printf '%s\n' "$!" > "$ACC_DIR/state/xvfb.pid"
+  for i in $(seq 1 100); do
+    if [ -S /tmp/.X11-unix/X99 ]; then
+      return 0
+    fi
+    sleep 0.1
+  done
+  echo "Xvfb made no socket /tmp/.X11-unix/X99" >&2
+  return 1
+}
+
+# acc_xvfb_stop: stop the Xvfb of acc_xvfb_start by its pid.
+acc_xvfb_stop() {
+  if [ -f "$ACC_DIR/state/xvfb.pid" ]; then
+    kill "$(cat "$ACC_DIR/state/xvfb.pid")" 2> /dev/null || true
+    rm -f -- "$ACC_DIR/state/xvfb.pid"
+  fi
+}
+
 # acc_poetry_bin: the directory of the CLI's entry points that poetry
 # install made (the project's virtual environment), from the clone.
 acc_poetry_bin() {
-  (cd "$REPO_ROOT" && poetry env info --path) | sed 's|$|/bin|'
+  local path
+  path="$(cd "$REPO_ROOT" && poetry env info --path)" || return 1
+  [[ -n "$path" ]] || return 1
+  printf '%s/bin\n' "$path"
 }
