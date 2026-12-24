@@ -23,13 +23,18 @@ from pathlib import Path
 
 from .storage import settings
 from .core.texts import format_plan, format_applied, format_fix_plan
-from .services import run_provision, get_latest, run_plan
+from .services import run_provision, get_latest, run_plan, run_aide_check
 from .validation.names import check_profile_name
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 SCRIPTS_DIR = REPO_ROOT / "scripts"
 PROCESSES_REPORT = os.path.expanduser("~/tmp/linux_setup_processes_report.json")
 COMPLIANCE_REPORT = os.path.expanduser("~/tmp/linux_setup_compliance_report.json")
+
+# What linux-setup aide says without root, and its JSON document holds.
+AIDE_NEEDS_ROOT = ("aide needs root: AIDE reads its database and the files it checks "
+                   "with the rights of the user who runs it; run it as root, with sudo. "
+                   "Nothing was checked.")
 
 
 def _print_report(path):
@@ -60,16 +65,60 @@ def _run_script(cmd, as_json):
     return subprocess.run(cmd)
 
 
+def _summarize(doc):
+    """The summary of a report: how many findings, then up to 20 of them
+    with their severity and title."""
+    findings = doc.get("findings", [])
+    print(f"Findings: {len(findings)}")
+    for f_ in findings[:20]:
+        print(f"  [{f_.get('severity', '?').upper()}] {f_.get('title', '?')}")
+
+
 def _summarize_report(path):
     try:
         with open(path, encoding="utf-8") as f:
             doc = json.load(f)
-        findings = doc.get("findings", [])
-        print(f"Findings: {len(findings)}")
-        for f_ in findings[:20]:
-            print(f"  [{f_.get('severity', '?').upper()}] {f_.get('title', '?')}")
     except (OSError, json.JSONDecodeError):
         print("No report available yet.")
+        return
+    _summarize(doc)
+
+
+def _aide(as_json):
+    """The AIDE check (issue #78); returns the exit code.
+
+    check-aide.sh runs as the daemon runs it for the GUI's AIDE Check:
+    services.run_aide_check has it write its report to a file of its own
+    (--json-out) and removes that file after reading it. The result is
+    printed as processes prints its report: with --json the script's own
+    output goes to standard error and standard output holds one JSON
+    document, the report with the script's exit code (returncode);
+    without --json the script's output and a summary go to standard
+    output, and a run that left no report says why on standard error.
+
+    It needs root, as audit and fix do: without root nothing runs and the
+    exit code is 2, which check-aide.sh never gives. Otherwise the exit
+    code is the script's: 0 no differences, 1 differences or a check that
+    gave no result the script recognizes, 3 AIDE is not installed; 1 when
+    the run gave none (the script is missing, or it ran out of time).
+    """
+    if os.geteuid() != 0:
+        print(f"linux-setup {AIDE_NEEDS_ROOT}", file=sys.stderr)
+        if as_json:
+            print(json.dumps({"findings": [], "error": AIDE_NEEDS_ROOT}))
+        return 2
+    report = run_aide_check()
+    output = report.pop("output", "")
+    if output:
+        print(output, end="" if output.endswith("\n") else "\n",
+              file=sys.stderr if as_json else sys.stdout)
+    if as_json:
+        print(json.dumps(report, indent=2))
+    elif report.get("error"):
+        print(f"AIDE check: {report['error']}", file=sys.stderr)
+    else:
+        _summarize(report)
+    return report.get("returncode", 1)
 
 
 def _profile_name(value):
@@ -143,6 +192,7 @@ def main():
     sub.add_parser("latest")
 
     pr = sub.add_parser("processes"); pr.add_argument("--json", action="store_true")
+    ai = sub.add_parser("aide"); ai.add_argument("--json", action="store_true")
     rb = sub.add_parser("rollback")
     rb.add_argument("action", choices=["list", "restore"])
     rb.add_argument("backup", nargs="?")
@@ -167,6 +217,8 @@ def main():
         else:
             _summarize_report(PROCESSES_REPORT)
         exit(proc.returncode)
+    if args.cmd == "aide":
+        sys.exit(_aide(args.json))
     if args.cmd == "rollback":
         cmd = ["bash", str(SCRIPTS_DIR / "rollback.sh")]
         if args.action == "list":
