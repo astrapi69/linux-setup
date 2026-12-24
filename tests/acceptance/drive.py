@@ -549,12 +549,19 @@ def cmd_tui(args):
         # verify-summary, nor audit in audit-quick.
         return bool(re.search(rf"(?<![\w-]){re.escape(tag)}(?![\w-])", text))
 
-    result = {"menu": False, "entries": {}, "menu_tags": [], "tags_not_drawn": [],
+    result = {"menu": False, "prompt": False, "entries": {}, "menu_tags": [], "tags_not_drawn": [],
               "verify_index": None, "verify_confirm": False, "verify_done": False, "exit": None}
     tags = tui_menu_tags(REPO_ROOT / "scripts" / "linux-setup-ui.sh")
     result["menu_tags"] = tags
-    result["menu"] = wait_for(r"Select an action", 30)
+    # The menu is up when its title and its first tag are drawn. Whether
+    # its prompt ("Select an action:") is drawn as well is recorded on its
+    # own: in run 51615111921 the box of 22 rows with a list of 15 drew no
+    # row for it, while the box of 20 rows with a list of 12 of run
+    # 51594919241 did.
+    first = re.escape(tags[0]) if tags else "verify"
+    result["menu"] = wait_for(rf"linux-setup TUI(?s:.*)(?<![\w-]){first}(?![\w-])", 30)
     read_for(1.0)
+    result["prompt"] = bool(re.search(r"Select an action", "".join(screen)))
     # The menu shows as many entries as its list height and scrolls the
     # others into view: move down past the last entry, reading what is
     # drawn, then back up to the first. The keys are xterm's cursor keys in
@@ -588,7 +595,8 @@ def cmd_tui(args):
     read_for(1.0)
     screen.clear()
     os.write(master, b"\r")
-    wait_for(r"Select an action", 30)
+    wait_for(r"linux-setup TUI", 30)
+    read_for(1.0)
     os.write(master, b"\x1b")
     try:
         result["exit"] = proc.wait(timeout=30)

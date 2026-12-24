@@ -5,7 +5,9 @@
 # whiptail and jq installed), driven through a pseudo terminal from Python's
 # pty module (drive.py tui): read the menu, scrolled to its end, select
 # verify by its tag (its place in the menu as the script lists it), Enter on
-# the question, Enter on the result, Escape to quit.
+# the question, Enter on the result, Escape to quit. The menu counts as up
+# when its title and its first tag are drawn; whether it draws its prompt
+# as well is the open part AC-4.15 (prompt), see the README.
 
 setup_file() {
   load helpers
