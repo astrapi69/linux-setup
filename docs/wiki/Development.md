@@ -74,6 +74,16 @@ to `develop` after the merge runs the whole bats suite. A bats test that
 reads a page of this documentation therefore names the page by its path
 below `docs/`.
 
+One case needs the real `aide`: the configuration check in
+`tests/bats/aide019_compat.bats`, which is skipped where `aide` is missing.
+When the whole suite runs, the first of the four parts installs `aide` after
+its own files and runs that file once more, and fails if a case still skips.
+`aide` is not installed before them: the root tests run harden with a
+stand-in `apt`, and with a real `aide` in `PATH` each of those runs would go
+on to initialise an AIDE database. The Falco rules check
+(`tests/bats/falco_rules_valid.bats`) stays skipped in CI; Falco is not
+installed there.
+
 ## GUI development
 
 - Entry point: `gui/app.py` (`linux-setup-gui` script from `pyproject.toml`)

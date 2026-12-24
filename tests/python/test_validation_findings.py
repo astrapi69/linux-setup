@@ -225,6 +225,29 @@ def test_the_findings_of_verify_security_json(tmp_path):
     assert findings_problems(doc["findings"]) == []
 
 
+def test_the_falco_alerts_finding_of_verify_security_json(tmp_path):
+    # One alert as text and one as JSON, the examples of Falco's
+    # documentation (channels.md), as journalctl --output=json prints them.
+    alerts = [
+        "10:20:05.408091526: Warning Sensitive file opened for reading by non-trusted "
+        "program (user=root command=cat /etc/shadow file=/etc/shadow)",
+        json.dumps({"output": "13:44:05.478445995: Critical A shell was spawned in a "
+                    "container with an attached terminal", "priority": "Critical",
+                    "rule": "Terminal shell in container", "source": "syscall"}),
+    ]
+    files = {
+        "falco_journal.json": "".join(json.dumps({"MESSAGE": a}) + "\n" for a in alerts),
+        "falco_units.txt": "falco-modern-bpf.service\n",
+        "falco_since.txt": "2026-12-23 06:50:00 UTC",
+        "falco_limit.txt": "10000",
+    }
+    for name, text in files.items():
+        (tmp_path / name).write_text(text, encoding="utf-8")
+    doc = run_writer("verify-security-json.sh", tmp_path / "out.json", tmp_path)
+    assert [f["id"] for f in doc["findings"]] == ["falco.alerts"]
+    assert findings_problems(doc["findings"]) == []
+
+
 def test_the_findings_verify_security_json_writes_on_this_machine(tmp_path):
     """The whole script, on the machine the tests run on (CI)."""
     out = tmp_path / "report.json"

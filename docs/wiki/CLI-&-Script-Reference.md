@@ -61,7 +61,7 @@ setup steps whose effect is still fresh, see
 
 All findings share the schema `id`, `title`, `severity`, `status`, `source`
 (sources: lynis, processes, ufw, sysctl, ssh, updates, apparmor, usbguard, aide, openscap, scan,
-services, packages, auditd, baseline).
+services, packages, auditd, baseline, falco, settings).
 
 ## Fixable findings (issue #128)
 
