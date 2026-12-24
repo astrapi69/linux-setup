@@ -45,12 +45,13 @@ def test_changed_keys_returns_no_change_while_the_current_values_are_unknown():
 
 
 def test_a_failed_load_says_why_and_that_nothing_is_shown_or_saved():
-    # A refused authentication arrives at the dialog as the daemon's D-Bus error.
+    # A refused authentication arrives at the dialog as the daemon's D-Bus
+    # error; GetSettings asks for the read action.
     error = DBusError("org.freedesktop.DBus.Error.AccessDenied",
-                      "not authorized for org.astrapi.linux-setup.manage")
+                      "not authorized for org.astrapi.linux-setup.read")
     text = settings_logic.system_load_failed(error)
     assert "could not be loaded" in text
-    assert "not authorized for org.astrapi.linux-setup.manage" in text
+    assert "not authorized for org.astrapi.linux-setup.read" in text
     assert "No values are shown" in text
     assert "nothing on this tab is saved" in text
     assert "authentication" in settings_logic.SYSTEM_LOADING

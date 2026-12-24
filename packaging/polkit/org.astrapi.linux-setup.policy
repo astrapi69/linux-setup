@@ -6,13 +6,30 @@
   <vendor>astrapi</vendor>
   <vendor_url>https://github.com/astrapi69/linux-setup</vendor_url>
 
-  <action id="org.astrapi.linux-setup.manage">
-    <message>Authentication required to manage system security</message>
-    <description>Allow user to run security hardening tasks</description>
+  <!-- What the daemon's methods that read or check ask for: Preview,
+       GetLatest, GetSettings, ListBackups, ReadBackup, Audit, ProcessCheck,
+       AideCheck, ComplianceScan (backend/linux_setupd.py, AUTHORIZATION). -->
+  <action id="org.astrapi.linux-setup.read">
+    <description>Allow user to read the security state and to run audits and checks</description>
+    <message>Authentication required to read the system's security state or to run a check</message>
     <defaults>
       <allow_any>no</allow_any>
       <allow_inactive>no</allow_inactive>
       <allow_active>auth_admin_keep</allow_active>
     </defaults>
+  </action>
+
+  <!-- What the daemon's methods that change the system ask for: Harden,
+       Fix, RestoreBackup, SetSettings. Who is authorized for it is
+       authorized for read as well (polkit(8), "Known annotations"). -->
+  <action id="org.astrapi.linux-setup.manage">
+    <description>Allow user to run security hardening tasks</description>
+    <message>Authentication required to manage system security</message>
+    <defaults>
+      <allow_any>no</allow_any>
+      <allow_inactive>no</allow_inactive>
+      <allow_active>auth_admin_keep</allow_active>
+    </defaults>
+    <annotate key="org.freedesktop.policykit.imply">org.astrapi.linux-setup.read</annotate>
   </action>
 </policyconfig>
