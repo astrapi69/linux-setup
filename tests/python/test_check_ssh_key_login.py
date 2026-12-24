@@ -873,6 +873,54 @@ def test_one_usable_line_among_others_is_enough(tmp_path, keys):
     assert (rc, out) == (0, f"yes: {USER} can log in over SSH with a key from {path}\n")
 
 
+HIDDEN = ("cannot tell: a key in @FILE@ stands on an earlier line with options as well, "
+          "and sshd uses the first line that holds the key\n")
+
+
+@pytest.mark.parametrize("options", [
+    'command="/usr/bin/rrsync /backup",restrict ', "no-pty ", 'from="192.0.2.0/24" ',
+    'command="echo \\"a b\\"" ',
+], ids=["forced-command", "no-pty", "from", "escaped-quotes"])
+def test_the_same_key_on_an_earlier_line_with_options_is_cannot_tell(tmp_path, keys, options):
+    """sshd uses the first line that holds the offered key and whose
+    options do not refuse the connection, and reads no further
+    (auth2-pubkeyfile.c, auth_check_authkeys_file and
+    auth_check_authkey_line): a forced command on the first line runs in
+    place of a shell, whatever later lines say."""
+    m = Machine(tmp_path)
+    m.add_key(options + keys["ed25519"])
+    path = m.add_key(keys["ed25519"])
+    rc, out, _ = m.run(USER)
+    assert (rc, out) == (1, HIDDEN.replace("@FILE@", str(path)))
+
+
+def test_the_same_key_with_options_in_an_earlier_file_is_cannot_tell(tmp_path, keys):
+    """sshd reads the AuthorizedKeysFile entries in their order
+    (auth2-pubkey.c, user_key_allowed)."""
+    m = Machine(tmp_path)
+    m.add_key('command="/usr/bin/rrsync /backup" ' + keys["ed25519"])
+    path = m.add_key(keys["ed25519"], name=".ssh/authorized_keys2")
+    rc, out, _ = m.run(USER)
+    assert (rc, out) == (1, HIDDEN.replace("@FILE@", str(path)))
+
+
+def test_another_key_without_options_still_counts(tmp_path, keys):
+    m = Machine(tmp_path)
+    m.add_key('command="/usr/bin/rrsync /backup" ' + keys["ed25519"])
+    m.add_key(keys["ed25519"])
+    path = m.add_key(keys["rsa"])
+    rc, out, _ = m.run(USER)
+    assert (rc, out) == (0, f"yes: {USER} can log in over SSH with a key from {path}\n")
+
+
+def test_the_same_key_on_a_later_line_with_options_leaves_the_first(tmp_path, keys):
+    m = Machine(tmp_path)
+    path = m.add_key(keys["ed25519"])
+    m.add_key('command="/usr/bin/rrsync /backup" ' + keys["ed25519"])
+    rc, out, _ = m.run(USER)
+    assert (rc, out) == (0, f"yes: {USER} can log in over SSH with a key from {path}\n")
+
+
 @pytest.mark.parametrize("lines", [
     ["# only a comment", ""], ["ssh-ed25519 AAAAnotakey"], ["not a key at all"],
 ], ids=["comments", "a-key-that-does-not-parse", "text"])

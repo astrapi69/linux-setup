@@ -98,7 +98,12 @@
 #   - an RSA key has at least RequiredRSASize bits (1024 where sshd does
 #     not report it);
 #   - a security key (TYPE sk-...) counts only while PubkeyAuthOptions is
-#     none.
+#     none;
+#   - no earlier line, in this file or an earlier one, holds the same key
+#     (by its fingerprint) without counting: sshd uses the first line that
+#     holds the key, so a line with command= or from= before it decides
+#     what the login gets, and the answer is "cannot tell" unless another
+#     key counts.
 #
 # Not checked, because they refuse password login as well, so that the
 # baseline takes no access away: account and password expiry and PAM
@@ -585,26 +590,68 @@ storage_problem() {
   return 0
 }
 
+# cut_options <line>: the options at the start of a line, cut as sshd cuts
+# them (authfile.c sshkey_advance_past_options): they end at the first
+# space or tab outside double quotes, and \" is no quote. Sets options and
+# rest (what follows, spaces and tabs skipped); fails on a quote that is not
+# closed, a line sshd refuses.
+cut_options() {
+  local text="$1" chunk quoted=0
+  # Up to the next quote or backslash, outside quotes also space or tab (a
+  # backslash in a bracket expression is a plain character, regex(7)).
+  local in_quotes='^[^"\]*' outside='^[^"\[:blank:]]*'
+  options=""
+  while [[ -n "$text" ]]; do
+    if ((quoted)); then
+      [[ "$text" =~ $in_quotes ]]
+    else
+      [[ "$text" =~ $outside ]]
+    fi
+    chunk="${BASH_REMATCH[0]}"
+    options+="$chunk"
+    text="${text:${#chunk}}"
+    case "$text" in
+      '') break ;;
+      '\"'*)
+        options+='\"'
+        text="${text:2}"
+        ;;
+      '\'*)
+        options+='\'
+        text="${text:1}"
+        ;;
+      '"'*)
+        quoted=$((1 - quoted))
+        options+='"'
+        text="${text:1}"
+        ;;
+      *) break ;;
+    esac
+  done
+  ((quoted == 0)) || return 1
+  rest="${text#"${text%%[![:blank:]]*}"}"
+  return 0
+}
+
 # line_verdict <line>: sets verdict to usable, restricted, rejected:<why>,
-# or nothing when the line holds no key that counts.
+# or nothing when the line holds no key that counts; for a key, key_id to
+# its fingerprint.
 line_verdict() {
-  local options="" type blob fingerprint bits option shown
+  local options="" rest type blob fingerprint bits option shown
   local -a fields opts
   verdict=""
+  key_id=""
   read -ra fields <<<"$1"
-  # An option with a value is quoted (command="...", from="..."): none of
-  # those counts, whatever follows.
-  if [[ "${fields[0]}" == *\"* ]]; then
-    verdict="restricted"
-    return 0
-  fi
-  if plain_key_type "${fields[0]}"; then
+  if plain_key_type "${fields[0]:-}"; then
     type="${fields[0]}"
     blob="${fields[1]:-}"
   else
-    options="${fields[0]}"
-    type="${fields[1]:-}"
-    blob="${fields[2]:-}"
+    # sshd reads options first when the line does not start with a key
+    # (auth2-pubkeyfile.c auth_check_authkey_line).
+    cut_options "$1" || return 0
+    read -ra fields <<<"$rest"
+    type="${fields[0]:-}"
+    blob="${fields[1]:-}"
     plain_key_type "$type" || return 0
   fi
   [[ "$blob" =~ ^AAAA[A-Za-z0-9+/]+={0,2}$ ]] || return 0
@@ -618,7 +665,15 @@ line_verdict() {
       [[ "$bits" == "${type#ecdsa-sha2-nistp}" ]] || return 0
       ;;
   esac
+  key_id="${fingerprint#* }"
+  key_id="${key_id%% *}"
   if [[ -n "$options" ]]; then
+    # An option with a value is quoted (command="...", from="..."): none of
+    # those counts.
+    if [[ "$options" == *\"* ]]; then
+      verdict="restricted"
+      return 0
+    fi
     IFS=, read -ra opts <<<"$options"
     for option in "${opts[@]}"; do
       if ! harmless_option "$option"; then
@@ -642,8 +697,14 @@ line_verdict() {
 # key_side <file...>: prints one line, "found<TAB>FILE", "none<TAB>NOTE" or
 # "unsure<TAB>WHY". Runs with the user's ids.
 key_side() {
-  local file content line note="" restricted=0 rejected="" problem verdict stored=""
+  local file content line note="" restricted=0 rejected="" problem verdict key_id stored="" hidden=""
   local -a lines accepted_algorithms
+  # The keys of earlier lines that do not count, by fingerprint: sshd uses
+  # the first line that holds the offered key and whose options do not
+  # refuse the connection, in the files in their order, and reads no
+  # further (auth2-pubkeyfile.c auth_check_authkeys_file and
+  # auth_check_authkey_line, auth2-pubkey.c user_key_allowed).
+  local -A held=()
   IFS=, read -ra accepted_algorithms <<<"$KL_ALGORITHMS"
   for file in "$@"; do
     # sshd's order (auth2-pubkeyfile.c auth_openfile, auth_secure_path):
@@ -679,6 +740,12 @@ key_side() {
       line_verdict "$line"
       case "$verdict" in
         usable)
+          # The same key on an earlier line with options: sshd takes that
+          # line, and what the login then runs is not known here.
+          if [[ -n "${held["$key_id"]+set}" ]]; then
+            hidden="${hidden:-a key in $file stands on an earlier line with options as well, and sshd uses the first line that holds the key}"
+            continue
+          fi
           # A key that may be gone for sshd at the next login does not
           # count; another file may still hold one that does.
           problem="$(storage_problem "$file")"
@@ -689,11 +756,21 @@ key_side() {
           printf 'found\t%s\n' "$file"
           return 0
           ;;
-        restricted) restricted=1 ;;
-        rejected:*) rejected="${rejected:-${verdict#rejected:}}" ;;
+        restricted)
+          restricted=1
+          held["$key_id"]=1
+          ;;
+        rejected:*)
+          rejected="${rejected:-${verdict#rejected:}}"
+          held["$key_id"]=1
+          ;;
       esac
     done
   done
+  if [[ -n "$hidden" ]]; then
+    printf 'unsure\t%s\n' "$hidden"
+    return 0
+  fi
   if [[ -n "$stored" ]]; then
     printf 'unsure\t%s\n' "$stored"
     return 0
@@ -709,7 +786,7 @@ key_side() {
 }
 
 KEY_SIDE="$(declare -f plain_key_type harmless_option algorithm_accepted strict_modes_problem \
-  storage_problem line_verdict key_side)"
+  storage_problem cut_options line_verdict key_side)"
 
 # read_key_files <file...>: key_side with the user's ids, under the time
 # limit, with nothing to read from the caller.
