@@ -15,10 +15,10 @@ instead of reinventing them — own code is the glue: provisioning, findings, in
 - 🦅 **Detects**: Falco runtime rules, process snapshot check, AIDE file integrity (weekly), optional OpenSCAP compliance, chkrootkit/rkhunter
 - 🔄 **Recovers**: automatic config backups + validated rollback
 - 🔐 **Consent flow**: GUI runs unprivileged; root changes need preview report → explicit consent → polkit → outcome report
-- ⚙️ **Settings**: GUI dialog + CLI config (user and system level)
+- ⚙️ **Settings**: GUI dialog (user and system level) + CLI config (user level)
 - 🎛️ **Profiles**: desktop / server (egress deny + allowlist) / minimal
-- 🖥️ **Full parity**: Qt GUI, unified CLI and TUI reach the same capabilities
-- 📅 **Scheduled audits**: one canonical daily timer + weekly AIDE timer
+- 🖥️ **Three interfaces**: Qt GUI, unified CLI and TUI; the [capability matrix](CLI-&-Script-Reference.md#capability-matrix-issue-78) shows what each one reaches
+- 📅 **Scheduled checks**: one canonical daily verification timer + weekly AIDE timer
 
 ---
 
@@ -40,12 +40,16 @@ Then explore:
 ```mermaid
 flowchart TD
     subgraph User
-    CLI --> Backend
-    GUI --> Backend
-    TUI --> Scripts
+    CLI
+    GUI
+    TUI
     end
-    Backend -->|D-Bus + polkit| Daemon
-    Daemon --> Scripts[provision / verify / check scripts]
+    GUI -->|D-Bus, polkit for root changes| Daemon
+    Daemon --> Backend[backend library]
+    CLI --> Backend
+    Backend --> Scripts[provision / verify / check scripts]
+    CLI --> Scripts
+    TUI --> Scripts
     Scripts --> SystemTools[UFW / Fail2ban / Lynis / auditd / Falco / AIDE]
 ```
 

@@ -7,7 +7,7 @@ import os
 import pwd
 import subprocess
 from PySide6 import QtWidgets, QtCore, QtGui
-from . import consent, findings_logic
+from . import audit_actions, consent, findings_logic
 from .backend_client import BackendClient
 
 
@@ -46,12 +46,15 @@ class MainWindow(QtWidgets.QWidget):
 
         # Buttons (two rows, issue #128)
         btn_row = QtWidgets.QHBoxLayout()
-        self.btn_audit = QtWidgets.QPushButton("Run Quick Audit")
+        # Quick and full audit (issue #78): only the full one runs chkrootkit.
+        self.btn_audit = QtWidgets.QPushButton(audit_actions.QUICK.label)
+        self.btn_full_audit = QtWidgets.QPushButton(audit_actions.FULL.label)
         self.btn_processes = QtWidgets.QPushButton("Check Processes")
         self.btn_aide = QtWidgets.QPushButton("AIDE Check")
         self.btn_compliance = QtWidgets.QPushButton("Compliance Scan")
         self.btn_backups = QtWidgets.QPushButton("Backups")
         btn_row.addWidget(self.btn_audit)
+        btn_row.addWidget(self.btn_full_audit)
         btn_row.addWidget(self.btn_processes)
         btn_row.addWidget(self.btn_aide)
         btn_row.addWidget(self.btn_compliance)
@@ -72,7 +75,10 @@ class MainWindow(QtWidgets.QWidget):
         self.main_layout.addLayout(btn_row2)
 
         # Connect buttons
-        self.btn_audit.clicked.connect(lambda: asyncio.create_task(self.run_audit()))
+        self.btn_audit.clicked.connect(
+            lambda: asyncio.create_task(self.run_audit(audit_actions.QUICK)))
+        self.btn_full_audit.clicked.connect(
+            lambda: asyncio.create_task(self.run_audit(audit_actions.FULL)))
         self.btn_processes.clicked.connect(lambda: asyncio.create_task(self.run_process_check()))
         self.btn_aide.clicked.connect(lambda: asyncio.create_task(self.run_aide_check()))
         self.btn_compliance.clicked.connect(lambda: asyncio.create_task(self.run_compliance_scan()))
@@ -358,8 +364,10 @@ class MainWindow(QtWidgets.QWidget):
             QtWidgets.QMessageBox.information(
                 self, "Backups",
                 "No config backups yet.\n\n"
-                "Backups are created automatically by harden/fix before every\n"
-                "config change, in /var/backups/linux-setup/.",
+                "Before harden changes the content of a file listed on the\n"
+                "wiki page Rollback & Recovery, it copies the file to\n"
+                "/var/backups/linux-setup/. The SSH fix does the same for\n"
+                "/etc/ssh/sshd_config before it edits it.",
             )
             return
         # Show the full location so the user knows where backups live.
@@ -498,12 +506,13 @@ class MainWindow(QtWidgets.QWidget):
         report.setDetailedText(consent.format_applied(meta))
         report.exec()
 
-    async def run_audit(self):
-        self._begin_action("Running quick audit")
+    async def run_audit(self, action):
+        """Run the quick or the full audit (audit_actions.QUICK or .FULL)."""
+        self._begin_action(action.progress)
         try:
-            meta = await self.client.audit(profile=self._default_profile(), quick=True)
+            meta = await self.client.audit(profile=self._default_profile(), quick=action.quick)
         except Exception as e:
-            self.display_error(f"Audit failed: {e}")
+            self.display_error(f"{action.name} failed: {e}")
             return
         findings = meta.get("findings", [])
         self.append_output(meta.get("output", ""))
