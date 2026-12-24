@@ -33,7 +33,9 @@ EOF
   # systemctl: list-unit-files prints the unit files of the layout; show
   # prints the unit a name stands for (falco.service is an alias of the
   # unit in falco-id); is-active answers from the list "active"; enable
-  # --now, start and restart put a unit on it, stop takes units off it.
+  # --now, start and restart put a unit on it, stop takes units off it. It
+  # runs as root and writes the list in place, so that it stays the test's
+  # file.
   cat > "$STUB/systemctl" <<'EOF'
 #!/usr/bin/env bash
 dir="$(dirname "$0")"
@@ -56,7 +58,8 @@ case "$1" in
     shift
     for unit in "$@"; do
       { grep -vxF -- "$unit" "$dir/active" || true; } > "$dir/active.new"
-      mv "$dir/active.new" "$dir/active"
+      cat "$dir/active.new" > "$dir/active"
+      rm -f "$dir/active.new"
     done
     ;;
 esac
