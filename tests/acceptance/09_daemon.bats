@@ -5,10 +5,14 @@
 #   agent) is refused for every method that changes the machine (Harden,
 #   Fix, RestoreBackup, SetSettings) with AccessDenied (GUI page, "D-Bus
 #   interface": "A refused or cancelled authentication ends the call with
-#   AccessDenied"), and the refused calls change nothing.
-# AC-1.5 (root is served by a guarded method) is open: see the README.
-# Whether the read methods need authorization is not asserted (it changes
-# with the read action of polkit that is in flight).
+#   AccessDenied"), and the refused calls change nothing. The refusal is
+#   polkit's own: the daemon's text "not authorized for <action>"
+#   (backend/auth.py), not "polkit unavailable", which it sends when it
+#   could not ask polkit at all.
+# AC-1.5: root is served: a guarded method called as root is answered by
+#   the method itself.
+# Whether the read methods need authorization is not asserted here (the
+# GUI cases run them with and without it).
 
 setup_file() {
   load helpers
@@ -63,11 +67,24 @@ call() {
     run call $spec
     echo "$spec: status $status: $output"
     acc_note "- unauthorized $spec: $output"
-    if [ "$status" -eq 0 ] || [[ "$output" != *"Error org.freedesktop.DBus.Error.AccessDenied"* ]]; then
+    if [ "$status" -eq 0 ] ||
+      [[ "$output" != *"Error org.freedesktop.DBus.Error.AccessDenied: not authorized for org.astrapi.linux-setup.manage"* ]]; then
       bad=$((bad + 1))
     fi
   done
   acc_config_snapshot "$ACC_DIR/state/daemon-after.sha256"
   acc_diff "$ACC_DIR/state/daemon-before.sha256" "$ACC_DIR/state/daemon-after.sha256"
   [ "$bad" -eq 0 ]
+}
+
+@test "AC-1.5: root is served: SetSettings as root is answered by the method (an unknown key is refused as invalid, not as unauthorized)" {
+  acc_config_snapshot "$ACC_DIR/state/daemon-root-before.sha256"
+  run sudo dbus-send --system --print-reply --reply-timeout=120000 --dest="$DEST" "$OBJ" "$DEST.SetSettings" \
+    string:acceptance.no-such-key string:1
+  echo "$output"
+  acc_note "- root SetSettings with an unknown key: $output"
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"Error org.freedesktop.DBus.Error.InvalidArgs"* ]]
+  acc_config_snapshot "$ACC_DIR/state/daemon-root-after.sha256"
+  acc_diff "$ACC_DIR/state/daemon-root-before.sha256" "$ACC_DIR/state/daemon-root-after.sha256"
 }
