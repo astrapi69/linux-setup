@@ -152,6 +152,9 @@ SCRIPTS = REPO_ROOT / "scripts"
 # A call of backup_config or backup_config_if_changed and its first argument:
 # a literal path or a quoted variable.
 BACKUP_CALL = re.compile(r'\bbackup_config(?:_if_changed)?\s+("\$\{?\w+\}?"|[^\s")]+)')
+# A call of backup_config_ufw_files, which backs up each of UFW_FILES
+# (common.sh).
+UFW_BACKUP_CALL = re.compile(r"\bbackup_config_ufw_files\b")
 
 
 def _listed():
@@ -211,7 +214,8 @@ def _resolve(lines, index, var):
 
 def _backed_up_by_scripts():
     """Every path the scripts pass to backup_config or
-    backup_config_if_changed, and the calls whose argument is not known."""
+    backup_config_if_changed or back up with backup_config_ufw_files, and
+    the calls whose argument is not known."""
     paths, unknown = set(), []
     for script in sorted(SCRIPTS.glob("*.sh")):
         if script.name == "common.sh":  # the helpers themselves
@@ -220,6 +224,13 @@ def _backed_up_by_scripts():
         for i, line in enumerate(lines):
             if line.lstrip().startswith("#"):
                 continue
+            if UFW_BACKUP_CALL.search(line):
+                common = (SCRIPTS / "common.sh").read_text(encoding="utf-8").splitlines()
+                ufw_files = _array("UFW_FILES", common)
+                if ufw_files:
+                    paths.update(ufw_files)
+                else:
+                    unknown.append(f"{script.name}:{i + 1}: {line.strip()}")
             for m in BACKUP_CALL.finditer(line):
                 arg = m.group(1)
                 if arg.startswith("/"):

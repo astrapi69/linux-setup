@@ -23,15 +23,28 @@ __all__ = [
 ]
 
 
+def _backup_note(fix_id):
+    """Whether the fix backs up a file first, as the fix catalog says."""
+    fix = FIXES.get(fix_id)
+    if fix is None:
+        return "no handler is known; changes nothing"
+    return "backs up each file it changes first" if fix["backup"] else "makes no backup"
+
+
 def format_apply_all_plan(fixable):
-    """Consent text for 'Apply All Fixes' (what each fix does is in its own plan)."""
-    listing = "\n".join(f"- {f['id']}: {f.get('title', '')}" for f in fixable)
-    return (
-        f"Apply {len(fixable)} fix(es) with root privileges?\n\n{listing}\n\n"
-        "Each fix is reported as applied or not applied. Config changes of the "
-        "SSH fix are backed up and validated first; the firewall fix makes no "
-        "backup."
+    """Consent text for 'Apply All Fixes': each fix with whether it backs up
+    first, from the fix catalog (backend/core/fixes.py); what each fix does
+    is in its own plan."""
+    listing = "\n".join(
+        f"- {f['id']}: {f.get('title', '')} ({_backup_note(f['id'])})" for f in fixable
     )
+    text = (
+        f"Apply {len(fixable)} fix(es) with root privileges?\n\n{listing}\n\n"
+        "Each fix is reported as applied or not applied."
+    )
+    if any(FIXES.get(f["id"], {}).get("backup") for f in fixable):
+        text += " Backups are kept in /var/backups/linux-setup."
+    return text
 
 
 def harden_review_texts(plan):

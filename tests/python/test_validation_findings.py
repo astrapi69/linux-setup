@@ -225,6 +225,26 @@ def test_the_findings_of_verify_security_json(tmp_path):
     assert findings_problems(doc["findings"]) == []
 
 
+@pytest.mark.parametrize("error", ["Missing privilege separation directory: /run/sshd\n", ""])
+def test_the_unreadable_ssh_configuration_finding_of_verify_security_json(tmp_path, error):
+    # What the check hands its writer when sshd printed no configuration:
+    # the flag and the first line sshd -T wrote, empty when it wrote none.
+    files = {
+        "ssh_config_unreadable.txt": "1",
+        "ssh_config_error.txt": error,
+    }
+    for name, text in files.items():
+        (tmp_path / name).write_text(text, encoding="utf-8")
+    doc = run_writer("verify-security-json.sh", tmp_path / "out.json", tmp_path)
+    found = [f for f in doc["findings"] if f["id"] == "ssh.config_unreadable"]
+    assert len(found) == 1
+    assert found[0]["severity"] == "high"
+    assert found[0]["status"] == "unfixed"
+    assert found[0]["source"] == "ssh"
+    assert (error.strip() or "no message") in found[0]["title"]
+    assert findings_problems(doc["findings"]) == []
+
+
 def test_the_falco_alerts_finding_of_verify_security_json(tmp_path):
     # One alert as text and one as JSON, the examples of Falco's
     # documentation (channels.md), as journalctl --output=json prints them.

@@ -451,16 +451,36 @@ class LinuxSetupService(ServiceInterface):
             store = settings.system_store()
             try:
                 value = json.loads(value_json)
+                stored = store.get(key)
                 store.set(key, value)
             except (KeyError, ValueError) as e:
                 raise DBusError("org.freedesktop.DBus.Error.InvalidArgs", str(e))
-            store.save()
-            # Apply the setting to the live system (issue #109).
+            # Apply the setting to the live system (issue #109), and store it
+            # only once it is applied: a value whose apply fails, a failed
+            # backup included, is not stored, so the next harden does not
+            # apply it either.
             try:
                 await self._in_thread(apply_system_setting, key, value)
             except Exception as e:
                 raise DBusError("org.astrapi.LinuxSetup1.Error.ApplyFailed", str(e))
+            try:
+                store.save()
+            except Exception as e:
+                raise DBusError("org.astrapi.LinuxSetup1.Error.ApplyFailed",
+                                await self._put_back_setting(key, stored, e))
             return json.dumps(store.as_dict())
+
+    async def _put_back_setting(self, key, stored, save_error):
+        """After a value was applied but could not be stored: apply the stored
+        value again, so that system and settings.json agree, and say which of
+        the two values the system now holds."""
+        cause = f"{key} was applied, but settings.json could not be written ({save_error})"
+        try:
+            await self._in_thread(apply_system_setting, key, stored)
+        except Exception as e:
+            return (f"{cause}; applying the stored value again failed too ({e}), "
+                    "so the system holds the new value and settings.json the old one")
+        return f"{cause}; the stored value was applied again, so the system holds it as before"
 
     @method()
     async def Fix(self, fix_id: 's') -> 's':
