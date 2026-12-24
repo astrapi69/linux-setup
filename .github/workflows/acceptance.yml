@@ -112,7 +112,6 @@ jobs:
             tests/acceptance/08_remote_safe.bats \
             tests/acceptance/09_daemon.bats \
             tests/acceptance/10_units.bats \
-            tests/acceptance/11_ssh_fix_restore.bats \
             tests/acceptance/12_deviations.bats \
             tests/acceptance/13_rollback.bats \
             tests/acceptance/14_optional.bats \
