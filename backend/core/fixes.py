@@ -26,9 +26,10 @@ FIXES = {
             "Adds a UFW rule for the port the SSH server listens on, then "
             "enables the UFW firewall (ufw --force enable). When the rule "
             "cannot be added, the firewall is not enabled. Existing UFW rules "
-            "are kept. No backup is made."
+            "are kept. A backup of each UFW file that the fix changes is "
+            "kept in /var/backups/linux-setup."
         ),
-        "backup": False,
+        "backup": True,
     },
     "lynis.KRNL-5830": {
         "description": (

@@ -223,20 +223,27 @@ backup_config() {
 # when the file differs from what is about to replace it, so a repeated run
 # does not add one more copy of the same content. A missing file has no
 # backup either. Works as root and, through sudo, as a normal user (the
-# installers call sudo themselves); the backup is then made by a root shell
-# that sources this file again.
+# installers call sudo themselves). A normal user hands the whole step to a
+# root shell that sources this file again: the file may lie in a directory
+# only root may enter (/etc/audit, mode 0750 where auditd is installed),
+# where the user would take it for missing.
 backup_config_if_changed() {
-  local src="$1" new="$2"
-  [[ -f "$src" ]] || return 0
-  ! cmp -s -- "$src" "$new" || return 0
   if [[ ${EUID:-$(id -u)} -eq 0 ]]; then
-    backup_config "$src" >/dev/null
+    backup_config_if_changed_as_root "$1" "$2"
   else
     local envarg=()
     [[ -z "${LS_BACKUP_DIR:-}" ]] || envarg=(LS_BACKUP_DIR="$LS_BACKUP_DIR")
     sudo env "${envarg[@]+"${envarg[@]}"}" \
-      bash -c 'source "$1" && backup_config "$2"' _ "${BASH_SOURCE[0]}" "$src" >/dev/null
+      bash -c 'source "$1" && backup_config_if_changed_as_root "$2" "$3"' _ "${BASH_SOURCE[0]}" "$1" "$2"
   fi
+}
+
+# The step of backup_config_if_changed, in the shell that may read the file.
+backup_config_if_changed_as_root() {
+  local src="$1" new="$2"
+  [[ -f "$src" ]] || return 0
+  ! cmp -s -- "$src" "$new" || return 0
+  backup_config "$src" >/dev/null
 }
 
 # backup_drop_unchanged <backup> <path>: remove a backup made before a step

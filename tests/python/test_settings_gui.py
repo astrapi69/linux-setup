@@ -67,6 +67,19 @@ def test_settings_dialog_shows_no_system_values_it_did_not_load():
     assert "setEnabled(False)" in _function_source(dialog, "_build_system_tab")
 
 
+def test_the_mail_recipient_field_says_that_it_sends_no_mail_by_itself():
+    # The facts behind the hint are bound in test_mail_recipient_texts.py.
+    hint = settings_logic.MAIL_RECIPIENT_HINT
+    assert hint.startswith("No mail unless")
+    assert "etc/cron.daily/chkrootkit.sh" in hint
+    assert "by hand" in hint
+    dialog = REPO_ROOT / "gui" / "settings_dialog.py"
+    build = _function_source(dialog, "_build_system_tab")
+    assert "self.w_mail.setPlaceholderText(settings_logic.MAIL_RECIPIENT_HINT)" in build
+    page = (REPO_ROOT / "docs" / "wiki" / "GUI-Dashboard-(Qt).md").read_text(encoding="utf-8")
+    assert f'"{hint}"' in " ".join(page.split())
+
+
 def test_parse_allowlist_strips_comments_and_blanks():
     text = "# comment\n\n/opt/tool\n  my-server  \n"
     assert settings_logic.parse_allowlist(text) == ["/opt/tool", "my-server"]

@@ -383,8 +383,10 @@ which is the stronger signal.
 
 The hidden-directories check (`chkdirs`) and the filesystem sweeps walk
 large trees (`/usr/share`, `/usr/lib`, snaps, caches). On big disks this
-can take **many minutes** — that is normal. The daily cron job
-(`etc/cron.daily/chkrootkit.sh`) inherits the same runtime.
+can take **many minutes** — that is normal. The cron script
+`etc/cron.daily/chkrootkit.sh` inherits the same runtime; linux-setup does
+not install it (see
+[I set a mail recipient and get no mail](#i-set-a-mail-recipient-and-get-no-mail)).
 
 **Slow vs. stuck:** a working scan consumes CPU; a blocked one does not.
 
@@ -409,13 +411,89 @@ sudo kill <pid>                 # e.g. the chkdirs child; parent finishes
 ```
 
 Since issue #147, chkrootkit runs under `timeout`: 120 seconds in an
-audit, 1800 seconds in the daily cron job, so a blocking chkdirs can no
+audit, 1800 seconds in the cron script, so a blocking chkdirs can no
 longer hang an audit or the cron scan. harden runs no chkrootkit since
 issue #151, and a quick audit (`--quick`) leaves it out.
 
 To run only specific checks instead of the full sweep, call chkrootkit
 with the check names (see `chkrootkit -h`), or run rkhunter with
 `--enable <tests> --disable <tests>`.
+
+---
+
+### I set a mail recipient and get no mail
+
+Setting a mail recipient sends no mail by itself. The setting
+`mail.recipient` (Settings, System tab, "Mail recipient" in the GUI) is
+written as `CHKROOTKIT_MAIL_TO` into `/etc/linux-setup/security.env`, by
+the GUI when you save and by `harden`. The only file that reads it is the
+cron script `etc/cron.daily/chkrootkit.sh`, and linux-setup does not install
+that script. Apart from that script, nothing in linux-setup sends mail: the
+daily check (`security-check.timer`) sends none. `make chkrootkit` runs the
+script once from the checkout.
+
+The script runs chkrootkit for at most 1800 seconds. When
+`CHKROOTKIT_MAIL_TO` is set and a `mail` command is found, it pipes the
+output to `/usr/bin/mail`; otherwise it discards the output.
+
+To get the chkrootkit output by mail every day, install the script by hand,
+from the checkout:
+
+```bash
+sudo install -m 0755 -o root -g root etc/cron.daily/chkrootkit.sh /etc/cron.daily/linux-setup-chkrootkit
+```
+
+It needs:
+
+- a cron daemon that runs `/etc/cron.daily` (cron or anacron);
+- `mail` at `/usr/bin/mail`, and a mail transfer agent that delivers to the
+  address; on Debian and Ubuntu `harden` installs `mailutils`, which
+  provides `mail`, and `scripts/install-mailutils.sh` installs a `mail`
+  program;
+- chkrootkit at `/usr/sbin/chkrootkit` (`scripts/install-chkrootkit.sh`).
+
+The name has no `.sh`: on Debian and Ubuntu, cron and anacron run
+`/etc/cron.daily` with `run-parts`, which skips a file whose name holds a
+dot (run-parts(8)), and `/etc/cron.daily/chkrootkit` may already belong to
+the distribution's chkrootkit package. To stop the mail, delete
+`/etc/cron.daily/linux-setup-chkrootkit`.
+
+---
+
+### Falco alerts in the report (`falco.alerts`)
+
+The finding `falco.alerts` says that Falco raised alerts of priority warning
+or above in the period the check looks back on; what it reads and how is in
+[Audit & Reporting](Audit-&-Reporting.md#falco-alerts). Nothing fixes it
+automatically.
+
+**List the alerts** with the command in the finding's solution (GUI:
+Details; JSON: `.solution`), for example:
+
+```bash
+sudo journalctl --unit=falco-modern-bpf.service --since="2026-12-23 06:50:00 UTC" --priority=warning
+```
+
+Each line names the time, the priority and what Falco saw. An alert you can
+explain (your own admin work, a package update) still counts until it is
+older than the period; one you cannot explain is the reason to look at the
+process, its parent and the files it touched.
+
+**The detail names no rule:** Falco writes its alerts as text by default,
+and the text does not carry the rule's name. With `json_output: true` in
+Falco's configuration (`/etc/falco/falco.yaml`, or a file in
+`/etc/falco/config.d`, which Falco 0.45.2 reads through `config_files`) the
+alerts are JSON and the finding names the three rules that fired most.
+linux-setup does not change this setting; note that `json_output` also turns
+Falco's rule loading and validation results into JSON.
+
+**The title says "at least":** the check reads at most the newest 10000
+journal entries of the period, and counts the alerts among them.
+
+**No finding although Falco raised alerts:** the check reads nothing when
+the profile does not expect Falco, no Falco unit runs, or the journal cannot
+be read (the run prints "could not be read"). Run as another user than root,
+the journal may hide Falco's messages.
 
 ---
 
