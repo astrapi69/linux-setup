@@ -83,6 +83,9 @@ bash scripts/linux-setup-ui.sh
 * **Services** — manage systemd units
 * **Logs** — quick viewers for Falco/Fail2ban/Auditd and the daily security report
 * **Falco-Val** — validate local Falco rules
+* **Fix**: offers the findings of the last run (the CLI's `latest`, read as root) that have an automatic fix (see Fixable findings in the CLI & Script Reference); for the picked one it shows what the fix changes, the text the CLI shows before its fix, asks, and has the CLI apply it as root through sudo (`linux-setup fix <id> --yes`)
+* **AIDE**: after a yes, runs `check-aide.sh` as root through sudo, as the GUI's AIDE Check does, and shows how it ended, what the script said (that AIDE is not installed, for one) and its findings (without a baseline: AIDE's own message)
+* **Rollback** and **Restore**: list the config backups, and restore one onto the file it was taken from, through `rollback.sh` as root through sudo; what `rollback.sh` refuses is shown as refused (see Rollback & Recovery)
 
 ---
 

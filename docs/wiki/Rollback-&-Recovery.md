@@ -95,7 +95,10 @@ before they change one of the files in the first table (issue #70);
 you do not need to create them yourself.
 In the GUI, the Backups browser shows the full path, lets you inspect
 the backup content ("Show Details" in the restore confirmation) and
-restores with consent.
+restores with consent. In the TUI, `rollback` lists the backups and
+`restore` offers each backup of the list with the file it goes back to,
+asks, and restores it; both run `rollback.sh` as root through sudo, since
+the backup directory is root's alone (mode 0700).
 
 ```bash
 sudo bash scripts/rollback.sh --list
@@ -112,7 +115,8 @@ A restore copies a backup back onto the file it was taken from, and
 nothing else. Give the backup by its name as `--list` prints it (a file
 directly in `/var/backups/linux-setup/`, not a link) and as the target the
 file from the table above that the backup was taken of. `linux-setup
-rollback restore BACKUP TARGET` and the GUI take the same arguments. Any
+rollback restore BACKUP TARGET`, the GUI and the TUI's `restore` take the
+same arguments; the TUI shows a refusal as refused. Any
 other backup or target (a path as the backup, a file not in the table, the
 backup of another file, a target that is a link) is refused: nothing is
 copied, one line on stderr says why, and the command exits with 2.
