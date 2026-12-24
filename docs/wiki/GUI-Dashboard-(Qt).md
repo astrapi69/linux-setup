@@ -55,8 +55,15 @@ the quick audit. Nothing is changed.
 Snapshot analysis of running processes (`ProcessCheck`): executables in
 world-writable dirs, deleted executables, unowned binaries, shells
 spawned by daemons, root processes outside system dirs, unexpected
-listeners. Honors the process allowlist and expected listeners from
-Settings. Findings are **informational** (Details, no Apply Fix).
+listeners, control characters in a process name or executable path.
+Honors the process allowlist and expected listeners from Settings: a
+path matches that executable exactly; a name stands for the program of
+that file name installed in a directory only root can write (the process
+name must be the executable's file name, its first 15 bytes). For
+anything else, a script run by an interpreter or a program that runs
+under another name than its file, give the executable's path. Names and
+paths in the findings are shown escaped (`\t`, `\n`, `\xNN`). Findings
+are **informational** (Details, no Apply Fix).
 
 ### AIDE Check
 File integrity check (`AideCheck` → `check-aide.sh`): compares the
@@ -156,8 +163,8 @@ require explicit confirmation, then polkit (`SetSettings`), and are
 | Automatic security updates | bool | on | writes `/etc/apt/apt.conf.d/20auto-upgrades` (1/0) |
 | Timer schedule | daily-07:00 / weekly-sun-03:00 | daily-07:00 | systemd drop-in override for security-check.timer |
 | Mail recipient | empty or one e-mail address | empty | `CHKROOTKIT_MAIL_TO` in `/etc/linux-setup/security.env` |
-| Process allowlist | list of paths/comms | [] | merged into verify-processes.sh allowlist |
-| Expected listeners | list of comms | [] | merged into the expected listener set |
+| Process allowlist | list of paths/comms | [] | merged into verify-processes.sh allowlist; a comm holds only for the executable of that file name in a root-only directory |
+| Expected listeners | list of comms | [] | merged into the expected listener set; holds only for the executable of that file name in a root-only directory |
 
 The mail recipient is empty (no mail) or one e-mail address: ASCII letters,
 digits, `.`, `_`, `+` and `-` before exactly one `@` (the first a letter or
