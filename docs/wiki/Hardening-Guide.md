@@ -33,6 +33,7 @@ runs no scanner; see [What harden skips, and what always runs fresh](#what-harde
 - PermitRootLogin no, PasswordAuthentication no, MaxAuthTries 3, modern Ciphers/MACs/Kex
 - Validated with `sshd -t` before reload; removed again on validation failure
 - Password login and root login over SSH end with it (`PermitRootLogin no` keeps root out with a key too, sshd_config(5)): key login as a user other than root must work before harden runs. The preview (`plan`) says so in a note on the drop-in's entry.
+- Keyboard-interactive login is a second way to log in with a password: with `UsePAM yes`, sshd asks PAM, and PAM usually asks for the account's password, even with `PasswordAuthentication no` (sshd_config(5) says to disable one of the two). The drop-in leaves `KbdInteractiveAuthentication` as it is. When `sshd -T` shows `kbdinteractiveauthentication yes` together with `usepam yes`, the check reports `ssh.kbd_interactive_with_pam` (medium). It has no automatic fix: set `KbdInteractiveAuthentication no` where sshd reads it first (the files in `/etc/ssh/sshd_config.d/` come before `/etc/ssh/sshd_config` on Debian and Ubuntu, and sshd takes the first value it reads), run `sudo sshd -t`, reload sshd and confirm with `sudo sshd -T`. Ubuntu's shipped `/etc/ssh/sshd_config` sets it to no.
 
 ## 📦 Automatic security updates
 - `unattended-upgrades` + `apt-listchanges` installed and enabled via `/etc/apt/apt.conf.d/20auto-upgrades`

@@ -331,6 +331,7 @@ echo
 # ---------- SSH baseline (issue #66) ----------
 echo "== Checking SSH baseline =="
 ssh_deviations=()
+ssh_kbd_interactive_with_pam=0
 if command -v sshd >/dev/null 2>&1; then
   SSHD_EFFECTIVE="$(sshd -T 2>/dev/null || true)"
   if [[ -n "$SSHD_EFFECTIVE" ]]; then
@@ -346,6 +347,17 @@ if command -v sshd >/dev/null 2>&1; then
     done
     if ((${#ssh_deviations[@]} == 0)); then
       ok "SSH baseline matches (sshd -T)"
+    fi
+    # With UsePAM yes, keyboard-interactive authentication asks PAM, which
+    # usually asks for the password: password login stays possible with
+    # PasswordAuthentication no, and sshd_config(5) says to disable one of
+    # the two. sshd -T prints usepam only when sshd was built with PAM.
+    # A finding only, no fix (the maintainer's decision).
+    kbd_interactive="$(printf '%s\n' "$SSHD_EFFECTIVE" | awk '$1 == "kbdinteractiveauthentication" {print $2; exit}')"
+    use_pam="$(printf '%s\n' "$SSHD_EFFECTIVE" | awk '$1 == "usepam" {print $2; exit}')"
+    if [[ "$kbd_interactive" == "yes" && "$use_pam" == "yes" ]]; then
+      ssh_kbd_interactive_with_pam=1
+      err "sshd kbdinteractiveauthentication=yes with usepam=yes: password login through PAM stays possible (set KbdInteractiveAuthentication no)"
     fi
   else
     warn "sshd -T produced no output; skipping SSH baseline check"
@@ -523,6 +535,7 @@ write_list "$TMPDIR/usbguard_findings.txt" "${usbguard_findings[@]}"
 printf '%s' "$falco_rules_validation" > "$TMPDIR/falco_val.txt"
 printf '%s' "$aide_missing_db" > "$TMPDIR/aide_missing_db.txt"
 printf '%s' "$firewall_inactive" > "$TMPDIR/firewall_inactive.txt"
+printf '%s' "$ssh_kbd_interactive_with_pam" > "$TMPDIR/ssh_kbd_interactive_with_pam.txt"
 printf '%s' "$AIDE_REPORT" > "$TMPDIR/aide_report_path.txt"
 printf '%s' "$COMPLIANCE_REPORT" > "$TMPDIR/compliance_report_path.txt"
 printf '%s' "$install_cmd"            > "$TMPDIR/install_cmd.txt"
@@ -757,7 +770,25 @@ doc = {
     for line in read_list("ssh_deviations.txt")
     for parts in [line.split("\t")]
     if len(parts) == 3
-  ] + [
+  ] + ([
+    # Keyboard-interactive login with PAM: a finding without a fix.
+    {
+      "id": "ssh.kbd_interactive_with_pam",
+      "title": ("sshd allows password login through PAM: kbdinteractiveauthentication=yes "
+                "with usepam=yes (expected kbdinteractiveauthentication no)"),
+      "detail": ("With UsePAM yes, keyboard-interactive authentication asks PAM, and PAM "
+                 "usually asks for the account's password, so a password login over SSH "
+                 "stays possible even with PasswordAuthentication no (sshd_config(5)). "
+                 "Set KbdInteractiveAuthentication no in the sshd configuration: sshd takes "
+                 "the first value it reads, and on Debian and Ubuntu the files in "
+                 "/etc/ssh/sshd_config.d/ are read before /etc/ssh/sshd_config. Then run "
+                 "sudo sshd -t, reload sshd and confirm with sudo sshd -T. Ubuntu's shipped "
+                 "/etc/ssh/sshd_config sets KbdInteractiveAuthentication no."),
+      "severity": "medium",
+      "status": "unfixed",
+      "source": "ssh",
+    }
+  ] if read_str("ssh_kbd_interactive_with_pam.txt") == "1" else []) + [
     {
       "id": f"updates.{parts[0]}",
       "title": f"{parts[0]}={parts[1]} (expected {parts[2]})",
@@ -852,7 +883,7 @@ fi
 
 # ---------- Exit code ----------
 rc=0
-if ((${#missing_pkgs[@]})) || ((${#services_stopped[@]})) || ((${#sysctl_deviations[@]})) || ((${#ssh_deviations[@]})) || ((${#updates_deviations[@]})) || ((aide_missing_db)) || ((${#apparmor_findings[@]})) || ((${#usbguard_findings[@]})) || ((firewall_inactive)) || ((falco_alerts)); then
+if ((${#missing_pkgs[@]})) || ((${#services_stopped[@]})) || ((${#sysctl_deviations[@]})) || ((${#ssh_deviations[@]})) || ((ssh_kbd_interactive_with_pam)) || ((${#updates_deviations[@]})) || ((aide_missing_db)) || ((${#apparmor_findings[@]})) || ((${#usbguard_findings[@]})) || ((firewall_inactive)) || ((falco_alerts)); then
   rc=1
 fi
 exit "$rc"
