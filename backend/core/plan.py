@@ -7,7 +7,7 @@ such as "conditional" or "not-run" describes what harden will do), and
 the model does not keep a closed list of them.
 
 When the plan cannot be made, the backend returns an error document
-instead (backend/linux_setup_backend.py run_plan).
+instead (backend/services.py run_plan).
 """
 
 PLAN_MODE = "plan"

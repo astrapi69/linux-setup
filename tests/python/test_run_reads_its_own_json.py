@@ -25,7 +25,8 @@ import types
 
 import pytest
 
-from backend import linux_setup_backend as backend
+from backend import services as backend
+from backend.storage import reports as report_store, runs as run_files, state as state_store
 
 # The second every run of these tests starts in, on the backend's clock.
 NOW = datetime.datetime(2026, 1, 1, 12, 0, 0)
@@ -111,14 +112,14 @@ class Runs:
 def runs(tmp_path, monkeypatch):
     log_dir = tmp_path / "log"
     log_dir.mkdir()
-    monkeypatch.setattr(backend, "LOG_BASE", str(log_dir))
-    monkeypatch.setattr(backend, "REPORT_DIR", str(tmp_path / "reports"))
-    monkeypatch.setattr(backend, "STATE_DIR", str(tmp_path / "state"))
+    monkeypatch.setattr(run_files, "LOG_BASE", str(log_dir))
+    monkeypatch.setattr(report_store, "REPORT_DIR", str(tmp_path / "reports"))
+    monkeypatch.setattr(state_store, "STATE_DIR", str(tmp_path / "state"))
     clock = types.SimpleNamespace(**vars(datetime))
     clock.datetime = _Clock
-    monkeypatch.setattr(backend, "datetime", clock)
+    monkeypatch.setattr(run_files, "datetime", clock)
 
-    fake_backend = tmp_path / "backend" / "linux_setup_backend.py"
+    fake_backend = tmp_path / "backend" / "services.py"
     fake_backend.parent.mkdir(parents=True)
     fake_backend.write_text("", encoding="utf-8")
     script = tmp_path / "scripts" / "provision-security.sh"

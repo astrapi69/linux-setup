@@ -8,8 +8,9 @@ move, with the same messages: the store raises them, and the daemon
 
 import pytest
 
-from backend import settings
+from backend import services
 from backend.core import settings_schema
+from backend.storage import settings
 from backend.validation import settings as mail_rule
 from backend.validation.settings import setting_problems
 
@@ -77,7 +78,10 @@ def test_the_store_uses_the_schemas_and_defaults_of_backend_core():
 
 
 def test_the_mail_address_rule_the_backend_uses_is_the_checks():
-    # linux_setup_backend writes the recipient through settings.is_mail_address
-    # and settings.MAIL_ADDRESS_ERROR; both are the check's own.
+    # The services write the recipient through is_mail_address and
+    # MAIL_ADDRESS_ERROR (apply_system_setting), and the store module keeps
+    # both names; all are the check's own.
+    assert services.is_mail_address is mail_rule.is_mail_address
+    assert services.MAIL_ADDRESS_ERROR is mail_rule.MAIL_ADDRESS_ERROR
     assert settings.is_mail_address is mail_rule.is_mail_address
     assert settings.MAIL_ADDRESS_ERROR is mail_rule.MAIL_ADDRESS_ERROR

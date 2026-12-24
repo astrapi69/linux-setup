@@ -660,6 +660,70 @@ record_aide_renewal() {
   fi
 }
 
+# code_tree_file <relative path> [<name pattern>...]: whether a file of a
+# code tree is installed: its name matches one of the patterns, or no
+# pattern is given.
+code_tree_file() {
+  local name="${1##*/}" pattern
+  shift
+  (($# > 0)) || return 0
+  for pattern in "$@"; do
+    case "$name" in
+      $pattern) return 0 ;;
+    esac
+  done
+  return 1
+}
+
+# code_tree_keeps <source> <destination> <relative path> [<name pattern>...]:
+# whether an entry of the installed tree <destination> stays: a directory
+# <source> has, or a regular file <source> has and installs. Nothing below
+# a byte-code cache and no link stays.
+code_tree_keeps() {
+  local src="$1" dst="$2" rel="$3"
+  shift 3
+  case "/$rel/" in
+    */__pycache__/*) return 1 ;;
+  esac
+  if [[ -d "$dst/$rel" && ! -L "$dst/$rel" ]]; then
+    [[ -d "$src/$rel" && ! -L "$src/$rel" ]]
+  else
+    [[ -f "$dst/$rel" && ! -L "$dst/$rel" && -f "$src/$rel" && ! -L "$src/$rel" ]] &&
+      code_tree_file "$rel" "$@"
+  fi
+}
+
+# install_code_tree <source> <destination> [<name pattern>...]: install the
+# python tree <source> at <destination> as the checkout has it (issue
+# #146): every directory and every file whose name matches a pattern (every
+# file when none is given), root-owned, directories 0755 and files 0644,
+# without the byte-code caches a python run leaves. What <destination>
+# holds beyond that is removed first: a module the checkout renamed or no
+# longer has, a byte-code cache, a link. So an installation that is updated
+# does not keep a module of an earlier layout beside the current one.
+install_code_tree() {
+  local src="$1" dst="$2" rel
+  shift 2
+  # Without its source the installed tree stays as it is.
+  [[ -d "$src" ]] || die "No code tree at $src to install at $dst"
+  install -d -m 0755 -o root -g root "$dst"
+  (cd "$dst" && find . -mindepth 1 -depth -print0) |
+    while IFS= read -r -d '' rel; do
+      rel="${rel#./}"
+      code_tree_keeps "$src" "$dst" "$rel" "$@" || rm -rf -- "${dst:?}/$rel"
+    done
+  (cd "$src" && find . -mindepth 1 -name __pycache__ -prune -o -type d -print0) |
+    while IFS= read -r -d '' rel; do
+      install -d -m 0755 -o root -g root "$dst/${rel#./}"
+    done
+  (cd "$src" && find . -name __pycache__ -prune -o -type f -print0) |
+    while IFS= read -r -d '' rel; do
+      rel="${rel#./}"
+      code_tree_file "$rel" "$@" || continue
+      install -m 0644 -o root -g root "$src/$rel" "$dst/$rel"
+    done
+}
+
 # --- provisioning: only harden changes the system; audit is read-only
 if [[ "$MODE" == "harden" ]]; then
   log "Installing packages…"
@@ -868,25 +932,17 @@ EOF
     log "Running from the installed tree $LS_BASE: its files stay as installed"
   else
     # The backend is a package tree (issue #146): every directory, python
-    # file and interface XML below backend/, root-owned, without the
-    # byte-code caches a python run leaves in the checkout.
-    (cd "${REPO_ROOT}/backend" && find . -name __pycache__ -prune -o -type d -print0) |
-      while IFS= read -r -d '' ls_dir; do
-        install -d -m 0755 -o root -g root "$LS_BASE/backend/${ls_dir#./}"
-      done
-    (cd "${REPO_ROOT}/backend" && find . -name __pycache__ -prune -o -type f \( -name '*.py' -o -name '*.xml' \) -print0) |
-      while IFS= read -r -d '' ls_file; do
-        install -m 0644 -o root -g root "${REPO_ROOT}/backend/$ls_file" "$LS_BASE/backend/${ls_file#./}"
-      done
+    # file and interface XML below backend/, as the checkout has them.
+    install_code_tree "${REPO_ROOT}/backend" "$LS_BASE/backend" '*.py' '*.xml'
     # Full scripts + security trees: the installed backend resolves them
     # relative to its own location (issue #120).
     install -d -m 0755 -o root -g root "$LS_BASE/scripts" "$LS_BASE/security"
     cp -a "${REPO_ROOT}/scripts/." "$LS_BASE/scripts/"
     cp -a "${REPO_ROOT}/security/." "$LS_BASE/security/"
-    # gui/ completes the self-contained tree (issue #125). The CLI no
-    # longer imports it: its texts are backend/core's (issue #146).
-    install -d -m 0755 -o root -g root "$LS_BASE/gui"
-    cp -a "${REPO_ROOT}/gui/." "$LS_BASE/gui/"
+    # gui/ completes the self-contained tree (issue #125), every file as the
+    # checkout has it. The CLI no longer imports it: its texts are
+    # backend/core's (issue #146).
+    install_code_tree "${REPO_ROOT}/gui" "$LS_BASE/gui"
     # What this script installs from below its repository root besides
     # those trees: the polkit policy and the bus configuration (packaging/)
     # and the logrotate entry. A harden started from the installed tree

@@ -22,9 +22,9 @@ import pytest
 from dbus_next.errors import DBusError
 
 from backend import auth
-from backend import linux_setup_backend as backend
+from backend import services as backend
 from backend import linux_setupd
-from backend import settings
+from backend.storage import settings
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 

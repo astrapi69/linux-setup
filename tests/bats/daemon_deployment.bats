@@ -108,6 +108,37 @@ tracked_backend_files() {
   [ -z "$output" ]
 }
 
+@test "harden over an installed backend leaves the tree the checkout has" {
+  [ -n "${GITHUB_ACTIONS:-}" ] || skip "runs as root, only on the CI runner"
+  local base=/usr/local/lib/linux-setup/backend
+  run_harden
+  [ "$status" -eq 0 ]
+  # What an earlier harden left that the checkout no longer has: a module,
+  # a sub-package and the byte-code cache a run of the daemon writes; and
+  # the two modules of the layout before issue #146, which became
+  # services.py and storage/settings.py.
+  sudo mkdir -p "$base/retired_pkg" "$base/__pycache__"
+  sudo touch "$base/retired_module.py" "$base/retired_pkg/__init__.py" \
+    "$base/__pycache__/retired_module.cpython-312.pyc" \
+    "$base/linux_setup_backend.py" "$base/settings.py"
+  run_harden
+  [ "$status" -eq 0 ]
+  # Every tracked file is installed as the checkout has it.
+  local file
+  while IFS= read -r file; do
+    cmp "$REPO_ROOT/backend/$file" "$base/$file"
+  done < <(tracked_backend_files)
+  # What the checkout no longer has is removed: the installed files are the
+  # tracked ones, and no directory is left without its files.
+  local installed
+  installed="$(cd "$base" && find . -type f | sed 's|^\./||' | sort)"
+  [ "$installed" = "$(tracked_backend_files)" ]
+  [ ! -e "$base/linux_setup_backend.py" ]
+  [ ! -e "$base/settings.py" ]
+  [ ! -e "$base/retired_pkg" ]
+  [ ! -e "$base/__pycache__" ]
+}
+
 @test "harden creates the daemon venv and enables the service" {
   run_harden
   [ "$status" -eq 0 ]

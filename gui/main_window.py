@@ -290,7 +290,7 @@ class MainWindow(QtWidgets.QWidget):
     def _default_profile(self):
         # Use the configured default profile (issue #78, settings #88).
         try:
-            from backend import settings
+            from backend.storage import settings
 
             return settings.user_store().get("profile.default")
         except Exception:
