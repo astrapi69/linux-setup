@@ -313,7 +313,8 @@ def apply_system_setting(key, value):
     # process.allowlist / listeners.expected: read live by verify-processes.sh
 
 
-def run_provision(mode: str, profile: str = "", quick: bool=False, extra_env=None):
+def run_provision(mode: str, profile: str = "", quick: bool=False, extra_env=None,
+                  on_log=None):
     """
     Calls scripts/provision-security.sh with proper flags.
     Returns (ok, meta_dict)
@@ -321,6 +322,11 @@ def run_provision(mode: str, profile: str = "", quick: bool=False, extra_env=Non
     In fix mode `profile` is the fix id. In every other mode it is a
     profile name, or "" for the script's default; anything else raises
     ValueError before anything runs (check_profile_name).
+
+    on_log, when given, is called with the path of the run's log once the
+    log exists and before the script starts, so that the caller can read
+    the output while the script writes it (the daemon's RunOutput, issue
+    #221). It is called in the thread run_provision runs in.
     """
     if mode != "fix" and profile:
         check_profile_name(profile)
@@ -359,6 +365,8 @@ def run_provision(mode: str, profile: str = "", quick: bool=False, extra_env=Non
     log_file = lf.name
     env["LS_RUN_STAMP"] = stamp
     with lf:
+        if on_log is not None:
+            on_log(log_file)
         proc = subprocess.run(cmd, stdout=lf, stderr=subprocess.STDOUT, env=env,
                               timeout=int(os.environ.get("LS_PROVISION_TIMEOUT", "1800")))
 
