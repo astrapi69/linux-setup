@@ -324,20 +324,78 @@ record_earlier_layout() {
 # only as root that ends the access. So harden applies it only when
 # check-ssh-key-login.sh says that the invoking user (REPORT_USER, else
 # root) can log in over SSH with a key, and otherwise leaves SSH exactly as
-# it is: no drop-in written or removed, no reload.
+# it is: no drop-in written or removed, no reload. A drop-in of an earlier
+# run stays in place and in force then, and the plan and the finding say so.
 SSH_DROPIN_SRC="${CFG_DIR}/ssh/00-linux-setup.conf"
 SSH_DROPIN_DST=/etc/ssh/sshd_config.d/00-linux-setup.conf
 SSH_BASELINE_NOTE="Switches off password login and root login over SSH (PasswordAuthentication no, PermitRootLogin no). Key login as a user other than root must work before applying: on a machine reached over SSH only with a password or only as root, applying ends that access."
+SSH_DROPIN_KEPT_NOTE="The drop-in ${SSH_DROPIN_DST} of an earlier run stays in place and in force; harden does not remove it."
 SSH_KEY_LOGIN_LINE=""
+# Seconds the check may take, each time it is asked (LS_SSH_KEY_LOGIN_TIME_LIMIT,
+# 1 to 9999, default 60).
+SSH_KEY_LOGIN_TIME_LIMIT="${LS_SSH_KEY_LOGIN_TIME_LIMIT:-60}"
+if [[ ! "$SSH_KEY_LOGIN_TIME_LIMIT" =~ ^[1-9][0-9]{0,3}$ ]]; then
+  SSH_KEY_LOGIN_TIME_LIMIT=60
+fi
+
+# kill_session <sid>: ends every process of session <sid> with SIGKILL.
+# The check runs in a session of its own; a process group is not enough,
+# because the check's own timeout puts the reading of the key files in a
+# process group of its own (timeout(1) without --foreground). Repeats until
+# a pass finds no process, at most ten times.
+kill_session() {
+  local sid="$1" stat pid rest found pass
+  local -a fields
+  for pass in 1 2 3 4 5 6 7 8 9 10; do
+    found=0
+    for stat in /proc/[0-9]*/stat; do
+      pid="${stat#/proc/}"
+      pid="${pid%/stat}"
+      rest=""
+      { read -r rest <"$stat"; } 2>/dev/null || true
+      # The fields after the command name in parentheses: state, ppid,
+      # pgrp, session (proc(5)).
+      rest="${rest##*) }"
+      read -ra fields <<<"$rest"
+      if [[ "${fields[3]:-}" == "$sid" ]]; then
+        kill -KILL "$pid" 2>/dev/null || true
+        found=1
+      fi
+    done
+    if ((found == 0)); then
+      return 0
+    fi
+  done
+  warn "processes of the key login check (session $sid) were still there after ${pass} passes"
+}
 
 # Ask check-ssh-key-login.sh whether the invoking user can log in over SSH
-# with a key. Leaves its line (yes, no or cannot tell, and why) in
-# SSH_KEY_LOGIN_LINE and succeeds only on yes.
+# with a key, within SSH_KEY_LOGIN_TIME_LIMIT seconds. Leaves its line (yes,
+# no or cannot tell, and why) in SSH_KEY_LOGIN_LINE and succeeds only on
+# yes. The check runs in a session of its own (setsid), which prints its
+# session id first; when the time limit strikes, the answer is "cannot
+# tell" and no process of that session is left.
 ssh_key_login_check() {
-  local rc=0
-  SSH_KEY_LOGIN_LINE="$(bash "${SCRIPT_DIR}/check-ssh-key-login.sh" ${REPORT_USER:+"$REPORT_USER"})" || rc=$?
-  SSH_KEY_LOGIN_LINE="${SSH_KEY_LOGIN_LINE%%$'\n'*}"
+  local rc=0 out sid
+  out="$(setsid -w bash -c 'printf "%s\n" "$$" && exec timeout -k 5 "$@"' check-ssh-key-login \
+    "$SSH_KEY_LOGIN_TIME_LIMIT" bash "${SCRIPT_DIR}/check-ssh-key-login.sh" \
+    ${REPORT_USER:+"$REPORT_USER"} </dev/null)" || rc=$?
+  sid="${out%%$'\n'*}"
+  if [[ "$out" == *$'\n'* ]]; then
+    out="${out#*$'\n'}"
+  else
+    out=""
+  fi
+  if [[ "$rc" -eq 124 || "$rc" -eq 137 ]]; then
+    if [[ "$sid" =~ ^[1-9][0-9]*$ ]]; then
+      kill_session "$sid"
+    fi
+    SSH_KEY_LOGIN_LINE="cannot tell: check-ssh-key-login.sh did not answer within ${SSH_KEY_LOGIN_TIME_LIMIT} s"
+    return 1
+  fi
+  SSH_KEY_LOGIN_LINE="${out%%$'\n'*}"
   SSH_KEY_LOGIN_LINE="${SSH_KEY_LOGIN_LINE//$'\t'/ }"
+  SSH_KEY_LOGIN_LINE="${SSH_KEY_LOGIN_LINE//[[:cntrl:]]/?}"
   if [[ -z "$SSH_KEY_LOGIN_LINE" ]]; then
     SSH_KEY_LOGIN_LINE="cannot tell: check-ssh-key-login.sh answered nothing (exit $rc)"
   fi
@@ -362,7 +420,7 @@ ssh_key_login_advice() {
 # The finding of a harden run that left SSH as it was because key login
 # over SSH is not confirmed; $1 is its title.
 ssh_baseline_not_applied_finding() {
-  jq -n -c --arg title "$1" '{id: "ssh.baseline_not_applied", title: $title, severity: "high", status: "unfixed", source: "ssh", detail: "The SSH baseline switches off password login and root login over SSH (PasswordAuthentication no, PermitRootLogin no). harden applies it only when scripts/check-ssh-key-login.sh confirms that the invoking user can log in over SSH with a key, so that applying it cannot end SSH access; this run wrote no drop-in, removed none and did not reload sshd."}'
+  jq -n -c --arg title "$1" '{id: "ssh.baseline_not_applied", title: $title, severity: "high", status: "unfixed", source: "ssh", detail: "The SSH baseline switches off password login and root login over SSH (PasswordAuthentication no, PermitRootLogin no). harden applies it only when scripts/check-ssh-key-login.sh confirms that the invoking user can log in over SSH with a key. This run did not confirm it, so harden did not apply the baseline: it wrote no drop-in, removed none and did not reload sshd. The separate fix for ssh.password_auth_enabled still switches password login off without this check when it is applied."}'
 }
 
 # --- plan mode (issue #86): read-only preview of what harden would do.
@@ -433,8 +491,12 @@ if [[ "$MODE" == "plan" ]]; then
       plan_config "$SSH_DROPIN_SRC" "$SSH_DROPIN_DST" \
         "${SSH_BASELINE_NOTE} Checked for this preview: ${SSH_KEY_LOGIN_LINE#yes: }."
     else
+      ssh_kept_note=""
+      if [[ -e "$SSH_DROPIN_DST" ]]; then
+        ssh_kept_note=" ${SSH_DROPIN_KEPT_NOTE}"
+      fi
       plan_add config "$SSH_DROPIN_DST" unchanged "$SSH_DROPIN_SRC" \
-        "Not applied: harden leaves SSH as it is, because $(ssh_key_login_reason). The SSH baseline switches off password login and root login over SSH, so applying it could end SSH access. $(ssh_key_login_advice)"
+        "Not applied: harden leaves SSH as it is, because $(ssh_key_login_reason). The SSH baseline switches off password login and root login over SSH, so applying it could end SSH access. $(ssh_key_login_advice)${ssh_kept_note}"
     fi
   fi
   if [[ "$ENABLE_FALCO" == "true" ]]; then
@@ -840,9 +902,13 @@ EOF
         if [[ "$SSH_BASELINE_START" == "keep" ]]; then
           SSH_KEY_LOGIN_LINE="$SSH_KEY_LOGIN_START"
         fi
+        ssh_kept_note=""
+        if [[ -e "$SSH_DROPIN_DST" ]]; then
+          ssh_kept_note=" ${SSH_DROPIN_KEPT_NOTE}"
+        fi
         warn "SSH baseline not applied, SSH left as it was: $(ssh_key_login_reason)"
         json_append "findings" "$(ssh_baseline_not_applied_finding \
-          "SSH baseline not applied, SSH left as it was: $(ssh_key_login_reason). $(ssh_key_login_advice)")"
+          "SSH baseline not applied, SSH left as it was: $(ssh_key_login_reason). $(ssh_key_login_advice)${ssh_kept_note}")"
       fi
       ;;
   esac

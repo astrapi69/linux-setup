@@ -1,24 +1,30 @@
 """scripts/check-ssh-key-login.sh: can a user log in over SSH with a key?
 
 harden applies the SSH baseline (PasswordAuthentication no, PermitRootLogin
-no) only when this script says yes for the invoking user; in doubt it says
-no or cannot tell, and harden leaves SSH as it is. What counts follows
-OpenSSH 10.2p1: sshd(8) (AUTHORIZED_KEYS FILE FORMAT), sshd_config(5) and
-its sources auth.c (allowed_user, expand_authorized_keys), auth2-pubkey.c,
-auth2-pubkeyfile.c and misc.c (safe_path).
+no) only when this script says yes for the invoking user. The script says
+yes only in the plain case and "cannot tell" for what it does not evaluate,
+and harden leaves SSH as it is then. What counts follows OpenSSH 10.2p1:
+sshd(8) (AUTHORIZED_KEYS FILE FORMAT), sshd_config(5) and its sources auth.c
+(allowed_user, expand_authorized_keys), auth2-pubkey.c, auth2-pubkeyfile.c,
+misc.c (safe_path) and servconf.c (match_cfg_line).
 
 The tests run the script as it is, as the user who runs the tests, with two
 stand-ins first in PATH: sshd, whose -T prints the effective configuration
 of tests/bats/fixtures/sshd-T-key-login.txt or a variation of it, and
-getent, which answers for accounts whose home is a temporary directory. The
-keys are made at test time with ssh-keygen.
+getent, which answers for accounts whose home is a temporary directory.
+LS_SSHD_CONFIG names an sshd_config below the temporary directory, for the
+Match and Include lines the script reads itself. The keys are made at test
+time with ssh-keygen. tests/bats/ssh_key_login.bats runs the script as root
+for another account, which these tests cannot do.
 """
 
+import base64
 import grp
 import os
 import pwd
 import shutil
 import subprocess
+import time
 from pathlib import Path
 
 import pytest
@@ -65,23 +71,41 @@ def _fixture():
     return config
 
 
+def _ssh_string(data):
+    """A string in the SSH wire format: its length, then its bytes."""
+    return len(data).to_bytes(4, "big") + data
+
+
 @pytest.fixture(scope="module")
 def keys(tmp_path_factory):
-    """Public keys made for these tests: type -> the line of its .pub file."""
+    """Public key lines made for these tests: name -> line.
+
+    ed25519 and rsa (2048 bits) are made by ssh-keygen; certificate is the
+    certificate of the ed25519 key, signed by a CA made here; sk is a
+    security key line (sk-ssh-ed25519@openssh.com) written out in the wire
+    format, since making one needs the hardware."""
     assert shutil.which("ssh-keygen"), "ssh-keygen is needed to make the test keys"
     where = tmp_path_factory.mktemp("keys")
     made = {}
-    for kind, extra in (("ed25519", []), ("rsa", ["-b", "2048"])):
+    for kind, extra in (("ed25519", []), ("rsa", ["-b", "2048"]), ("ca", [])):
         path = where / f"id_{kind}"
-        subprocess.run(["ssh-keygen", "-q", "-t", kind, *extra, "-N", "", "-C", f"test-{kind}",
+        key_type = "ed25519" if kind == "ca" else kind
+        subprocess.run(["ssh-keygen", "-q", "-t", key_type, *extra, "-N", "", "-C", f"test-{kind}",
                         "-f", str(path)], check=True, timeout=120)
         made[kind] = Path(f"{path}.pub").read_text(encoding="utf-8").strip()
+    subprocess.run(["ssh-keygen", "-q", "-s", str(where / "id_ca"), "-I", "test-certificate",
+                    "-n", USER, str(where / "id_ed25519.pub")], check=True, timeout=120)
+    made["certificate"] = (where / "id_ed25519-cert.pub").read_text(encoding="utf-8").strip()
+    blob = (_ssh_string(b"sk-ssh-ed25519@openssh.com") + _ssh_string(bytes(range(32)))
+            + _ssh_string(b"ssh:"))
+    made["sk"] = f"sk-ssh-ed25519@openssh.com {base64.b64encode(blob).decode()} test-sk"
     return made
 
 
 class Machine:
     """The machine as the script sees it: the accounts getent knows, the
-    configuration sshd -T prints, and homes below tmp_path."""
+    configuration sshd -T prints, the sshd_config the script reads for Match
+    and Include lines, and homes below tmp_path."""
 
     def __init__(self, tmp_path):
         self.tmp = tmp_path
@@ -93,6 +117,9 @@ class Machine:
         self.extra = []
         self.sshd_output = None
         self.sshd_exit = 0
+        self.sshd_config = tmp_path / "etc-ssh" / "sshd_config"
+        self.sshd_config.parent.mkdir()
+        self.sshd_config.write_text("PubkeyAuthentication yes\n", encoding="utf-8")
         self.accounts = {}
         self.home = self.account(USER)
 
@@ -116,7 +143,7 @@ class Machine:
         path.chmod(0o600)
         return path
 
-    def run(self, *args, env=None, sshd=True):
+    def run(self, *args, env=None, sshd=True, timeout=120):
         passwd = self.tmp / "passwd"
         passwd.write_text("".join(f"{line}\n" for line in self.accounts.values()),
                           encoding="utf-8")
@@ -142,9 +169,10 @@ class Machine:
             path = [d for d in path if d and not os.access(os.path.join(d, "sshd"), os.X_OK)]
         environment = {k: v for k, v in os.environ.items() if k != "SUDO_USER"}
         environment["PATH"] = os.pathsep.join([str(self.bin), *path])
+        environment["LS_SSHD_CONFIG"] = str(self.sshd_config)
         environment.update(env or {})
         proc = subprocess.run(["bash", str(CHECK), *args], env=environment,
-                              capture_output=True, text=True, timeout=120)
+                              capture_output=True, text=True, timeout=timeout)
         return proc.returncode, proc.stdout, proc.stderr
 
 
@@ -275,6 +303,7 @@ def test_when_sshd_T_prints_nothing(tmp_path, keys):
     "pubkeyauthentication", "authenticationmethods", "authorizedkeysfile",
     "authorizedkeyscommand", "trustedusercakeys", "strictmodes",
     "pubkeyacceptedalgorithms", "forcecommand", "chrootdirectory",
+    "revokedkeys", "pubkeyauthoptions", "permittty",
 ])
 def test_a_keyword_sshd_T_does_not_report(tmp_path, keys, keyword):
     m = Machine(tmp_path)
@@ -282,6 +311,46 @@ def test_a_keyword_sshd_T_does_not_report(tmp_path, keys, keyword):
     del m.config[keyword]
     rc, out, _ = m.run(USER)
     assert (rc, out) == (1, f"cannot tell: sshd -T -C user={USER} did not report {keyword}\n")
+
+
+@pytest.mark.parametrize("keyword", ["requiredrsasize", "refuseconnection"])
+def test_a_keyword_older_versions_of_sshd_do_not_know_may_be_missing(tmp_path, keys, keyword):
+    """RequiredRSASize came with OpenSSH 9.1 and RefuseConnection with 10.0:
+    without them sshd applies 1024 bits and accepts the connection."""
+    m = Machine(tmp_path)
+    path = m.add_key(keys["rsa"])
+    del m.config[keyword]
+    rc, out, _ = m.run(USER)
+    assert (rc, out) == (0, f"yes: {USER} can log in over SSH with a key from {path}\n")
+
+
+def test_refuse_connection_ends_every_login(tmp_path, keys):
+    m = Machine(tmp_path)
+    m.add_key(keys["ed25519"])
+    m.config["refuseconnection"] = "yes"
+    rc, out, _ = m.run(USER)
+    assert (rc, out) == (1, f"no: RefuseConnection is yes for {USER}: sshd ends every connection\n")
+
+
+@pytest.mark.parametrize("keyword, value, why", [
+    ("revokedkeys", "/nonexistent/revoked",
+     "RevokedKeys /nonexistent/revoked is set; this check does not read it"),
+    ("usepam", "no",
+     "UsePAM is no; without PAM sshd refuses a locked account, which this check does not look at"),
+    ("usepam", None,
+     "UsePAM is not reported; without PAM sshd refuses a locked account, which this check does not look at"),
+    ("permittty", "no",
+     f"PermitTTY is no for {USER}; this check does not count a login without a terminal"),
+], ids=["revoked-keys", "without-pam", "built-without-pam", "no-terminal"])
+def test_settings_the_check_does_not_evaluate(tmp_path, keys, keyword, value, why):
+    m = Machine(tmp_path)
+    m.add_key(keys["ed25519"])
+    if value is None:
+        del m.config[keyword]
+    else:
+        m.config[keyword] = value
+    rc, out, _ = m.run(USER)
+    assert (rc, out) == (1, f"cannot tell: {why}\n")
 
 
 def test_public_key_authentication_switched_off(tmp_path, keys):
@@ -323,6 +392,94 @@ def test_a_login_that_is_not_a_shell_here(tmp_path, keys, keyword, value, why):
     assert (rc, out) == (1, f"cannot tell: {why}\n")
 
 
+# --- Match blocks that sshd -T -C user= leaves out ---------------------------------
+
+@pytest.mark.parametrize("text", [
+    "Match User someone\n  PasswordAuthentication yes\n",
+    "Match Group somegroup\n",
+    "Match All\n",
+    "match user=someone group=somegroup\n",
+    "Match User someone # Address 192.0.2.0/24 is in a comment\n",
+    "# Match Address 192.0.2.0/24\n",
+    "Include sshd_config.d/*.conf\n",
+    "Include /nonexistent/*.conf\n",
+], ids=["user", "group", "all", "lower-case-with-equals", "comment-after", "commented-out",
+        "include-without-files", "include-that-matches-nothing"])
+def test_match_blocks_that_sshd_T_evaluates_leave_the_answer(tmp_path, keys, text):
+    m = Machine(tmp_path)
+    path = m.add_key(keys["ed25519"])
+    m.sshd_config.write_text(text, encoding="utf-8")
+    rc, out, _ = m.run(USER)
+    assert (rc, out) == (0, f"yes: {USER} can log in over SSH with a key from {path}\n")
+
+
+@pytest.mark.parametrize("text, criterion", [
+    ("Match LocalPort 2222\n  AuthenticationMethods publickey,password\n", "LocalPort"),
+    ("Match Address *,!192.168.0.0/16\n  PubkeyAuthentication no\n", "Address"),
+    ("Match User someone Address 192.0.2.1\n", "Address"),
+    ("Match LocalAddress 192.0.2.1\n", "LocalAddress"),
+    ("Match Host *.example.org\n", "Host"),
+    ("Match RDomain 1\n", "RDomain"),
+    ("Match address=192.0.2.1\n", "address"),
+    ("  match localport 2222\n", "localport"),
+    ("Match Invalid-User\n", "Invalid-User"),
+], ids=["local-port", "address", "user-and-address", "local-address", "host", "rdomain",
+        "address-with-equals", "lower-case-indented", "invalid-user"])
+def test_a_match_block_on_another_criterion_is_cannot_tell(tmp_path, keys, text, criterion):
+    m = Machine(tmp_path)
+    m.add_key(keys["ed25519"])
+    m.sshd_config.write_text("PasswordAuthentication yes\n" + text, encoding="utf-8")
+    rc, out, _ = m.run(USER)
+    assert (rc, out) == (
+        1, f"cannot tell: {m.sshd_config} holds Match {criterion}, a block sshd -T -C user= does not evaluate\n")
+
+
+def test_a_match_block_in_an_included_file(tmp_path, keys):
+    m = Machine(tmp_path)
+    m.add_key(keys["ed25519"])
+    included = m.sshd_config.parent / "sshd_config.d"
+    included.mkdir()
+    (included / "10-plain.conf").write_text("X11Forwarding no\n", encoding="utf-8")
+    (included / "50-local.conf").write_text("Include deeper/*.conf\n", encoding="utf-8")
+    (included / "deeper").mkdir()
+    deep = included / "deeper" / "port.conf"
+    deep.write_text("Match LocalPort 2222\n", encoding="utf-8")
+    m.sshd_config.write_text("Include sshd_config.d/*.conf\n", encoding="utf-8")
+    rc, out, _ = m.run(USER)
+    assert (rc, out) == (1, f"cannot tell: {deep} holds Match LocalPort, a block sshd -T -C user= does not evaluate\n")
+
+
+def test_an_include_it_cannot_follow_is_cannot_tell(tmp_path, keys):
+    m = Machine(tmp_path)
+    m.add_key(keys["ed25519"])
+    m.sshd_config.write_text("Include ~/sshd.conf\n", encoding="utf-8")
+    rc, out, _ = m.run(USER)
+    assert (rc, out) == (1, f"cannot tell: {m.sshd_config} includes ~/sshd.conf, which this check does not follow\n")
+    m.sshd_config.write_text('Include "/etc/ssh/with space.conf"\n', encoding="utf-8")
+    rc, out, _ = m.run(USER)
+    assert (rc, out) == (
+        1, f"cannot tell: {m.sshd_config} holds a quoted Include line, which this check does not parse\n")
+    m.sshd_config.write_text("Include sshd_config\n", encoding="utf-8")
+    rc, out, _ = m.run(USER)
+    assert (rc, out) == (1, "cannot tell: Include lines nest deeper than 16 levels\n")
+
+
+def test_a_configuration_file_it_cannot_read_is_cannot_tell(tmp_path, keys):
+    m = Machine(tmp_path)
+    m.add_key(keys["ed25519"])
+    m.sshd_config.unlink()
+    rc, out, _ = m.run(USER)
+    assert (rc, out) == (1, f"cannot tell: the configuration file {m.sshd_config} cannot be read\n")
+    if os.geteuid() != 0:
+        m.sshd_config.write_text("Include unreadable.conf\n", encoding="utf-8")
+        unreadable = m.sshd_config.parent / "unreadable.conf"
+        unreadable.write_text("X11Forwarding no\n", encoding="utf-8")
+        unreadable.chmod(0o000)
+        rc, out, _ = m.run(USER)
+        unreadable.chmod(0o600)
+        assert (rc, out) == (1, f"cannot tell: the configuration file {unreadable} cannot be read\n")
+
+
 # --- DenyUsers, AllowUsers, DenyGroups, AllowGroups ------------------------------
 
 @pytest.mark.parametrize("lines, expected", [
@@ -340,9 +497,14 @@ def test_a_login_that_is_not_a_shell_here(tmp_path, keys, keyword, value, why):
     (["allowgroups lsnosuchgroup"], f"no: AllowGroups does not list {USER} or one of its groups"),
     ([f"denygroups {GROUP}"], f"no: DenyGroups lists {USER} or one of its groups"),
     (["denygroups ls*"], "cannot tell: DenyGroups holds ls*, a pattern this check does not evaluate"),
+    (["allowusers --", "allowusers lsother"], f"no: AllowUsers does not list {USER} or one of its groups"),
+    (["denyusers --", f"denyusers {USER}"], f"no: DenyUsers lists {USER} or one of its groups"),
+    (["allowgroups --", "allowgroups lsnosuchgroup"],
+     f"no: AllowGroups does not list {USER} or one of its groups"),
 ], ids=["allowed", "allowed-among-others", "not-allowed", "allow-pattern", "allow-user-at-host",
         "denied", "deny-pattern", "denied-and-allow-pattern", "deny-pattern-and-not-allowed",
-        "group-allowed", "group-not-allowed", "group-denied", "deny-group-pattern"])
+        "group-allowed", "group-not-allowed", "group-denied", "deny-group-pattern",
+        "allow-double-dash-first", "deny-double-dash-first", "allow-group-double-dash-first"])
 def test_the_lists_of_users_and_groups(tmp_path, keys, lines, expected):
     m = Machine(tmp_path)
     m.add_key(keys["ed25519"])
@@ -500,6 +662,66 @@ def test_an_rsa_key_signs_with_rsa_sha2(tmp_path, keys):
     assert (rc, out) == (0, f"yes: {USER} can log in over SSH with a key from {path}\n")
 
 
+@pytest.mark.parametrize("size, counts", [(2048, True), (3072, False)])
+def test_an_rsa_key_smaller_than_required_rsa_size_does_not_count(tmp_path, keys, size, counts):
+    m = Machine(tmp_path)
+    path = m.add_key(keys["rsa"])
+    m.config["requiredrsasize"] = str(size)
+    rc, out, _ = m.run(USER)
+    if counts:
+        assert (rc, out) == (0, f"yes: {USER} can log in over SSH with a key from {path}\n")
+    else:
+        assert (rc, out) == (1, _no_key(m, f" (RequiredRSASize {size} refuses an RSA key of 2048 bits)"))
+
+
+def test_a_certificate_line_does_not_count(tmp_path, keys):
+    """sshd matches a plain key the client offers only against a plain key
+    line, and a certificate only against a cert-authority line
+    (auth2-pubkeyfile.c, auth_check_authkey_line)."""
+    m = Machine(tmp_path)
+    m.add_key(keys["certificate"])
+    rc, out, _ = m.run(USER)
+    assert (rc, out) == (1, _no_key(m))
+    # The certificate's key field under the plain type name does not count either.
+    (tmp_path / "plain-name").mkdir()
+    m2 = Machine(tmp_path / "plain-name")
+    m2.add_key("ssh-ed25519 " + keys["certificate"].split()[1])
+    rc, out, _ = m2.run(USER)
+    assert (rc, out) == (1, _no_key(m2))
+
+
+def test_a_type_name_twice_does_not_count(tmp_path, keys):
+    """sshd reads the first field as options and refuses the line, while
+    ssh-keygen -l skips it (ssh-keygen.c, do_fingerprint)."""
+    m = Machine(tmp_path)
+    m.add_key("ssh-ed25519 " + keys["ed25519"])
+    rc, out, _ = m.run(USER)
+    assert (rc, out) == (1, _no_key(m))
+
+
+@pytest.mark.parametrize("options, counts", [
+    ("none", True), ("verify-required", False), ("touch-required", False),
+])
+def test_a_security_key_counts_only_without_pubkey_auth_options(tmp_path, keys, options, counts):
+    m = Machine(tmp_path)
+    path = m.add_key(keys["sk"])
+    m.config["pubkeyauthoptions"] = options
+    rc, out, _ = m.run(USER)
+    if counts:
+        assert (rc, out) == (0, f"yes: {USER} can log in over SSH with a key from {path}\n")
+    else:
+        assert (rc, out) == (1, _no_key(
+            m, " (PubkeyAuthOptions is not none, and this check does not count a security key then)"))
+
+
+def test_pubkey_auth_options_leave_a_key_that_is_no_security_key(tmp_path, keys):
+    m = Machine(tmp_path)
+    path = m.add_key(keys["ed25519"])
+    m.config["pubkeyauthoptions"] = "verify-required"
+    rc, out, _ = m.run(USER)
+    assert (rc, out) == (0, f"yes: {USER} can log in over SSH with a key from {path}\n")
+
+
 # --- StrictModes and reading as the user ----------------------------------------------
 
 @pytest.mark.parametrize("where, mode", [
@@ -521,7 +743,10 @@ def test_strict_modes_refuse_what_others_can_write(tmp_path, keys, where, mode):
     assert (rc, out) == (0, f"yes: {USER} can log in over SSH with a key from {path}\n")
 
 
-def test_a_key_file_the_user_cannot_read(tmp_path, keys):
+def test_a_key_file_the_user_cannot_read_is_a_missing_one(tmp_path, keys):
+    """sshd opens the file with the user's ids and takes a file it cannot
+    open as no file; the answer says nothing about it either, so that it
+    tells nobody whether a path exists. As root, see ssh_key_login.bats."""
     if os.geteuid() == 0:
         pytest.skip("root reads a file without permission")
     m = Machine(tmp_path)
@@ -529,7 +754,135 @@ def test_a_key_file_the_user_cannot_read(tmp_path, keys):
     path.chmod(0o000)
     rc, out, _ = m.run(USER)
     path.chmod(0o600)
-    assert (rc, out) == (1, _no_key(m, f" ({USER} cannot read {path})"))
+    assert (rc, out) == (1, _no_key(m))
+
+
+def test_a_link_to_a_file_the_user_cannot_read_reads_like_a_link_to_nothing(tmp_path, keys):
+    if os.geteuid() == 0:
+        pytest.skip("root reads a file without permission")
+    m = Machine(tmp_path)
+    secret = tmp_path / "secret"
+    secret.write_text(keys["ed25519"] + "\n", encoding="utf-8")
+    secret.chmod(0o000)
+    ssh_dir = m.home / ".ssh"
+    ssh_dir.mkdir(mode=0o700)
+    (ssh_dir / "authorized_keys").symlink_to(secret)
+    rc, to_secret, _ = m.run(USER)
+    (ssh_dir / "authorized_keys").unlink()
+    (ssh_dir / "authorized_keys").symlink_to(tmp_path / "nonexistent")
+    rc2, to_nothing, _ = m.run(USER)
+    secret.chmod(0o600)
+    assert (rc, to_secret) == (rc2, to_nothing) == (1, _no_key(m))
+
+
+# --- what the check reads, how much and how long ---------------------------------
+
+@pytest.mark.parametrize("strict_modes", ["yes", "no"])
+def test_a_fifo_as_key_file_is_not_opened(tmp_path, keys, strict_modes):
+    """sshd opens the file with O_NONBLOCK and refuses what is not a regular
+    file before it reads (auth2-pubkeyfile.c, auth_openfile), whatever
+    StrictModes says. Opening a FIFO for reading blocks until a writer
+    comes (fifo(7))."""
+    m = Machine(tmp_path)
+    m.config["strictmodes"] = strict_modes
+    ssh_dir = m.home / ".ssh"
+    ssh_dir.mkdir(mode=0o700)
+    fifo = ssh_dir / "authorized_keys"
+    os.mkfifo(fifo, 0o600)
+    rc, out, _ = m.run(USER, timeout=15)
+    assert (rc, out) == (1, _no_key(m, f" ({fifo} is not a regular file)"))
+
+
+def test_a_link_to_a_device_that_never_ends_is_not_read(tmp_path, keys):
+    m = Machine(tmp_path)
+    m.config["strictmodes"] = "no"
+    ssh_dir = m.home / ".ssh"
+    ssh_dir.mkdir(mode=0o700)
+    (ssh_dir / "authorized_keys").symlink_to("/dev/zero")
+    rc, out, _ = m.run(USER, timeout=15)
+    assert (rc, out) == (1, _no_key(m, f" ({ssh_dir}/authorized_keys is not a regular file)"))
+
+
+def _fill(path, key_line, size):
+    """Write the key line, then comment lines up to exactly size bytes."""
+    text = key_line + "\n"
+    while len(text) < size:
+        text += "#" * min(199, max(0, size - len(text) - 1)) + "\n"
+    path.write_text(text[:size], encoding="utf-8")
+
+
+@pytest.mark.parametrize("size, answered", [(262144, "yes"), (262145, "cannot tell")])
+def test_a_key_file_is_read_up_to_262144_bytes(tmp_path, keys, size, answered):
+    m = Machine(tmp_path)
+    path = m.add_key("")
+    _fill(path, keys["ed25519"], size)
+    assert path.stat().st_size == size
+    rc, out, _ = m.run(USER)
+    if answered == "yes":
+        assert (rc, out) == (0, f"yes: {USER} can log in over SSH with a key from {path}\n")
+    else:
+        assert (rc, out) == (1, f"cannot tell: {path} is larger than 262144 bytes, more than this check reads\n")
+
+
+@pytest.mark.parametrize("lines, answered", [(2000, "yes"), (2001, "cannot tell")])
+def test_a_key_file_is_read_up_to_2000_lines(tmp_path, keys, lines, answered):
+    m = Machine(tmp_path)
+    path = m.add_key("")
+    path.write_text(keys["ed25519"] + "\n" + "#\n" * (lines - 1), encoding="utf-8")
+    rc, out, _ = m.run(USER)
+    if answered == "yes":
+        assert (rc, out) == (0, f"yes: {USER} can log in over SSH with a key from {path}\n")
+    else:
+        assert (rc, out) == (1, f"cannot tell: {path} has more than 2000 lines, more than this check reads\n")
+
+
+def test_reading_the_key_files_stops_at_the_time_limit_and_leaves_nothing_behind(tmp_path, keys):
+    m = Machine(tmp_path)
+    m.add_key(keys["ed25519"])
+    pid_file = tmp_path / "ssh-keygen.pid"
+    slow = m.bin / "ssh-keygen"
+    slow.write_text(f"#!/usr/bin/env bash\necho $$ > '{pid_file}'\nexec sleep 60\n", encoding="utf-8")
+    slow.chmod(0o755)
+    started = time.monotonic()
+    rc, out, _ = m.run(USER, env={"LS_SSH_KEY_FILES_TIME_LIMIT": "2"}, timeout=30)
+    assert time.monotonic() - started < 15
+    assert (rc, out) == (1, f"cannot tell: reading the key files of {USER} took longer than 2 s\n")
+    pid = int(pid_file.read_text(encoding="utf-8"))
+    deadline = time.monotonic() + 10
+    while time.monotonic() < deadline:
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            break
+        time.sleep(0.1)
+    else:
+        pytest.fail(f"the stand-in for ssh-keygen (pid {pid}) is still running")
+
+
+# --- control characters do not reach the line ----------------------------------------
+
+def test_control_characters_from_the_configuration_are_not_printed(tmp_path, keys):
+    m = Machine(tmp_path)
+    m.add_key(keys["ed25519"])
+    m.config["authorizedkeysfile"] = ".ssh/keys\x1b]0;title\x07%x"
+    rc, out, _ = m.run(USER)
+    assert rc == 1
+    assert out == (f"cannot tell: AuthorizedKeysFile names no file for {USER}, and keys may come from "
+                   "AuthorizedKeysFile .ssh/keys?]0;title?%x, with a token this check does not know\n")
+
+
+def test_control_characters_from_a_file_name_are_not_printed(tmp_path, keys):
+    m = Machine(tmp_path)
+    odd = m.home / "keys\x1b]0;title\x07dir"
+    odd.mkdir()
+    odd.chmod(0o770)
+    (odd / "authorized_keys").write_text(keys["ed25519"] + "\n", encoding="utf-8")
+    (odd / "authorized_keys").chmod(0o600)
+    (m.home / ".ssh").symlink_to(odd)
+    rc, out, _ = m.run(USER)
+    assert rc == 1
+    assert "\x1b" not in out and "\x07" not in out
+    assert f"StrictModes refuses it: bad ownership or modes for the directory {m.home}/keys?]0;title?dir" in out
 
 
 # --- what the script relies on ------------------------------------------------------
@@ -542,6 +895,30 @@ def test_ssh_keygen_reads_an_authorized_keys_line_from_standard_input(keys):
                           capture_output=True, text=True, timeout=60)
     assert proc.returncode == 0, proc.stderr
     assert proc.stdout.rstrip().endswith("test-ed25519 (ED25519)")
+    proc = subprocess.run(["ssh-keygen", "-l", "-f", "-"], input="ssh-ed25519 AAAAnotakey\n",
+                          capture_output=True, text=True, timeout=60)
+    assert proc.returncode != 0
+
+
+@pytest.mark.parametrize("name, bits, shown", [
+    ("ed25519", "256", "ED25519"), ("rsa", "2048", "RSA"), ("sk", "256", "ED25519-SK"),
+])
+def test_ssh_keygen_shows_the_size_and_the_type_of_a_key_from_standard_input(keys, name, bits, shown):
+    """The script hands ssh-keygen -l -f - only "TYPE KEY" and reads "BITS
+    FINGERPRINT COMMENT (TYPE)" back (ssh-keygen.c, fingerprint_one_key)."""
+    key_type, blob = keys[name].split()[:2]
+    proc = subprocess.run(["ssh-keygen", "-l", "-f", "-"], input=f"{key_type} {blob}\n",
+                          capture_output=True, text=True, timeout=60)
+    assert proc.returncode == 0, proc.stderr
+    assert proc.stdout.split()[0] == bits
+    assert proc.stdout.rstrip().endswith(f" ({shown})")
+
+
+def test_ssh_keygen_does_not_show_a_certificate_as_a_plain_key(keys):
+    blob = keys["certificate"].split()[1]
+    proc = subprocess.run(["ssh-keygen", "-l", "-f", "-"], input=f"ssh-ed25519 {blob}\n",
+                          capture_output=True, text=True, timeout=60)
+    assert proc.returncode != 0 or not proc.stdout.rstrip().endswith(" (ED25519)")
     proc = subprocess.run(["ssh-keygen", "-l", "-f", "-"], input="ssh-ed25519 AAAAnotakey\n",
                           capture_output=True, text=True, timeout=60)
     assert proc.returncode != 0

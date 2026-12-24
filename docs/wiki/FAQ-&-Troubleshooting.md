@@ -115,15 +115,47 @@ xdg-open ~/linux-setup-report/latest.md
 
 ### Can harden lock me out of SSH? (`ssh.baseline_not_applied`)
 
-**No: harden applies the SSH baseline only where key login over SSH
-works.** The baseline switches off password login and root login over SSH.
-Before it touches SSH, harden asks `scripts/check-ssh-key-login.sh` whether
-the invoking user (the user behind `sudo`, or the caller of the GUI) can
-log in over SSH with a key. When the answer is no or cannot tell, SSH stays
-exactly as it is, the rest of the run goes on, and the run reports
+**harden applies the SSH baseline only where a check on this host
+confirms key login over SSH for you, but the check cannot see everything.**
+The baseline switches off password login and root login over SSH. Before
+it touches SSH, harden asks `scripts/check-ssh-key-login.sh` whether the
+invoking user (the user behind `sudo`, or the caller of the GUI) can log in
+over SSH with a key. The check says yes only in the plain case: an account
+with a login shell, public key login on for it in the configuration sshd
+applies, no Match block on anything but User, Group or All, and a plain
+key line in a key file that sshd accepts. Whatever it does not evaluate is
+"cannot tell". When the answer is no or cannot tell, this run does not
+touch SSH, the rest of the run goes on, and the run reports
 `ssh.baseline_not_applied` (high) with the reason and what to do. A run as
 root without `sudo` checks root, which the baseline keeps out, so it always
 leaves SSH as it is.
+
+What the check does not see, so check it yourself before you rely on the
+baseline:
+
+- your client's side: that you hold the private key and your client
+  offers it;
+- the drop-in's own `MaxAuthTries 3` and its Ciphers, MACs and
+  KexAlgorithms: a client whose agent offers several other keys first, or
+  an old client that knows none of the listed algorithms, is refused once
+  the baseline is in force;
+- every account other than yours;
+- account expiry and PAM account rules.
+
+Two things change SSH without this check:
+
+- A drop-in that an earlier harden run installed stays in place and in
+  force when the check now says no or cannot tell; harden neither removes
+  nor rewrites it, and the finding and the preview say so. To take it out,
+  delete `/etc/ssh/sshd_config.d/00-linux-setup.conf` yourself and reload
+  sshd: a drop-in that did not exist before has no backup to restore (see
+  [Rollback & Recovery](Rollback-&-Recovery.md)).
+- The fix for `ssh.password_auth_enabled` (*Apply Fix* in the dashboard,
+  `linux-setup fix ssh.password_auth_enabled`,
+  `scripts/provision-security.sh fix --fix ssh.password_auth_enabled`)
+  switches password login off when
+  you apply it, without asking the check. Apply it only when key login
+  works.
 
 To have the baseline applied, make key login work for your user, check it,
 and run harden again:
@@ -135,11 +167,11 @@ sudo bash scripts/provision-security.sh harden
 ```
 
 The check prints one line, for example
-`no: you has no usable public key in /home/you/.ssh/authorized_keys, /home/you/.ssh/authorized_keys2`,
-and says yes only when sshd would accept a key for that user. A key line
-with options that restrict the login (`command=`, `from=`, `restrict`, ...)
-does not count. Without an SSH server the finding is informational (status
-ok): there is no SSH login to change. See the SSH baseline in the
+`no: you has no usable public key in /home/you/.ssh/authorized_keys, /home/you/.ssh/authorized_keys2`.
+A key line with options that restrict the login (`command=`, `from=`,
+`restrict`, ...) does not count, and neither does a certificate. Without an
+SSH server the finding is informational (status ok): there is no SSH login
+to change. What exactly counts is listed with the SSH baseline in the
 [Hardening Guide](Hardening-Guide.md).
 
 ---

@@ -27,7 +27,7 @@ the D-Bus daemon, and need root.
 | `check-aide.sh` | AIDE check → findings JSON |
 | `compliance-scan.sh` | oscap eval → findings JSON (`--parse-only` for existing results) |
 | `rollback.sh` | `--list` / `--restore` (sshd validated before reload) |
-| `check-ssh-key-login.sh [USER]` | Can USER (default: the invoking user) log in over SSH with a key? Changes nothing; prints one line, `yes: ...`, `no: ...` or `cannot tell: ...` with the reason; exit 0 for yes, 1 otherwise, 2 for a usage error. Needs root for `sshd -T`. harden applies the SSH baseline only on yes |
+| `check-ssh-key-login.sh [USER]` | Can USER (default: the invoking user) log in over SSH with a key? Changes nothing; prints one line, `yes: ...`, `no: ...` or `cannot tell: ...` with the reason; exit 0 for yes, 1 otherwise, 2 for a usage error. Needs root for `sshd -T`; reads the key files with USER's ids. Says yes only in the plain case, see the SSH baseline in the [Hardening Guide](Hardening-Guide.md). harden applies the SSH baseline only on yes |
 | `install-security.sh` / `install-security-timer.sh` | Stack / canonical timer installers |
 | `install-falco.sh`, `install-aide.sh`, `install-openscap.sh`, `install-usbguard.sh` | Component installers (openscap/usbguard opt-in) |
 | `linux-setup-ui.sh` | TUI menu |
@@ -51,12 +51,15 @@ setup steps whose effect is still fresh, see
 
 `harden` applies the SSH baseline only when `check-ssh-key-login.sh` says
 that the invoking user can log in over SSH with a key, asked before the run
-changes anything and again just before the SSH step. Otherwise it leaves
-SSH exactly as it is and records the finding `ssh.baseline_not_applied`
-(high, unfixed, no automatic fix) with the user, the reason and what to
-do; the run goes on and exits 0. Without an SSH server the same id is an
-info finding with status ok. See the SSH baseline in the
-[Hardening Guide](Hardening-Guide.md).
+changes anything and again just before the SSH step, each time within 60
+seconds (an answer that does not come in time is "cannot tell"). Otherwise
+the run does not touch SSH and records the finding
+`ssh.baseline_not_applied` (high, unfixed, no automatic fix) with the user,
+the reason and what to do; the run goes on and exits 0. A drop-in of an
+earlier run stays in place and in force, and the finding says so. Without
+an SSH server the same id is an info finding with status ok. The fix for
+`ssh.password_auth_enabled` below does not ask the check. See the SSH
+baseline in the [Hardening Guide](Hardening-Guide.md).
 
 ## JSON outputs
 
@@ -78,7 +81,7 @@ services, packages, auditd, baseline).
 Only these findings have an automatic fix (GUI "Apply Fix" / "Apply All
 Fixes", CLI `fix <id>`); all others are informational:
 
-- `ssh.password_auth_enabled`: the baseline check reports it when the effective sshd configuration (`sshd -T`) allows password login. The fix sets `PasswordAuthentication no` in `/etc/ssh/sshd_config` after a backup, validates with `sshd -t` and reloads sshd only when `sshd -T` then reports `passwordauthentication no`. When another file of the sshd configuration, such as a drop-in in `/etc/ssh/sshd_config.d`, keeps password login on (sshd takes the first value it reads, and the drop-ins come first), sshd_config is restored, sshd is not reloaded and the fix is reported as not applied, naming that drop-in.
+- `ssh.password_auth_enabled`: the baseline check reports it when the effective sshd configuration (`sshd -T`) allows password login. The fix sets `PasswordAuthentication no` in `/etc/ssh/sshd_config` after a backup, validates with `sshd -t` and reloads sshd only when `sshd -T` then reports `passwordauthentication no`. When another file of the sshd configuration, such as a drop-in in `/etc/ssh/sshd_config.d`, keeps password login on (sshd takes the first value it reads, and the drop-ins come first), sshd_config is restored, sshd is not reloaded and the fix is reported as not applied, naming that drop-in. The fix does not ask `check-ssh-key-login.sh`: on a host reached over SSH only with a password it ends that access, so apply it only when key login over SSH works.
 - `firewall.disabled`: adds the UFW rule for the SSH server's port, then enables UFW; not applied when the rule cannot be added or UFW is not active afterwards
 - `lynis.KRNL-5830` — notes that a reboot applies kernel patches
 

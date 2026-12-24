@@ -10,11 +10,15 @@
 # sshd is a stub: -T prints the effective configuration of
 # fixtures/sshd-T-key-login.txt (sshd(8)), -t succeeds. getent names a home
 # below $STUB for the user who runs the tests, so no test writes into a real
-# home; the key is made at test time. sysctl --system is the last call of
-# harden before its SSH step: $STUB/sysctl.hook, when there is one, runs
-# with it, to change the key between the two answers of a run.
+# home; the key is made at test time. LS_SSHD_CONFIG names an sshd_config
+# below $STUB for the Match and Include lines the check reads. sysctl
+# --system is the last call of harden before its SSH step: $STUB/sysctl.hook,
+# when there is one, runs with it (as root), to change the key between the
+# two answers of a run.
 # Runs as root on the disposable CI runner; skipped everywhere else,
-# because harden installs below /etc and /usr/local/lib.
+# because harden installs below /etc and /usr/local/lib. The tests that run
+# the check itself as root for the account of the user who runs the tests
+# are here too: they need root and another account than root.
 
 setup() {
   [ -n "${GITHUB_ACTIONS:-}" ] || skip "runs as root, only on the CI runner"
@@ -59,6 +63,7 @@ fi
 exec /usr/bin/getent "\$@"
 EOF
   chmod +x "$STUB/getent"
+  printf 'PubkeyAuthentication yes\n' > "$STUB/sshd_config"
   # harden runs without python3 (its reports are not looked at here, the
   # run JSON is written with jq); the plan needs it for its JSON.
   mkdir "$STUB/harden-only"
@@ -92,17 +97,62 @@ DROPIN=/etc/ssh/sshd_config.d/00-linux-setup.conf
 
 # Runs provision-security.sh as root with the stubs, through sudo (SUDO_USER
 # names the user who runs the tests) unless the first argument is
-# --without-sudo-user; leaves the path of that run's JSON in $RUN_JSON.
+# --without-sudo-user; arguments of the form NAME=VALUE before the mode go
+# into its environment. Leaves the path of that run's JSON in $RUN_JSON.
 provision() {
   local unset_sudo_user=()
   if [ "$1" = "--without-sudo-user" ]; then
     unset_sudo_user=(-u SUDO_USER)
     shift
   fi
-  run sudo env "${unset_sudo_user[@]}" PATH="$HARDEN_PATH" bash "$REPO_ROOT/scripts/provision-security.sh" "$@"
+  local assignments=()
+  while [[ "${1:-}" == *=* ]]; do
+    assignments+=("$1")
+    shift
+  done
+  run sudo env "${unset_sudo_user[@]}" PATH="$HARDEN_PATH" LS_SSHD_CONFIG="$STUB/sshd_config" \
+    "${assignments[@]}" bash "$REPO_ROOT/scripts/provision-security.sh" "$@"
   [ "$status" -eq 0 ]
   RUN_JSON="$(printf '%s\n' "$output" | grep -oE '/var/log/linux-setup/provision-security_[0-9_-]+\.json' | tail -n 1)"
   [ -n "$RUN_JSON" ]
+}
+
+# Runs scripts/check-ssh-key-login.sh as root through sudo for the user who
+# runs the tests, with the stubs; its line goes to $output.
+check_as_root() {
+  run sudo env PATH="$STUB:$PATH" LS_SSHD_CONFIG="$STUB/sshd_config" \
+    bash "$REPO_ROOT/scripts/check-ssh-key-login.sh" "$USER_NAME"
+}
+
+# Succeeds once the process whose pid file $1 is has ended, waiting up to
+# five seconds.
+gone() {
+  local pid i
+  pid="$(sudo cat "$1")"
+  [ -n "$pid" ]
+  for i in $(seq 50); do
+    sudo kill -0 "$pid" 2>/dev/null || return 0
+    sleep 0.1
+  done
+  echo "process $pid of the check is still there" >&2
+  return 1
+}
+
+# sshd -T -C (the check, nothing else in provision-security.sh) hangs.
+sshd_T_C_hangs() {
+  cat > "$STUB/sshd" <<EOF
+#!/usr/bin/env bash
+echo "sshd \$*" >> "$CALLS"
+if [ "\$1" = "-T" ] && [ "\${2:-}" = "-C" ]; then
+  echo "\$\$" > "$STUB/sshd.pid"
+  exec sleep 300
+fi
+if [ "\$1" = "-T" ]; then
+  cat "$BATS_TEST_DIRNAME/fixtures/sshd-T-key-login.txt"
+fi
+exit 0
+EOF
+  chmod +x "$STUB/sshd"
 }
 
 # The findings of this run with the id $1, as a JSON array.
@@ -110,10 +160,11 @@ finding() {
   sudo jq -c --arg id "$1" '[.findings // [] | .[] | select(.id == $id)]' "$RUN_JSON"
 }
 
-# The plan as root, through sudo; leaves the SSH entry in $SSH_ENTRY.
+# The plan as root, through sudo; arguments of the form NAME=VALUE go into
+# its environment. Leaves the SSH entry in $SSH_ENTRY.
 plan_as_root() {
-  run sudo env PATH="$STUB:$PATH" LS_PLAN_OUT="$STUB/plan.json" \
-    bash "$REPO_ROOT/scripts/provision-security.sh" plan
+  run sudo env PATH="$STUB:$PATH" LS_PLAN_OUT="$STUB/plan.json" LS_SSHD_CONFIG="$STUB/sshd_config" \
+    "$@" bash "$REPO_ROOT/scripts/provision-security.sh" plan
   [ "$status" -eq 0 ]
   SSH_ENTRY="$(sudo jq -c --arg dst "$DROPIN" '[.actions[] | select(.target == $dst)]' "$STUB/plan.json")"
   [ "$(jq 'length' <<<"$SSH_ENTRY")" -eq 1 ]
@@ -147,15 +198,28 @@ ssh_left_alone() {
   title="$(jq -r '.[0].title' <<<"$kept")"
   [[ "$title" == "SSH baseline not applied, SSH left as it was: key login over SSH as $USER_NAME is not confirmed (no: $USER_NAME has no usable public key in $KEYS, ${KEYS}2). To apply it, make key login over SSH as $USER_NAME work"* ]]
   [[ "$title" == *"check it with sudo bash scripts/check-ssh-key-login.sh $USER_NAME and run harden again." ]]
-  [[ "$(jq -r '.[0].detail' <<<"$kept")" == *"did not reload sshd"* ]]
+  local detail
+  detail="$(jq -r '.[0].detail' <<<"$kept")"
+  [[ "$detail" == *"did not reload sshd"* ]]
+  # The fix for ssh.password_auth_enabled does not ask the check: the
+  # finding says so.
+  [[ "$detail" == *"The separate fix for ssh.password_auth_enabled still switches password login off without this check when it is applied."* ]]
 }
 
-@test "harden keeps a drop-in that is there when key login is not confirmed" {
+@test "harden keeps a drop-in that is there when key login is not confirmed, and says it is in force" {
   sudo install -D -m 0644 "$STUB/kept.conf" "$DROPIN"
   provision harden
   sudo cmp "$STUB/kept.conf" "$DROPIN"
   ssh_left_alone
   [ "$(finding ssh.baseline_not_applied | jq 'length')" -eq 1 ]
+  [[ "$(finding ssh.baseline_not_applied | jq -r '.[0].title')" == *" The drop-in $DROPIN of an earlier run stays in place and in force; harden does not remove it." ]]
+}
+
+@test "the preview as root says that a drop-in of an earlier run stays in force" {
+  sudo install -D -m 0644 "$STUB/kept.conf" "$DROPIN"
+  plan_as_root
+  [ "$(jq -r '.[0].action' <<<"$SSH_ENTRY")" = "unchanged" ]
+  [[ "$(jq -r '.[0].note' <<<"$SSH_ENTRY")" == *" The drop-in $DROPIN of an earlier run stays in place and in force; harden does not remove it." ]]
 }
 
 @test "harden run as root without sudo leaves SSH as it is and says to run it through sudo" {
@@ -190,14 +254,19 @@ ssh_left_alone() {
 }
 
 @test "a key that appears during the run does not apply the baseline: the answer at the start counts" {
-  printf 'install -d -m 0700 "%s" && install -m 0600 "%s" "%s"\n' \
-    "$FAKE_HOME/.ssh" "$STUB/key.pub" "$KEYS" > "$STUB/sysctl.hook"
+  # The hook runs as root and gives the key and its directory to the user,
+  # so that a check made now would say yes: only the answer at the start
+  # keeps the baseline out.
+  printf 'install -d -m 0700 -o "%s" -g "%s" "%s" && install -m 0600 -o "%s" -g "%s" "%s" "%s"\n' \
+    "$(id -u)" "$(id -g)" "$FAKE_HOME/.ssh" "$(id -u)" "$(id -g)" "$STUB/key.pub" "$KEYS" > "$STUB/sysctl.hook"
   provision harden
-  # The hook ran as root: its directory is root's.
-  sudo test -f "$KEYS"
+  [ -O "$KEYS" ]
+  check_as_root
+  [ "$status" -eq 0 ]
+  [ "$output" = "yes: $USER_NAME can log in over SSH with a key from $KEYS" ]
   [ ! -e "$DROPIN" ]
   ssh_left_alone
-  [[ "$(finding ssh.baseline_not_applied | jq -r '.[0].title')" == *"(no: $USER_NAME has no usable public key in "* ]]
+  [[ "$(finding ssh.baseline_not_applied | jq -r '.[0].title')" == *"(no: $USER_NAME has no usable public key in $KEYS, ${KEYS}2)."* ]]
 }
 
 @test "a key that is gone before the SSH step keeps SSH as it is: the answer then counts too" {
@@ -226,4 +295,66 @@ ssh_left_alone() {
   [ "$(jq -r '.[0].action' <<<"$SSH_ENTRY")" = "create" ]
   [ "$(jq -r '.[0].note' <<<"$SSH_ENTRY")" = "Switches off password login and root login over SSH (PasswordAuthentication no, PermitRootLogin no). Key login as a user other than root must work before applying: on a machine reached over SSH only with a password or only as root, applying ends that access. Checked for this preview: $USER_NAME can log in over SSH with a key from $KEYS." ]
   [ ! -e "$DROPIN" ]
+}
+
+@test "the check as root reads and parses the key file with the user's ids: a key file only root can read does not count" {
+  give_the_user_a_key
+  # ssh-keygen notes the uid it runs with, then does its work.
+  local real
+  real="$(command -v ssh-keygen)"
+  printf '#!/usr/bin/env bash\nid -u >> "%s"\nexec "%s" "$@"\n' "$STUB/ssh-keygen.uids" "$real" > "$STUB/ssh-keygen"
+  chmod +x "$STUB/ssh-keygen"
+  check_as_root
+  [ "$status" -eq 0 ]
+  [ "$output" = "yes: $USER_NAME can log in over SSH with a key from $KEYS" ]
+  [ "$(sort -u "$STUB/ssh-keygen.uids")" = "$(id -u)" ]
+  # The same key, now readable by root only: read as root it would count.
+  sudo chown root:root "$KEYS"
+  check_as_root
+  [ "$status" -eq 1 ]
+  [ "$output" = "no: $USER_NAME has no usable public key in $KEYS, ${KEYS}2" ]
+}
+
+@test "the check as root says the same for a link to a file only root can read as for a link to nothing" {
+  install -d -m 0700 "$FAKE_HOME/.ssh"
+  sudo install -d -m 0700 -o root -g root "$STUB/root-only"
+  sudo install -m 0600 -o root -g root "$STUB/key.pub" "$STUB/root-only/key"
+  sudo install -m 0600 -o root -g root "$STUB/key.pub" "$STUB/root-file"
+  local target
+  for target in "$STUB/root-only/key" "$STUB/root-file" "$STUB/nothing-here"; do
+    ln -sfn "$target" "$KEYS"
+    check_as_root
+    [ "$status" -eq 1 ]
+    [ "$output" = "no: $USER_NAME has no usable public key in $KEYS, ${KEYS}2" ]
+  done
+}
+
+@test "the preview as root ends a check that hangs at its time limit and leaves none of its processes" {
+  sshd_T_C_hangs
+  plan_as_root LS_SSH_KEY_LOGIN_TIME_LIMIT=3
+  [ "$(jq -r '.[0].action' <<<"$SSH_ENTRY")" = "unchanged" ]
+  [[ "$(jq -r '.[0].note' <<<"$SSH_ENTRY")" == "Not applied: harden leaves SSH as it is, because key login over SSH as $USER_NAME is not confirmed (cannot tell: check-ssh-key-login.sh did not answer within 3 s)."* ]]
+  gone "$STUB/sshd.pid"
+}
+
+@test "the preview as root ends a check whose reading of the key files hangs and leaves none of its processes" {
+  give_the_user_a_key
+  # ssh-keygen runs with the user's ids in a process group of its own
+  # timeout: the time limit of provision-security.sh strikes first.
+  printf '#!/usr/bin/env bash\necho "$$" > "%s"\nexec sleep 60\n' "$STUB/ssh-keygen.pid" > "$STUB/ssh-keygen"
+  chmod +x "$STUB/ssh-keygen"
+  plan_as_root LS_SSH_KEY_LOGIN_TIME_LIMIT=3 LS_SSH_KEY_FILES_TIME_LIMIT=60
+  [ "$(jq -r '.[0].action' <<<"$SSH_ENTRY")" = "unchanged" ]
+  [[ "$(jq -r '.[0].note' <<<"$SSH_ENTRY")" == *"(cannot tell: check-ssh-key-login.sh did not answer within 3 s)."* ]]
+  gone "$STUB/ssh-keygen.pid"
+}
+
+@test "harden goes on when the check hangs, leaves SSH as it is and none of the check's processes" {
+  give_the_user_a_key
+  sshd_T_C_hangs
+  provision LS_SSH_KEY_LOGIN_TIME_LIMIT=3 harden
+  [ ! -e "$DROPIN" ]
+  ssh_left_alone
+  [[ "$(finding ssh.baseline_not_applied | jq -r '.[0].title')" == "SSH baseline not applied, SSH left as it was: key login over SSH as $USER_NAME is not confirmed (cannot tell: check-ssh-key-login.sh did not answer within 3 s)."* ]]
+  gone "$STUB/sshd.pid"
 }

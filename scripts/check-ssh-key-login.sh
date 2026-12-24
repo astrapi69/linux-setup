@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # check-ssh-key-login.sh - can this user log in over SSH with a key on this
-# machine? It reads and changes nothing else.
+# machine? It changes nothing.
 #
 # Usage: check-ssh-key-login.sh [USER]
 #
@@ -11,51 +11,99 @@
 # It prints one line on standard output and nothing else:
 #   yes: <why>            exit 0, key login is possible
 #   no: <why>             exit 1, it is not
-#   cannot tell: <why>    exit 1, it cannot be told
+#   cannot tell: <why>    exit 1, this check cannot tell
 # A usage error prints the usage on standard error and exits 2. Diagnostics,
-# such as sshd's own messages, go to standard error.
+# such as sshd's own messages, go to standard error. Every character of the
+# line outside printable ASCII, a control character from a file name or the
+# configuration among them, is printed as "?".
 #
 # harden asks it before it touches SSH and applies the SSH baseline only on
-# yes: the baseline switches password login and root login off, so in doubt
-# the answer is not yes. What counts follows OpenSSH 10.2p1 (sshd(8),
-# sshd_config(5), and its sources auth.c allowed_user, auth2-pubkey.c,
-# auth2-pubkeyfile.c, misc.c safe_path):
+# yes: the baseline switches password login and root login off. The check
+# does not reproduce sshd. It says yes only in the plain case described
+# here; what it does not evaluate makes the answer "cannot tell", and "no"
+# stands where sshd refuses for certain. The rules follow OpenSSH 10.2p1
+# (sshd(8), sshd_config(5) and the sources auth.c allowed_user and
+# expand_authorized_keys, auth2-pubkey.c, auth2-pubkeyfile.c, misc.c
+# safe_path, servconf.c match_cfg_line):
 #
 # - The account exists, is not root (uid 0: the baseline sets
 #   PermitRootLogin no) and has a home directory and a login shell that
 #   sshd accepts: a regular file with an execute bit, /bin/sh when the
-#   field is empty. nologin and false count as no shell: they end the
-#   session at once.
+#   field is empty. nologin and false count as no shell.
 # - sshd is installed and sshd -T -C user=USER prints the configuration
-#   that applies to USER (it needs root; Match blocks on address, host or
-#   port do not apply in this test mode, sshd(8) -C).
-# - PubkeyAuthentication yes; AuthenticationMethods any or a list that is
-#   exactly publickey; no ForceCommand and no ChrootDirectory (both
-#   "cannot tell": the login then is not a shell on this machine).
+#   that applies to USER (it needs root).
+# - In that configuration: RefuseConnection yes is "no", PubkeyAuthentication
+#   no is "no". "cannot tell" are: AuthenticationMethods that is not any and
+#   has no list that is publickey alone; ForceCommand or ChrootDirectory set;
+#   RevokedKeys set (sshd refuses every key when it cannot read that file);
+#   UsePAM not yes (without PAM sshd refuses a locked account, which this
+#   check does not look at); PermitTTY no (a login without a terminal does
+#   not count).
+# - sshd_config (LS_SSHD_CONFIG, default /etc/ssh/sshd_config) and the files
+#   its Include lines name (a relative name below the directory of
+#   sshd_config, glob patterns expanded, up to 16 levels deep) hold Match
+#   lines only on User, Group or All. sshd -T -C user= leaves out every
+#   block on Address, LocalAddress, LocalPort, Host or RDomain (servconf.c
+#   match_cfg_line), so any other criterion is "cannot tell", and so are a
+#   Match or Include line with a quote, an Include starting with ~, nesting
+#   deeper than 16 levels and a configuration file this check cannot read.
 # - DenyUsers, AllowUsers, DenyGroups, AllowGroups: plain names are
 #   evaluated; a pattern (* ? !), a list (,) or a USER@HOST form is not,
-#   and makes the answer "cannot tell" unless a plain name already decides.
-# - One of the AuthorizedKeysFile files (tokens %%, %h, %u, %U; relative
-#   paths below the home) holds a usable key: a line that ssh-keygen -l
-#   reads as a public key, of a type PubkeyAcceptedAlgorithms accepts, and
-#   without options that restrict the login. Options that count: only
-#   those that switch forwarding, ~/.ssh/rc or a pty on or off, and
-#   no-touch-required. Every other option (command=, from=, expiry-time=,
-#   restrict, no-pty, verify-required, cert-authority, ...) makes the line
-#   not count. The file is read with the user's ids, as sshd reads it.
-# - With StrictModes yes the file and every directory up to the home (or
-#   up to / for a file outside it) are owned by the user or root and not
-#   writable by group or others.
-# - Keys that may come from elsewhere (AuthorizedKeysCommand,
-#   TrustedUserCAKeys, a wildcard or an unknown token in AuthorizedKeysFile)
-#   are not evaluated: without a key in a file the answer is "cannot tell".
+#   and makes the answer "cannot tell" unless a plain name already refuses.
+# - The key files are the AuthorizedKeysFile entries with the tokens %%, %h,
+#   %u and %U replaced, a relative path below the home. An entry with a
+#   wildcard or another token is not read; like AuthorizedKeysCommand and
+#   TrustedUserCAKeys it makes the answer "cannot tell" when no other file
+#   holds a usable key.
+# - Everything about a key file runs with the user's ids, as sshd reads it
+#   (temporarily_use_uid): when this check runs as root, setpriv switches to
+#   the user's uid, gid and groups first. So the check learns about the
+#   user's paths only what the user can find out, and a file only root can
+#   read is no key file to it. For each file, in sshd's order: it must
+#   exist, be a regular file and be readable (a missing file and one the
+#   user cannot read give the same answer); with StrictModes yes the file
+#   and each directory above it up to the home (or up to /) are owned by
+#   the user or root and not writable by group or others; then at most
+#   262144 bytes and 2000 lines are read, and a larger file is "cannot
+#   tell". All of it runs under timeout, LS_SSH_KEY_FILES_TIME_LIMIT seconds
+#   (default 20); when the limit strikes the answer is "cannot tell".
+# - A line counts when it reads "TYPE KEY" or "OPTIONS TYPE KEY", each
+#   followed by an optional comment, and:
+#   - TYPE is one of ssh-ed25519, ssh-rsa, ecdsa-sha2-nistp256,
+#     ecdsa-sha2-nistp384, ecdsa-sha2-nistp521, sk-ssh-ed25519@openssh.com
+#     and sk-ecdsa-sha2-nistp256@openssh.com (a certificate never counts),
+#     and KEY is a base64 field that ssh-keygen -l reads as a key of TYPE;
+#   - OPTIONS holds only no-agent-forwarding, no-port-forwarding,
+#     no-X11-forwarding, no-user-rc (they switch off what a login does not
+#     need), agent-forwarding, port-forwarding, X11-forwarding, user-rc,
+#     pty (they switch on what is on by default) and no-touch-required (it
+#     drops a check). Any other option, no-pty among them, and any option
+#     with a value make the line not count;
+#   - PubkeyAcceptedAlgorithms accepts TYPE (an RSA key signs with
+#     rsa-sha2-512, rsa-sha2-256 or ssh-rsa);
+#   - an RSA key has at least RequiredRSASize bits (1024 where sshd does
+#     not report it);
+#   - a security key (TYPE sk-...) counts only while PubkeyAuthOptions is
+#     none.
 #
-# Not checked: account or password expiry, PAM account rules, and Match
-# blocks that depend on the client's address.
+# Not checked, because they refuse password login as well, so that the
+# baseline takes no access away: account and password expiry and PAM
+# account rules. Outside what the check can see: the client's side (whether
+# the user holds the private key and offers it), the drop-in's own
+# MaxAuthTries and algorithm lists, and every other account.
 
 set -euo pipefail
+export LC_ALL=C
 
 PROG="${0##*/}"
+SSHD_CONFIG="${LS_SSHD_CONFIG:-/etc/ssh/sshd_config}"
+SSHD_DIR="$(dirname -- "$SSHD_CONFIG")"
+MAX_KEY_FILE_BYTES=262144
+MAX_KEY_FILE_LINES=2000
+KEY_FILES_TIME_LIMIT="${LS_SSH_KEY_FILES_TIME_LIMIT:-20}"
+if [[ ! "$KEY_FILES_TIME_LIMIT" =~ ^[1-9][0-9]{0,3}$ ]]; then
+  KEY_FILES_TIME_LIMIT=20
+fi
 
 usage() {
   printf 'Usage: %s [USER]\n' "$PROG" >&2
@@ -65,7 +113,9 @@ usage() {
 
 # answer <yes|no|cannot tell> <why> - the one line, then the exit code.
 answer() {
-  printf '%s: %s\n' "$1" "$2"
+  local why="$2"
+  why="${why//[![:print:]]/?}"
+  printf '%s: %s\n' "$1" "$why"
   if [[ "$1" == "yes" ]]; then
     exit 0
   fi
@@ -148,10 +198,15 @@ values() {
 
 for keyword in pubkeyauthentication authenticationmethods authorizedkeysfile \
   authorizedkeyscommand trustedusercakeys strictmodes pubkeyacceptedalgorithms \
-  forcecommand chrootdirectory; do
+  forcecommand chrootdirectory revokedkeys pubkeyauthoptions permittty; do
   [[ -n "$(first "$keyword")" ]] \
     || answer "cannot tell" "sshd -T -C user=$user did not report $keyword"
 done
+
+# RefuseConnection (OpenSSH 10.0 and later) ends every connection.
+if [[ "$(first refuseconnection)" == "yes" ]]; then
+  answer "no" "RefuseConnection is yes for $user: sshd ends every connection"
+fi
 
 pubkey="$(first pubkeyauthentication)"
 [[ "$pubkey" == "yes" ]] || answer "no" "PubkeyAuthentication is $pubkey for $user"
@@ -175,6 +230,93 @@ force_command="$(first forcecommand)"
 chroot_dir="$(first chrootdirectory)"
 [[ "$chroot_dir" == "none" ]] \
   || answer "cannot tell" "ChrootDirectory $chroot_dir applies to $user; this check does not look into it"
+revoked_keys="$(first revokedkeys)"
+[[ "$revoked_keys" == "none" ]] \
+  || answer "cannot tell" "RevokedKeys $revoked_keys is set; this check does not read it"
+use_pam="$(first usepam)"
+[[ "$use_pam" == "yes" ]] \
+  || answer "cannot tell" "UsePAM is ${use_pam:-not reported}; without PAM sshd refuses a locked account, which this check does not look at"
+[[ "$(first permittty)" == "yes" ]] \
+  || answer "cannot tell" "PermitTTY is no for $user; this check does not count a login without a terminal"
+
+# --- Match blocks sshd -T -C user= does not evaluate
+config_unsure=""
+
+# scan_config <file> <depth>: sets config_unsure when the file, or a file
+# it includes, holds a Match line on another criterion than User, Group or
+# All, or a Match or Include line this check cannot follow.
+scan_config() {
+  local file="$1" depth="$2" line keyword rest token pattern included i
+  local -a tokens matches
+  if ((depth > 16)); then
+    config_unsure="${config_unsure:-Include lines nest deeper than 16 levels}"
+    return 0
+  fi
+  if [[ ! -f "$file" || ! -r "$file" ]]; then
+    config_unsure="${config_unsure:-the configuration file $file cannot be read}"
+    return 0
+  fi
+  while IFS= read -r line || [[ -n "$line" ]]; do
+    line="${line#"${line%%[![:space:]]*}"}"
+    [[ -n "$line" && "$line" != \#* ]] || continue
+    keyword="${line%%[[:space:]=]*}"
+    case "${keyword,,}" in
+      match | include) ;;
+      *) continue ;;
+    esac
+    rest="${line:${#keyword}}"
+    rest="${rest#"${rest%%[![:space:]]*}"}"
+    rest="${rest#=}"
+    if [[ "$rest" == *\"* || "$rest" == *\'* ]]; then
+      config_unsure="${config_unsure:-$file holds a quoted $keyword line, which this check does not parse}"
+      continue
+    fi
+    read -ra tokens <<<"$rest"
+    if [[ "${keyword,,}" == "match" ]]; then
+      i=0
+      while ((i < ${#tokens[@]})); do
+        token="${tokens[i]}"
+        if [[ "$token" == \#* ]]; then
+          break
+        fi
+        case "${token,,}" in
+          all | user=* | group=*) ;;
+          user | group) i=$((i + 1)) ;;
+          *)
+            config_unsure="${config_unsure:-$file holds Match ${token%%=*}, a block sshd -T -C user= does not evaluate}"
+            break
+            ;;
+        esac
+        i=$((i + 1))
+      done
+      continue
+    fi
+    for pattern in "${tokens[@]}"; do
+      if [[ "$pattern" == \#* ]]; then
+        break
+      fi
+      if [[ "$pattern" == "~"* ]]; then
+        config_unsure="${config_unsure:-$file includes $pattern, which this check does not follow}"
+        continue
+      fi
+      if [[ "$pattern" != /* ]]; then
+        pattern="$SSHD_DIR/$pattern"
+      fi
+      shopt -s nullglob
+      # Word splitting cannot happen (the pattern holds no whitespace);
+      # the expansion is the glob sshd runs.
+      # shellcheck disable=SC2206
+      matches=($pattern)
+      shopt -u nullglob
+      for included in "${matches[@]}"; do
+        scan_config "$included" $((depth + 1))
+      done
+    done
+  done <"$file"
+}
+
+scan_config "$SSHD_CONFIG" 0
+[[ -z "$config_unsure" ]] || answer "cannot tell" "$config_unsure"
 
 # --- DenyUsers, AllowUsers, DenyGroups, AllowGroups (sshd_config(5): in
 # this order; each that excludes the user ends the login)
@@ -190,23 +332,15 @@ plain() {
   return 0
 }
 
-# list_verdict <keyword> <allow|deny> <names...>: the names to test come
-# after "--". Sets refused or unsure for this list.
+# list_verdict <keyword> <allow|deny> <entries...>: tests the names in
+# list_names against the entries; sets refused or unsure for this list.
 list_verdict() {
-  local keyword="$1" kind="$2" entry listed=0 pattern=""
+  local keyword="$1" kind="$2" entry candidate listed=0 pattern=""
   shift 2
-  local -a entries=() names=()
-  while (($#)) && [[ "$1" != "--" ]]; do
-    entries+=("$1")
-    shift
-  done
-  shift
-  names=("$@")
-  ((${#entries[@]})) || return 0
-  for entry in "${entries[@]}"; do
+  (($#)) || return 0
+  for entry in "$@"; do
     if plain "$entry"; then
-      local candidate
-      for candidate in "${names[@]}"; do
+      for candidate in "${list_names[@]}"; do
         if [[ "$entry" == "$candidate" ]]; then
           listed=1
         fi
@@ -234,41 +368,30 @@ mapfile -t deny_users < <(values denyusers)
 mapfile -t allow_users < <(values allowusers)
 mapfile -t deny_groups < <(values denygroups)
 mapfile -t allow_groups < <(values allowgroups)
-list_verdict DenyUsers deny "${deny_users[@]}" -- "$user"
-list_verdict AllowUsers allow "${allow_users[@]}" -- "$user"
+list_names=("$user")
+list_verdict DenyUsers deny "${deny_users[@]}"
+list_verdict AllowUsers allow "${allow_users[@]}"
 if ((${#deny_groups[@]} || ${#allow_groups[@]})); then
   # The primary group and the supplementary groups, by name (sshd:
   # ga_init, getgrouplist(3)).
   if group_names="$(id -Gn -- "$user" 2>/dev/null)"; then
-    read -ra user_groups <<<"$group_names"
-    list_verdict DenyGroups deny "${deny_groups[@]}" -- "${user_groups[@]}"
-    list_verdict AllowGroups allow "${allow_groups[@]}" -- "${user_groups[@]}"
+    read -ra list_names <<<"$group_names"
+    list_verdict DenyGroups deny "${deny_groups[@]}"
+    list_verdict AllowGroups allow "${allow_groups[@]}"
   else
     unsure="${unsure:-the groups of $user could not be read for DenyGroups and AllowGroups}"
   fi
 fi
 [[ -z "$refused" ]] || answer "no" "$refused"
 
-# --- the keys
-strict_modes="$(first strictmodes)"
-IFS=, read -ra accepted_algorithms <<<"$(first pubkeyacceptedalgorithms)"
-
-# Whether PubkeyAcceptedAlgorithms takes a key of type $1. An RSA key signs
-# with rsa-sha2-512, rsa-sha2-256 or ssh-rsa.
-algorithm_accepted() {
-  local algorithm
-  for algorithm in "${accepted_algorithms[@]}"; do
-    case "$1" in
-      ssh-rsa)
-        case "$algorithm" in rsa-sha2-512 | rsa-sha2-256 | ssh-rsa) return 0 ;; esac
-        ;;
-      *)
-        [[ "$algorithm" == "$1" ]] && return 0
-        ;;
-    esac
-  done
-  return 1
-}
+# --- the key files
+rsa_min="$(first requiredrsasize)"
+rsa_min="${rsa_min:-1024}"
+[[ "$rsa_min" =~ ^[0-9]+$ ]] || answer "cannot tell" "RequiredRSASize $rsa_min is not a number"
+security_keys=no
+if [[ "$(first pubkeyauthoptions)" == "none" ]]; then
+  security_keys=yes
+fi
 
 # The path sshd makes of an AuthorizedKeysFile entry (expand_authorized_keys
 # in auth.c): %% %h %u %U replaced, relative to the home. Fails on any
@@ -295,6 +418,53 @@ expand_keys_file() {
   printf '%s\n' "$out"
 }
 
+# The functions below run in the bash that reads the key files with the
+# user's ids (read_key_files). They know only their arguments and the
+# KL_* variables of that bash.
+
+# Whether $1 is one of the plain key types that count; sets shown to the
+# type ssh-keygen -l shows for it.
+plain_key_type() {
+  case "$1" in
+    ssh-ed25519) shown="ED25519" ;;
+    ssh-rsa) shown="RSA" ;;
+    ecdsa-sha2-nistp256 | ecdsa-sha2-nistp384 | ecdsa-sha2-nistp521) shown="ECDSA" ;;
+    sk-ssh-ed25519@openssh.com) shown="ED25519-SK" ;;
+    sk-ecdsa-sha2-nistp256@openssh.com) shown="ECDSA-SK" ;;
+    *) return 1 ;;
+  esac
+  return 0
+}
+
+# The options that count (sshd(8), AUTHORIZED_KEYS FILE FORMAT); keywords
+# are case-insensitive.
+harmless_option() {
+  case "${1,,}" in
+    no-agent-forwarding | no-port-forwarding | no-x11-forwarding | no-user-rc) return 0 ;;
+    agent-forwarding | port-forwarding | x11-forwarding | user-rc | pty) return 0 ;;
+    no-touch-required) return 0 ;;
+  esac
+  return 1
+}
+
+# Whether PubkeyAcceptedAlgorithms takes a key of type $1.
+algorithm_accepted() {
+  local algorithm
+  for algorithm in "${accepted_algorithms[@]}"; do
+    case "$1" in
+      ssh-rsa)
+        case "$algorithm" in rsa-sha2-512 | rsa-sha2-256 | ssh-rsa) return 0 ;; esac
+        ;;
+      *)
+        if [[ "$algorithm" == "$1" ]]; then
+          return 0
+        fi
+        ;;
+    esac
+  done
+  return 1
+}
+
 # strict_modes_problem <file>: nothing when StrictModes accepts the file,
 # else why not (misc.c safe_path): the file and each directory above it up
 # to the home, or up to /, owned by the user or root and not writable by
@@ -305,13 +475,9 @@ strict_modes_problem() {
     printf 'its real path cannot be resolved'
     return 0
   }
-  home_real="$(realpath -e -- "$home" 2>/dev/null || true)"
-  if [[ ! -f "$real" ]]; then
-    printf '%s is not a regular file' "$real"
-    return 0
-  fi
+  home_real="$(realpath -e -- "$KL_HOME" 2>/dev/null || true)"
   read -r owner mode < <(stat -c '%u %a' -- "$real")
-  if [[ "$owner" != 0 && "$owner" != "$uid" ]] || (((8#$mode & 8#022) != 0)); then
+  if [[ "$owner" != 0 && "$owner" != "$KL_UID" ]] || (((8#$mode & 8#022) != 0)); then
     printf 'StrictModes refuses it: bad ownership or modes for %s' "$real"
     return 0
   fi
@@ -322,85 +488,144 @@ strict_modes_problem() {
       printf 'StrictModes refuses it: %s cannot be read' "$dir"
       return 0
     fi
-    if [[ "$owner" != 0 && "$owner" != "$uid" ]] || (((8#$mode & 8#022) != 0)); then
+    if [[ "$owner" != 0 && "$owner" != "$KL_UID" ]] || (((8#$mode & 8#022) != 0)); then
       printf 'StrictModes refuses it: bad ownership or modes for the directory %s' "$dir"
       return 0
     fi
-    [[ -n "$home_real" && "$dir" == "$home_real" ]] && return 0
-    [[ "$dir" == "/" || "$dir" == "." ]] && return 0
+    if [[ -n "$home_real" && "$dir" == "$home_real" ]] || [[ "$dir" == "/" || "$dir" == "." ]]; then
+      return 0
+    fi
   done
 }
 
-# The content of file $1 as the user reads it: sshd opens the file with the
-# user's ids (temporarily_use_uid in auth2-pubkey.c). Fails when the user
-# cannot read it.
-read_as_user() {
-  if [[ "$(id -u)" == "$uid" ]]; then
-    cat -- "$1"
-  else
-    setpriv --reuid="$uid" --regid="$gid" --init-groups --inh-caps=-all -- cat -- "$1"
+# line_verdict <line>: sets verdict to usable, restricted, rejected:<why>,
+# or nothing when the line holds no key that counts.
+line_verdict() {
+  local options="" type blob fingerprint bits option shown
+  local -a fields opts
+  verdict=""
+  read -ra fields <<<"$1"
+  # An option with a value is quoted (command="...", from="..."): none of
+  # those counts, whatever follows.
+  if [[ "${fields[0]}" == *\"* ]]; then
+    verdict="restricted"
+    return 0
   fi
-}
-
-# The options that do not restrict a login to a shell (sshd(8),
-# AUTHORIZED_KEYS FILE FORMAT): forwarding, ~/.ssh/rc and a pty switched on
-# or off, and no-touch-required, which only drops a check. verify-required
-# adds one (a PIN on a FIDO key) and does not count. Keywords are
-# case-insensitive.
-harmless_option() {
-  case "${1,,}" in
-    no-agent-forwarding | no-port-forwarding | no-x11-forwarding | no-user-rc) return 0 ;;
-    agent-forwarding | port-forwarding | x11-forwarding | user-rc | pty) return 0 ;;
-    no-touch-required) return 0 ;;
+  if plain_key_type "${fields[0]}"; then
+    type="${fields[0]}"
+    blob="${fields[1]:-}"
+  else
+    options="${fields[0]}"
+    type="${fields[1]:-}"
+    blob="${fields[2]:-}"
+    plain_key_type "$type" || return 0
+  fi
+  [[ "$blob" =~ ^AAAA[A-Za-z0-9+/]+={0,2}$ ]] || return 0
+  # ssh-keygen -l prints "BITS FINGERPRINT COMMENT (TYPE)" (ssh-keygen.c,
+  # fingerprint_one_key); only the type and the key go in.
+  fingerprint="$(ssh-keygen -l -f - <<<"$type $blob" 2>/dev/null)" || return 0
+  bits="${fingerprint%% *}"
+  [[ "$bits" =~ ^[0-9]+$ && "$fingerprint" == *" ($shown)" ]] || return 0
+  case "$type" in
+    ecdsa-sha2-nistp*)
+      [[ "$bits" == "${type#ecdsa-sha2-nistp}" ]] || return 0
+      ;;
   esac
-  return 1
+  if [[ -n "$options" ]]; then
+    IFS=, read -ra opts <<<"$options"
+    for option in "${opts[@]}"; do
+      if ! harmless_option "$option"; then
+        verdict="restricted"
+        return 0
+      fi
+    done
+  fi
+  if ! algorithm_accepted "$type"; then
+    verdict="rejected:PubkeyAcceptedAlgorithms does not accept $type"
+  elif [[ "$type" == "ssh-rsa" ]] && ((bits < KL_RSA_MIN)); then
+    verdict="rejected:RequiredRSASize $KL_RSA_MIN refuses an RSA key of $bits bits"
+  elif [[ "$type" == sk-* && "$KL_SECURITY_KEYS" != "yes" ]]; then
+    verdict="rejected:PubkeyAuthOptions is not none, and this check does not count a security key then"
+  else
+    verdict="usable"
+  fi
+  return 0
 }
 
-# usable_keys <content>: sets usable_count to the number of lines that
-# count as a usable key, and restricted_lines and rejected_types for the
-# reason. It runs in this shell, not in a subshell, so that they stay set.
-usable_keys() {
-  local line first_field key_type option
-  local -a options
-  usable_count=0
-  while IFS= read -r line || [[ -n "$line" ]]; do
-    line="${line#"${line%%[![:space:]]*}"}"
-    [[ -n "$line" && "$line" != \#* ]] || continue
-    # ssh-keygen -l reads authorized_keys lines, options included, and
-    # fails when the input holds no public key (ssh-keygen.c,
-    # do_fingerprint); "-" is standard input. A line without a key is no
-    # key, whatever else it holds.
-    if ! ssh-keygen -l -f - <<<"$line" >/dev/null 2>&1; then
+# key_side <file...>: prints one line, "found<TAB>FILE", "none<TAB>NOTE" or
+# "unsure<TAB>WHY". Runs with the user's ids.
+key_side() {
+  local file content line note="" restricted=0 rejected="" problem verdict
+  local -a lines accepted_algorithms
+  IFS=, read -ra accepted_algorithms <<<"$KL_ALGORITHMS"
+  for file in "$@"; do
+    # sshd's order (auth2-pubkeyfile.c auth_openfile, auth_secure_path):
+    # open, a regular file, StrictModes, then the content.
+    [[ -e "$file" ]] || continue
+    if [[ ! -f "$file" ]]; then
+      note="${note:-$file is not a regular file}"
       continue
     fi
-    first_field="${line%%[[:space:]]*}"
-    if [[ "$first_field" =~ ^(ssh-|ecdsa-|sk-) ]]; then
-      key_type="$first_field"
-    else
-      # An options field. A value is always quoted (command="...",
-      # from="..."), so a quote means an option with a value: none of
-      # those counts.
-      if [[ "$first_field" == *\"* ]]; then
-        restricted_lines=$((restricted_lines + 1))
+    [[ -r "$file" ]] || continue
+    if [[ "$KL_STRICT" == "yes" ]]; then
+      problem="$(strict_modes_problem "$file")"
+      if [[ -n "$problem" ]]; then
+        note="${note:-$file: $problem}"
         continue
       fi
-      IFS=, read -ra options <<<"$first_field"
-      for option in "${options[@]}"; do
-        if ! harmless_option "$option"; then
-          restricted_lines=$((restricted_lines + 1))
-          continue 2
-        fi
-      done
-      key_type="${line#"$first_field"}"
-      key_type="${key_type#"${key_type%%[![:space:]]*}"}"
-      key_type="${key_type%%[[:space:]]*}"
     fi
-    if ! algorithm_accepted "$key_type"; then
-      rejected_types="${rejected_types:-$key_type}"
-      continue
+    content=""
+    IFS= read -r -N "$((KL_MAX_BYTES + 1))" content <"$file" || true
+    if ((${#content} > KL_MAX_BYTES)); then
+      printf 'unsure\t%s is larger than %s bytes, more than this check reads\n' "$file" "$KL_MAX_BYTES"
+      return 0
     fi
-    usable_count=$((usable_count + 1))
-  done <<<"$1"
+    content="${content%$'\n'}"
+    mapfile -t lines <<<"$content"
+    if ((${#lines[@]} > KL_MAX_LINES)); then
+      printf 'unsure\t%s has more than %s lines, more than this check reads\n' "$file" "$KL_MAX_LINES"
+      return 0
+    fi
+    for line in "${lines[@]}"; do
+      line="${line#"${line%%[![:space:]]*}"}"
+      [[ -n "$line" && "$line" != \#* ]] || continue
+      line_verdict "$line"
+      case "$verdict" in
+        usable)
+          printf 'found\t%s\n' "$file"
+          return 0
+          ;;
+        restricted) restricted=1 ;;
+        rejected:*) rejected="${rejected:-${verdict#rejected:}}" ;;
+      esac
+    done
+  done
+  if [[ -z "$note" ]]; then
+    if ((restricted)); then
+      note="keys with options that restrict the login, such as command= or from=, do not count"
+    else
+      note="$rejected"
+    fi
+  fi
+  printf 'none\t%s\n' "$note"
+}
+
+KEY_SIDE="$(declare -f plain_key_type harmless_option algorithm_accepted strict_modes_problem \
+  line_verdict key_side)"
+
+# read_key_files <file...>: key_side with the user's ids, under the time
+# limit, with nothing to read from the caller.
+read_key_files() {
+  local -a as_user=()
+  if [[ "$(id -u)" != "$uid" ]]; then
+    as_user=(setpriv "--reuid=$uid" "--regid=$gid" --init-groups --inh-caps=-all --)
+  fi
+  KL_HOME="$home" KL_UID="$uid" KL_STRICT="$(first strictmodes)" \
+    KL_ALGORITHMS="$(first pubkeyacceptedalgorithms)" KL_RSA_MIN="$rsa_min" \
+    KL_SECURITY_KEYS="$security_keys" KL_MAX_BYTES="$MAX_KEY_FILE_BYTES" \
+    KL_MAX_LINES="$MAX_KEY_FILE_LINES" \
+    timeout -k 2 "$KEY_FILES_TIME_LIMIT" "${as_user[@]}" \
+    bash -c "$KEY_SIDE"$'\ncd / || exit 1\nkey_side "$@"' read-key-files "$@" </dev/null
 }
 
 command -v ssh-keygen >/dev/null 2>&1 \
@@ -408,10 +633,6 @@ command -v ssh-keygen >/dev/null 2>&1 \
 
 read -ra key_file_entries <<<"$(first authorizedkeysfile)"
 checked_files=()
-file_problem=""
-usable_count=0
-restricted_lines=0
-rejected_types=""
 other_source=""
 for key_file_entry in "${key_file_entries[@]}"; do
   [[ "$key_file_entry" != "none" ]] || continue
@@ -424,26 +645,37 @@ for key_file_entry in "${key_file_entries[@]}"; do
     continue
   fi
   checked_files+=("$key_file")
-  [[ -e "$key_file" ]] || continue
-  if ! content="$(read_as_user "$key_file" 2>/dev/null)"; then
-    file_problem="${file_problem:-$user cannot read $key_file}"
-    continue
-  fi
-  if [[ "$strict_modes" == "yes" ]]; then
-    problem="$(strict_modes_problem "$key_file")"
-    if [[ -n "$problem" ]]; then
-      file_problem="${file_problem:-$key_file: $problem}"
-      continue
-    fi
-  fi
-  usable_keys "$content"
-  if ((usable_count > 0)); then
-    if [[ -n "$unsure" ]]; then
-      answer "cannot tell" "$unsure"
-    fi
-    answer "yes" "$user can log in over SSH with a key from $key_file"
-  fi
 done
+
+key_kind=""
+key_detail=""
+if ((${#checked_files[@]})); then
+  key_rc=0
+  key_result="$(read_key_files "${checked_files[@]}")" || key_rc=$?
+  case "$key_rc" in
+    0) ;;
+    124 | 137)
+      answer "cannot tell" "reading the key files of $user took longer than $KEY_FILES_TIME_LIMIT s"
+      ;;
+    *)
+      answer "cannot tell" "the key files of $user could not be read with its ids (exit $key_rc)"
+      ;;
+  esac
+  IFS=$'\t' read -r key_kind key_detail <<<"$key_result" || true
+  case "$key_kind" in
+    found)
+      [[ -z "$unsure" ]] || answer "cannot tell" "$unsure"
+      answer "yes" "$user can log in over SSH with a key from $key_detail"
+      ;;
+    unsure)
+      answer "cannot tell" "$key_detail"
+      ;;
+    none) ;;
+    *)
+      answer "cannot tell" "reading the key files of $user gave no answer"
+      ;;
+  esac
+fi
 
 authorized_keys_command="$(first authorizedkeyscommand)"
 if [[ -z "$other_source" && "$authorized_keys_command" != "none" ]]; then
@@ -460,12 +692,8 @@ if ((${#checked_files[@]})); then
 else
   why="AuthorizedKeysFile names no file for $user"
 fi
-if [[ -n "$file_problem" ]]; then
-  why+=" ($file_problem)"
-elif ((restricted_lines)); then
-  why+=" (keys with options that restrict the login, such as command= or from=, do not count)"
-elif [[ -n "$rejected_types" ]]; then
-  why+=" (PubkeyAcceptedAlgorithms does not accept $rejected_types)"
+if [[ -n "$key_detail" ]]; then
+  why+=" ($key_detail)"
 fi
 if [[ -n "$other_source" ]]; then
   answer "cannot tell" "$why, and keys may come from $other_source"
