@@ -13,6 +13,15 @@ and `install-security-timer.sh`. The executed scripts are copied to
 `/usr/local/lib/linux-setup/scripts/` (root:root) so the timer never runs
 code from a user-writable checkout.
 
+**Upgrading from an earlier layout:** an early layout of linux-setup
+installed a weekly audit timer and service and two launchers in `/usr/bin`
+that ran code from `/opt/linux-setup`. `harden` stops and disables those
+units, backs up the units and launchers to `/var/backups/linux-setup` and
+removes them; until then `audit` reports them (`setup.earlier_units_present`).
+`/opt/linux-setup` itself is only reported (`setup.earlier_tree_present`):
+nothing starts from it once the units are gone, so review it and remove it
+yourself.
+
 Manage it:
 ```bash
 sudo systemctl list-timers | grep security-check

@@ -33,9 +33,15 @@ teardown() {
 }
 
 @test "install_apt includes the toolkit's own hard dependencies" {
-  run grep "apt install -y" "$REPO_ROOT/scripts/provision-security.sh"
+  [ -n "${GITHUB_ACTIONS:-}" ] || skip "runs as root, only on the CI runner"
+  # harden with the stand-in apt: each package must be a whole argument of
+  # the "apt install -y" call it made, not a piece of any line of the source.
+  run sudo env PATH="$STUB:$PATH" bash "$REPO_ROOT/scripts/provision-security.sh" harden
+  [ "$status" -eq 0 ]
+  grep -q "^apt install -y " "$CALLS"
+  local pkg
   for pkg in jq python3-venv curl gnupg; do
-    [[ "$output" == *"$pkg"* ]]
+    grep -qE "^apt install -y( [^ ]+)* ${pkg}( |\$)" "$CALLS"
   done
 }
 
@@ -57,8 +63,9 @@ teardown() {
     [ "$(basename "$f")" = "jq" ] || ln -s "$f" "$STUB/nojq-bin/" 2>/dev/null || true
   done
   run sudo env PATH="$STUB:$STUB/nojq-bin" bash "$REPO_ROOT/scripts/provision-security.sh" audit
-  [ "$status" -ne 0 ]
-  [[ "$output" == *"jq"* ]]
+  # die() in provision-security.sh: exit 1 with the reason
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"jq is required but not installed"* ]]
 }
 
 @test "harden deploys gui/ root-owned into the install tree" {
