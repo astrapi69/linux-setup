@@ -1,9 +1,12 @@
-"""What the CLI prints on standard output with --json.
+"""What the CLI prints on standard output with --json: one JSON document.
 
 Three subcommands take --json: plan, processes and compliance. processes
 and compliance run a script (verify-processes.sh, compliance-scan.sh) that
 writes lines for a person while it works, and then print the report the
-script wrote. plan runs provision-security.sh plan and prints the plan.
+script wrote; with --json the script's standard output goes to the CLI's
+standard error, and a report that is not JSON gives a document that says
+so. plan runs provision-security.sh plan with its output captured and
+prints the plan. Without --json the output stays as it was.
 
 Each case runs the CLI in this process with a stand-in for the script: a
 bash script that writes a line for a person to standard output and one to
@@ -66,43 +69,37 @@ def scripts(tmp_path, monkeypatch):
     return {"dir": d, "processes": processes, "compliance": compliance}
 
 
-def _not_json(text):
-    try:
-        json.loads(text)
-    except json.JSONDecodeError:
-        return True
-    return False
-
-
-# PIN: the script writes to the CLI's own standard output, so its line comes
-# before the JSON, and the output as a whole is not JSON.
-def test_processes_json_prints_the_script_line_before_the_report(monkeypatch, scripts, capfd):
+# The script's line goes to standard error; standard output is the report.
+def test_processes_json_prints_only_the_report(monkeypatch, scripts, capfd):
     code = _run(monkeypatch, ["processes", "--json"])
     out, err = capfd.readouterr()
     assert code == 0
-    assert out.startswith(FOR_A_PERSON + "\n")
-    assert _not_json(out)
-    assert json.loads(out[len(FOR_A_PERSON) + 1:]) == PROCESSES_DOC
+    assert json.loads(out) == PROCESSES_DOC
+    assert FOR_A_PERSON in err
     assert ON_STDERR in err
 
 
-# PIN: the same for compliance.
-def test_compliance_json_prints_the_script_line_before_the_report(monkeypatch, scripts, capfd):
+def test_compliance_json_prints_only_the_report(monkeypatch, scripts, capfd):
     code = _run(monkeypatch, ["compliance", "--json"])
     out, err = capfd.readouterr()
     assert code == 0
-    assert out.startswith(FOR_A_PERSON + "\n")
-    assert _not_json(out)
-    assert json.loads(out[len(FOR_A_PERSON) + 1:]) == COMPLIANCE_DOC
+    assert json.loads(out) == COMPLIANCE_DOC
+    assert FOR_A_PERSON in err
     assert ON_STDERR in err
 
 
-# PIN: a report that is not JSON is printed as it is.
-def test_processes_json_prints_a_report_that_is_not_json_as_it_is(monkeypatch, scripts, capfd):
-    scripts["processes"].write_text("not a JSON document\n", encoding="utf-8")
-    _run(monkeypatch, ["processes", "--json"])
+# A report that is not JSON gives a document that names it, on standard
+# output, and the exit code of the script.
+@pytest.mark.parametrize("cmd", ["processes", "compliance"])
+def test_json_with_a_report_that_is_not_json_prints_a_document_that_says_so(monkeypatch, scripts, capfd, cmd):
+    scripts[cmd].write_text("not a JSON document\n", encoding="utf-8")
+    code = _run(monkeypatch, [cmd, "--json"])
     out, _ = capfd.readouterr()
-    assert out.endswith("not a JSON document\n\n")
+    assert code == 0
+    doc = json.loads(out)
+    assert doc["findings"] == []
+    assert str(scripts[cmd]) in doc["error"]
+    assert "not JSON" in doc["error"]
 
 
 @pytest.mark.parametrize("cmd", ["processes", "compliance"])
@@ -110,8 +107,7 @@ def test_json_without_a_report_prints_a_document_that_says_so(monkeypatch, scrip
     scripts[cmd].unlink()
     _run(monkeypatch, [cmd, "--json"])
     out, _ = capfd.readouterr()
-    doc = json.loads(out.splitlines()[-1])
-    assert doc == {"findings": [], "info": "no report yet"}
+    assert json.loads(out) == {"findings": [], "info": "no report yet"}
 
 
 @pytest.mark.parametrize("cmd", ["processes", "compliance"])
@@ -119,6 +115,8 @@ def test_the_exit_code_of_the_script_is_the_exit_code_of_the_cli(monkeypatch, sc
     name = "verify-processes.sh" if cmd == "processes" else "compliance-scan.sh"
     _stand_in(scripts["dir"] / name, rc=3)
     assert _run(monkeypatch, [cmd, "--json"]) == 3
+    out, _ = capfd.readouterr()
+    assert json.loads(out)["findings"] is not None
     assert _run(monkeypatch, [cmd]) == 3
     capfd.readouterr()
 

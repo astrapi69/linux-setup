@@ -17,6 +17,16 @@
 `audit`, `harden`, `fix` and `rollback` run the scripts directly, not through
 the D-Bus daemon, and need root.
 
+With `--json`, `plan`, `processes` and `compliance` print exactly one JSON
+document on standard output, so a program can read it whole (for example
+`linux-setup processes --json | jq .findings`). What their script writes
+for a person while it runs goes to standard error. For `processes` and
+`compliance`, a report that is missing gives
+`{"findings": [], "info": "no report yet"}`, one that is not JSON
+`{"findings": [], "error": "the report <path> is not JSON"}`, and the exit
+code is the script's. Without `--json`, their script's lines and a summary
+of the report go to standard output.
+
 ## Core scripts (`scripts/`)
 
 | Script | Function |
