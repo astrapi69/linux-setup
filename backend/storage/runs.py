@@ -4,12 +4,16 @@ Each run has a log and a JSON named after its stamp:
 provision-security_<stamp>.log and .json. The services reserve the stamp
 of a run they start; a run started in a terminal names its files after
 its own clock.
+
+A run that writes no log (a check, the preview, a restore) keeps its output
+in memory instead, in an OutputBuffer, which reads as a log does (issue #221).
 """
 
 import datetime
 import json
 import os
 import re
+import threading
 
 LOG_BASE = "/var/log/linux-setup"
 
@@ -26,6 +30,13 @@ RUN_JSON_LOOKBACK = 20   # newest run JSON files looked at, at most
 # A caller that gets a full piece asks again at once, so the bound limits
 # the size of a reply, not how fast the text reaches the caller.
 LOG_PIECE_BYTES = 64 * 1024
+
+# The most bytes of a run's output an OutputBuffer keeps (issue #221): four
+# replies of RunOutput. The caller reads once a second and up to 16 replies
+# at once, so it loses nothing unless a script writes more than this in one
+# second; the record of each caller's latest run keeps its buffer until the
+# caller's next run, for at most linux_setupd.RUNS_KEPT callers.
+OUTPUT_KEPT_BYTES = 4 * LOG_PIECE_BYTES
 
 
 def ensure_dir():
@@ -128,6 +139,13 @@ def read_log_from(log_file, offset, ended=False, limit=LOG_PIECE_BYTES):
             data = lf.read(limit)
     except (OSError, ValueError, OverflowError):
         return "", offset
+    return _piece(data, offset, offset, ended, limit)
+
+
+def _piece(data, offset, start, ended, limit):
+    """(text, next offset) of data, read from the byte offset start on
+    with at most limit bytes; ("", offset) when no whole line is in it.
+    The rule of read_log_from, shared with OutputBuffer.read_from."""
     if not data:
         return "", offset
     if len(data) < limit and ended:
@@ -138,7 +156,54 @@ def read_log_from(log_file, offset, ended=False, limit=LOG_PIECE_BYTES):
             if len(data) < limit:
                 return "", offset
             taken = _character_end(data)
-    return data[:taken].decode("utf-8", errors="replace"), offset + taken
+    return data[:taken].decode("utf-8", errors="replace"), start + taken
+
+
+def _character_start(data, index):
+    """The first index from index on at which no UTF-8 character goes on."""
+    while index < len(data) and data[index] & 0xC0 == 0x80:
+        index += 1
+    return index
+
+
+class OutputBuffer:
+    """The output of a run that writes no log, kept in memory (issue #221).
+
+    The process check, the AIDE check, the compliance scan, the preview and
+    the restore capture their script's output for their reply; the daemon
+    hands each piece to write as it arrives, and RunOutput reads it with
+    read_from, by byte offset as read_log_from reads a log. It keeps at most
+    `limit` bytes: when more arrive, the oldest whole lines go first (a
+    single line longer than the limit is cut between two characters), and
+    the offsets go on counting every byte written, so a caller that has
+    read less than what was dropped goes on at the first byte kept. write
+    runs in the worker thread of the run, read_from on the daemon's event
+    loop; a lock keeps them apart.
+    """
+
+    def __init__(self, limit=None):
+        self._limit = OUTPUT_KEPT_BYTES if limit is None else limit
+        self._lock = threading.Lock()
+        self._data = bytearray()
+        self._start = 0   # the offset of the first byte kept
+
+    def write(self, data):
+        with self._lock:
+            self._data += data
+            excess = len(self._data) - self._limit
+            if excess > 0:
+                line_end = self._data.find(b"\n", excess - 1)
+                drop = line_end + 1 if line_end >= 0 else _character_start(self._data, excess)
+                del self._data[:drop]
+                self._start += drop
+
+    def read_from(self, offset, ended=False, limit=LOG_PIECE_BYTES):
+        """(text, next offset): the output from the byte offset on, as read_log_from."""
+        with self._lock:
+            start = max(offset, self._start)
+            begin = start - self._start
+            data = bytes(self._data[begin:begin + limit])
+        return _piece(data, offset, start, ended, limit)
 
 
 def parse_aware(value):
