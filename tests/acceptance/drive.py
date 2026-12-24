@@ -58,7 +58,13 @@ REPO_ROOT = Path(__file__).resolve().parent.parent.parent
 
 
 def _proc_entries():
-    """(pid, ppid, starttime, argv) of every process with a command line."""
+    """(pid, ppid, starttime, cgroup, argv) of every process with a command line.
+
+    cgroup is the path of the process's cgroup v2 ("0::<path>" in
+    /proc/<pid>/cgroup, cgroups(7)); "?" when it cannot be read. A process
+    started by a systemd timer or service runs in that unit's cgroup, one
+    started from the job's shell (through sudo as well) in the job's.
+    """
     for entry in os.scandir("/proc"):
         if not entry.name.isdigit():
             continue
@@ -71,32 +77,41 @@ def _proc_entries():
             continue
         if not cmdline:
             continue
+        cgroup = "?"
+        try:
+            with open(f"/proc/{entry.name}/cgroup", "rb") as f:
+                for raw in f.read().decode("utf-8", "replace").splitlines():
+                    if raw.startswith("0::"):
+                        cgroup = raw[3:] or "/"
+        except OSError:
+            pass
         # Fields after the command name in parentheses start with field 3
         # (state); ppid is field 4, starttime field 22 (proc(5)).
         rest = stat.rsplit(b")", 1)[1].split()
         ppid = rest[1].decode()
         start = rest[19].decode()
         argv = [a.decode("utf-8", "replace") for a in cmdline.rstrip(b"\0").split(b"\0")]
-        yield entry.name, ppid, start, argv
+        yield entry.name, ppid, start, cgroup, argv
 
 
 def cmd_proc_watch(args):
     """Sample the process table until the stop file exists.
 
     Writes one line per process and command line seen for the first time:
-    wall clock, pid, ppid, argv joined by single spaces. A process that
-    execs keeps its pid and start time and gets a line per command line.
+    wall clock, pid, ppid, cgroup, argv joined by single spaces, separated
+    by tabs. A process that execs keeps its pid and start time and gets a
+    line per command line.
     """
     seen = set()
     stop = Path(args.stop)
     with open(args.out, "w", encoding="utf-8") as out:
         while not stop.exists():
-            for pid, ppid, start, argv in _proc_entries():
+            for pid, ppid, start, cgroup, argv in _proc_entries():
                 key = (pid, start, tuple(argv))
                 if key in seen:
                     continue
                 seen.add(key)
-                out.write(f"{time.time():.3f}\t{pid}\t{ppid}\t{' '.join(argv)}\n")
+                out.write(f"{time.time():.3f}\t{pid}\t{ppid}\t{cgroup}\t{' '.join(argv)}\n")
             out.flush()
             time.sleep(args.interval)
     return 0
@@ -139,18 +154,38 @@ def invocation(argv):
 
 
 def cmd_proc_find(args):
-    """Print the lines of a proc-watch table whose program and arguments match."""
+    """Print the lines of a proc-watch table whose program and arguments match.
+
+    With --cgroup, only the lines of processes in that cgroup; with
+    --not-cgroup, only those outside it.
+    """
     with open(args.file, encoding="utf-8") as f:
         for line in f:
-            parts = line.rstrip("\n").split("\t", 3)
-            if len(parts) != 4:
+            parts = line.rstrip("\n").split("\t", 4)
+            if len(parts) != 5:
                 continue
-            program, rest = invocation(parts[3].split(" "))
+            if args.cgroup is not None and parts[3] != args.cgroup:
+                continue
+            if args.not_cgroup is not None and parts[3] == args.not_cgroup:
+                continue
+            program, rest = invocation(parts[4].split(" "))
             if program != args.program:
                 continue
             if all(a in rest for a in args.arg):
                 sys.stdout.write(line)
     return 0
+
+
+def cmd_proc_cgroup(args):
+    """Print the cgroup of the first process of the table whose command line
+    contains the text; exit 1 when there is none."""
+    with open(args.file, encoding="utf-8") as f:
+        for line in f:
+            parts = line.rstrip("\n").split("\t", 4)
+            if len(parts) == 5 and args.contains in parts[4] and parts[3] != "?":
+                sys.stdout.write(parts[3] + "\n")
+                return 0
+    return 1
 
 
 # --- units (#63) -------------------------------------------------------------
@@ -831,7 +866,14 @@ def main(argv=None):
     p.add_argument("--file", required=True)
     p.add_argument("--program", required=True)
     p.add_argument("--arg", action="append", default=[])
+    p.add_argument("--cgroup")
+    p.add_argument("--not-cgroup")
     p.set_defaults(func=cmd_proc_find)
+
+    p = sub.add_parser("proc-cgroup")
+    p.add_argument("--file", required=True)
+    p.add_argument("--contains", required=True)
+    p.set_defaults(func=cmd_proc_cgroup)
 
     p = sub.add_parser("check-units")
     p.add_argument("--repo", required=True)

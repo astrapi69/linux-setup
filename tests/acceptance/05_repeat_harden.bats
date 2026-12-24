@@ -7,7 +7,8 @@
 # AC-2.16: docs/wiki/Hardening-Guide.md, line 7 and "What harden skips, and
 #   what always runs fresh": each row of the table is one case, measured
 #   from the second run's own log and from the process table (drive.py
-#   proc-watch samples /proc every 50 ms during the run), and no scanner
+#   proc-watch samples /proc every 50 ms during the run; a process counts
+#   as the run's when it is in the harden process's cgroup), and no scanner
 #   runs.
 # Three measurements for issue #151, printed into the step summary, with no
 # assertion: the wall time of both runs, the files below the trees the
@@ -30,18 +31,39 @@ setup() {
   acc_init
 }
 
-# found <program> [<arg>...]: the number of processes of the second run's
-# process table that ran <program> with all of the arguments; the matches
-# go to stderr. Fails when the table cannot be read.
+# found <program> [<arg>...]: the number of processes of the second run
+# that ran <program> with all of the arguments: the processes of the table
+# in the cgroup of the harden process itself (state/harden-2.cgroup). A
+# process a systemd timer starts meanwhile runs in its unit's cgroup and is
+# not the run's: in run 51594919241 the chkrootkit package's own
+# chkrootkit.timer, which the first harden's install enabled, started
+# chkrootkit while the second harden took the AIDE baseline. The matches
+# go to stderr. Fails when the table or the cgroup cannot be read.
 found() {
-  local program="$1" a args=() out="$ACC_DIR/state/found.txt"
+  local program="$1" a args=() out="$ACC_DIR/state/found.txt" cgroup
   shift
   for a in "$@"; do
     args+=("--arg=$a")
   done
-  python3 -I "$ACC_DRIVE" proc-find --file "$ACC_DIR/state/proc-2.tsv" --program "$program" "${args[@]}" > "$out" || return 1
+  cgroup="$(cat "$ACC_DIR/state/harden-2.cgroup")" || return 1
+  [ -n "$cgroup" ] || return 1
+  python3 -I "$ACC_DRIVE" proc-find --file "$ACC_DIR/state/proc-2.tsv" --cgroup "$cgroup" \
+    --program "$program" "${args[@]}" > "$out" || return 1
   cat -- "$out" >&2
   wc -l < "$out"
+}
+
+# elsewhere <program> [<arg>...]: the matches outside the run's cgroup,
+# printed for the record; no assertion.
+elsewhere() {
+  local program="$1" a args=()
+  shift
+  for a in "$@"; do
+    args+=("--arg=$a")
+  done
+  echo "$program $* outside the run's cgroup:"
+  python3 -I "$ACC_DRIVE" proc-find --file "$ACC_DIR/state/proc-2.tsv" \
+    --not-cgroup "$(cat "$ACC_DIR/state/harden-2.cgroup")" --program "$program" "${args[@]}"
 }
 
 # expect_count <op> <number> <program> [<arg>...]: the count of found
@@ -123,7 +145,10 @@ log_time() {
     acc_note "- c. the second harden renewed the AIDE baseline: no (\"Taking the AIDE baseline\": ${t1:-absent}, \"AIDE baseline renewed\": ${t2:-absent})"
   fi
   first="$(head -n 1 "$ACC_DIR/state/proc-2.tsv" | cut -f1)"
-  acc_note "- process table: $(wc -l < "$ACC_DIR/state/proc-2.tsv") process command lines sampled every 50 ms from $first"
+  # The cgroup of the run: that of the harden process itself.
+  python3 -I "$ACC_DRIVE" proc-cgroup --file "$ACC_DIR/state/proc-2.tsv" \
+    --contains 'scripts/provision-security.sh harden' > "$ACC_DIR/state/harden-2.cgroup" || true
+  acc_note "- process table: $(wc -l < "$ACC_DIR/state/proc-2.tsv") process command lines sampled every 50 ms from $first; the run's cgroup: $(cat "$ACC_DIR/state/harden-2.cgroup")"
 }
 
 @test "AC-2.15: the second harden exits 0" {
@@ -177,6 +202,8 @@ log_time() {
 @test "AC-2.16: no scanner runs in the second harden" {
   grep -F 'Lynis and chkrootkit do not run in harden' "$ACC_DIR/logs/harden-2.log"
   sudo jq -e '[.findings[]?.id] | index("scan.not_run_in_harden") != null' "$(cat "$ACC_DIR/state/harden-2.json.path")"
+  elsewhere lynis
+  elsewhere chkrootkit
   expect_count -eq 0 lynis
   expect_count -eq 0 chkrootkit
 }
