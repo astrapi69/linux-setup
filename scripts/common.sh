@@ -262,8 +262,9 @@ backup_drop_unchanged() {
 # /etc/default/linux-setup, the EnvironmentFile= of security-check.service,
 # root-owned with mode 0644, one KEY="value" line per key. The unit's
 # ExecStart reads LOG_DIR, verify-security-json.sh reads LS_PROFILE; LS_REPO
-# names the tree the file was written from. Only harden passes a profile,
-# because only harden applies one. Its callers, harden and
+# names the tree the file was written from. harden passes the profile it
+# applies; install-security-timer.sh applies none and passes the one harden
+# recorded, if any. Its callers, harden and
 # install-security-timer.sh, run as root; a normal user's call writes
 # through sudo.
 write_defaults_file() {

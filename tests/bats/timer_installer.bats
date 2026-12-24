@@ -4,7 +4,9 @@
 # /etc/default/linux-setup through EnvironmentFile= without "-", so a
 # missing file fails the start (systemd.exec(5)), and its ExecStart appends
 # to a dated log in LOG_DIR. The installer writes that file with
-# write_defaults_file (common.sh), as harden does, but without a profile.
+# write_defaults_file (common.sh), as harden does. It applies no profile
+# and keeps the one a harden run recorded there; a security.env that is
+# there stays as it is.
 #
 # Runs as root on the disposable CI runner, with systemctl replaced by a
 # stand-in that logs its calls while the installer runs; skipped everywhere
@@ -100,10 +102,10 @@ run_installer() {
   grep -qx 'systemctl enable --now security-check.timer' "$CALLS"
 }
 
-# PIN: what the installer does with a profile that harden recorded. harden
-# --profile minimal writes LS_PROFILE="minimal", and verify-security-json.sh
-# reads that key to decide whether Falco is expected.
-@test "a profile recorded in the environment file: the installer rewrites the file without it" {
+# harden --profile minimal writes LS_PROFILE="minimal", and
+# verify-security-json.sh reads that key to decide whether Falco is
+# expected. The installer, which applies no profile, keeps it.
+@test "a profile recorded in the environment file stays in it" {
   printf 'LS_REPO="/srv/an-earlier-tree"\nLOG_DIR="/var/log/linux-setup"\nLS_PROFILE="minimal"\n' \
     | sudo tee "$DEFAULTS" > /dev/null
   run_installer
@@ -111,9 +113,10 @@ run_installer() {
   # LS_REPO and LOG_DIR are this run's.
   grep -qx "LS_REPO=\"$REPO_ROOT\"" "$DEFAULTS"
   grep -qx 'LOG_DIR="/var/log/linux-setup"' "$DEFAULTS"
-  # The profile is gone: the daily check expects Falco again.
-  run grep '^LS_PROFILE=' "$DEFAULTS"
-  [ "$status" -ne 0 ]
+  # The profile stays, in one line.
+  [ "$(grep -c '^LS_PROFILE=' "$DEFAULTS")" -eq 1 ]
+  grep -qx 'LS_PROFILE="minimal"' "$DEFAULTS"
+  [ "$(stat -c '%a %U %G' "$DEFAULTS")" = "644 root root" ]
 }
 
 @test "a recorded value that is not a profile name is not written again" {
@@ -125,18 +128,19 @@ run_installer() {
   [ "$status" -ne 0 ]
 }
 
-# PIN: what the installer does with a security.env that is there. harden and
-# the GUI's Mail recipient write CHKROOTKIT_MAIL_TO into it.
-@test "an existing security.env: the installer replaces it with the template" {
+# harden and the GUI's Mail recipient write CHKROOTKIT_MAIL_TO into
+# security.env, and an administrator may have set more there. The installer
+# keeps a file that is there as it is.
+@test "an existing security.env stays as it is" {
   sudo install -d -m 0755 /etc/linux-setup
   printf '# set by the administrator\nCHKROOTKIT_MAIL_TO="admin@example.org"\n' \
     | sudo tee /etc/linux-setup/security.env > /dev/null
   sudo chmod 0600 /etc/linux-setup/security.env
+  sudo cp -a /etc/linux-setup/security.env "$STUB/security.env.before"
   run_installer
   [ "$status" -eq 0 ]
-  # The recipient is gone.
-  sudo cmp "$REPO_ROOT/security/config/security.env" /etc/linux-setup/security.env
-  [ "$(stat -c '%a %U %G' /etc/linux-setup/security.env)" = "644 root root" ]
+  sudo cmp "$STUB/security.env.before" /etc/linux-setup/security.env
+  [ "$(stat -c '%a %U %G' /etc/linux-setup/security.env)" = "600 root root" ]
 }
 
 @test "a missing security.env is installed from the template" {

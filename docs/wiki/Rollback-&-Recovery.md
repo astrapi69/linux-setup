@@ -63,8 +63,10 @@ Written without a backup:
 - by `install-firewall.sh`: the UFW files it changes (an earlier version
   also copied the Fail2ban jail, see below);
 - by `install-security-timer.sh`: the `security-check` service and timer,
-  `/etc/logrotate.d/linux-setup` and `/etc/default/linux-setup`; it also
-  replaces `/etc/linux-setup/security.env` with the repository's copy;
+  `/etc/logrotate.d/linux-setup` and `/etc/default/linux-setup`, in which it
+  keeps the profile a `harden` run recorded (`LS_PROFILE`); it installs the
+  repository's copy of `/etc/linux-setup/security.env` only where there is
+  none, and leaves one that is there as it is;
 - by a change of a System setting in the GUI: `20auto-upgrades`, the timer
   override and `security.env`.
 
