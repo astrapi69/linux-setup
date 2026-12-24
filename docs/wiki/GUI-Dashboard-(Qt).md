@@ -299,6 +299,16 @@ and starts nothing; the GUI shows its text as an error card. After a
 harden run the guard stays taken until the daemon has asked systemd for
 its restart.
 
+The daemon checks what a script wrote against the model before it hands
+it on ([Development](Development.md#architecture)). A plan or a check
+report that does not match comes back as an error document whose `error`
+says where it is wrong, and the GUI shows it as an error card; such a plan
+cannot be applied. A run whose findings do not match comes back without
+its findings and with `findings_error`, and the dashboard says the findings
+are unknown. The profile of `ComplianceScan` must have the form of an
+XCCDF profile id or its short name, else the call ends with `InvalidArgs`
+before anything runs.
+
 > **PySide6** needs a working Qt platform plugin (xcb on X11/Wayland).
 
 ## 🛠️ Troubleshooting

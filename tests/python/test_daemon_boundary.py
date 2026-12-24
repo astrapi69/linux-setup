@@ -5,18 +5,26 @@ ComplianceScan, and the findings of a run (Audit, Fix) and of the stored
 last run (GetLatest) come from a script. The model of each is in
 backend/core, its check in backend/validation/documents.py.
 
-PIN: the daemon hands every document on as the backend returned it, one
-the model refuses included, and hands the profile of ComplianceScan to the
-script unchecked.
+The daemon checks each before it hands it on. A document the model takes,
+and an error document the backend built, go back as they are. One the
+model refuses becomes the backend's error document, whose text names the
+problems by place and never repeats a value of the document; Preview binds
+no consent to it and Harden applies nothing. A run whose findings the model
+refuses goes back without a findings list and with findings_error. The
+profile of ComplianceScan reaches the script only in the form of a profile
+id.
 """
 
 import asyncio
 import json
 
 import pytest
+from dbus_next.errors import DBusError
 
 from backend import auth
 from backend import linux_setupd
+from backend.validation import names
+from gui import findings_logic
 
 CALLER = ":1.77"
 
@@ -132,38 +140,81 @@ def test_the_stored_last_run_goes_back_as_it_is(svc, monkeypatch):
     assert _call(svc, "GetLatest") == nothing_yet
 
 
-# --- a document the model refuses (PIN: handed on unchecked) --------------------
+# --- a document the model refuses ---------------------------------------------------
 
 @pytest.mark.parametrize("method", list(CHECKS))
 @pytest.mark.parametrize("doc,problem", list(REFUSED_REPORTS.values()), ids=list(REFUSED_REPORTS))
-def test_a_report_the_model_refuses_goes_back_unchecked(svc, monkeypatch, method, doc, problem):
+def test_a_report_the_model_refuses_becomes_the_error_document_of_a_check(
+        svc, monkeypatch, method, doc, problem):
     args = _check_returns(monkeypatch, method, doc)
-    assert _call(svc, method, *args) == doc
+    assert _call(svc, method, *args) == {
+        "error": f"The report does not match the model: {problem}",
+        "findings": [],
+    }
+
+
+def test_the_error_document_of_a_refused_report_keeps_the_scripts_output(svc, monkeypatch):
+    doc = dict(REPORT, findings=[dict(FINDING, severity="critical")])
+    args = _check_returns(monkeypatch, "AideCheck", doc)
+    reply = _call(svc, "AideCheck", *args)
+    assert reply["findings"] == []
+    assert reply["output"] == REPORT["output"]
+
+
+def test_the_error_text_names_three_problems_and_counts_the_rest(svc, monkeypatch):
+    findings = [dict(FINDING, severity=f"value-{i}") for i in range(5)]
+    args = _check_returns(monkeypatch, "ProcessCheck", {"source": "processes", "findings": findings})
+    error = _call(svc, "ProcessCheck", *args)["error"]
+    assert error == (
+        "The report does not match the model: "
+        + "; ".join(f"report.findings[{i}].severity is not one of info, low, medium, high"
+                    for i in range(3))
+        + "; and 2 more"
+    )
+    # The places and the model's words, never a value of the document.
+    assert "value-" not in error
 
 
 @pytest.mark.parametrize("doc,problem", list(REFUSED_PLANS.values()), ids=list(REFUSED_PLANS))
-def test_a_plan_the_model_refuses_is_bound_and_applied(svc, monkeypatch, doc, problem):
+def test_a_plan_the_model_refuses_is_neither_bound_nor_applied(svc, monkeypatch, doc, problem):
     monkeypatch.setattr(linux_setupd, "run_plan", lambda profile: doc)
     applied = []
     monkeypatch.setattr(linux_setupd, "run_provision",
                         lambda *a, **k: applied.append(a) or (True, dict(RUN, mode="harden")))
     monkeypatch.setattr(linux_setupd, "_restart_self", lambda: False)
-    assert _call(svc, "Preview", "desktop") == doc
-    assert CALLER in svc._preview_hashes
-    _call(svc, "Harden", "desktop")
-    assert applied == [("harden",)]
+    assert _call(svc, "Preview", "desktop") == {
+        "error": f"The plan does not match the model: {problem}",
+        "actions": [],
+    }
+    assert svc._preview_hashes == {}
+    with pytest.raises(DBusError) as refused:
+        _call(svc, "Harden", "desktop")
+    assert refused.value.type == linux_setupd.PLAN_CHANGED
+    assert applied == []
 
 
 @pytest.mark.parametrize("findings,problem", list(REFUSED_FINDINGS.values()),
                          ids=list(REFUSED_FINDINGS))
-def test_a_run_whose_findings_the_model_refuses_goes_back_unchecked(svc, monkeypatch,
-                                                                     findings, problem):
+def test_a_run_whose_findings_the_model_refuses_goes_back_without_them(svc, monkeypatch,
+                                                                       findings, problem):
     run = dict(RUN, findings=findings)
+    checked = {key: value for key, value in run.items() if key != "findings"}
+    checked["findings_error"] = f"The findings do not match the model: {problem}"
     monkeypatch.setattr(linux_setupd, "run_provision", lambda *a, **k: (True, run))
-    assert _call(svc, "Audit", "desktop", True) == run
+    assert _call(svc, "Audit", "desktop", True) == checked
     latest = {"ts": "2026-12-24T12:01:00+00:00", "state": run}
     monkeypatch.setattr(linux_setupd, "get_latest", lambda: latest)
-    assert _call(svc, "GetLatest") == latest
+    assert _call(svc, "GetLatest") == dict(latest, state=checked)
+
+
+def test_the_gui_shows_a_run_without_its_findings_as_unknown_never_as_all_clear(svc, monkeypatch):
+    run = dict(RUN, findings=[dict(FINDING, status="open")])
+    monkeypatch.setattr(linux_setupd, "run_provision", lambda *a, **k: (True, run))
+    reply = _call(svc, "Audit", "desktop", True)
+    assert findings_logic.empty_view_message(reply) != findings_logic.ALL_CLEAR
+    text, good = findings_logic.last_run_status(reply)
+    assert text.endswith("| audit | findings unknown")
+    assert good is False
 
 
 # --- the profile of ComplianceScan ------------------------------------------------
@@ -210,7 +261,19 @@ def test_compliance_scan_hands_a_profile_id_to_the_script(svc, monkeypatch, prof
 
 
 @pytest.mark.parametrize("profile", NOT_A_COMPLIANCE_PROFILE)
-def test_compliance_scan_hands_any_other_value_to_the_script(svc, monkeypatch, profile):
+def test_compliance_scan_refuses_any_other_value_before_the_script(svc, monkeypatch, profile):
     scanned = _scanned_profiles(monkeypatch)
-    assert _call(svc, "ComplianceScan", profile) == REPORT
-    assert scanned == [profile]
+    asked = []
+
+    async def allow(bus, action_id=auth.ACTION_ID):
+        asked.append(action_id)
+        return True
+
+    monkeypatch.setattr(auth, "require_authorization", allow)
+    with pytest.raises(DBusError) as refused:
+        _call(svc, "ComplianceScan", profile)
+    assert refused.value.type == linux_setupd.INVALID_ARGS
+    assert refused.value.text == names.COMPLIANCE_PROFILE_ERROR
+    # As for the profile of Preview and Audit: refused before polkit is asked.
+    assert asked == []
+    assert scanned == []
