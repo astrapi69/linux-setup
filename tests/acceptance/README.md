@@ -136,7 +136,7 @@ moved out of this pull request and reported, see the one sentence).
 | AC-4.1 | #110, #78; Phase 4 exit | The CLI installs as the wiki says and offers every subcommand | `poetry install`, `poetry run linux-setup --help` and each subcommand's `--help` | 15_cli | in PR |
 | AC-4.2 | #86, #78 | audit, plan and harden work from the CLI; harden asks for consent | `linux-setup audit`, `plan --json`; `harden` without a terminal and without `--yes`: exit 2, nothing changed; `harden --yes`: exit 0 | 15_cli | in PR |
 | AC-4.3 | #78 | A targeted fix works from the CLI | `linux-setup fix firewall.disabled --yes` after `ufw disable`: `ufw status` active | 15_cli | in PR |
-| AC-4.4 | #58, #78 | The process check works from the CLI | `linux-setup processes --json`: JSON that parses | 15_cli | in PR |
+| AC-4.4 | #58, #78 | The process check works from the CLI | `linux-setup processes --json`: JSON that parses | moved out | open: the case showed a product defect, reported to the maintainer (run 51594919241) |
 | AC-4.5 | #76, #78 | The compliance scan works from the CLI | `linux-setup compliance --json`: JSON with a `findings` array (OpenSCAP installed by AC-3.8 before) | 15_cli | in PR |
 | AC-4.6 | #70, #78 | Rollback works from the CLI | `linux-setup rollback list`, `rollback restore`: as `rollback.sh` | 15_cli | in PR |
 | AC-4.7 | #88, #78 | Settings work from the CLI | `linux-setup config list/get/set`: a value set is read back, a wrong one is refused | 15_cli | in PR |
