@@ -10,7 +10,7 @@ import time
 from PySide6 import QtWidgets, QtCore, QtGui
 from . import audit_actions, backups_logic, consent, consent_logic, findings_logic, run_progress
 from .backend_client import BackendClient
-from . import desktop_notify, run_end_logic
+from . import desktop_notify, refresh_logic, run_end_logic
 
 
 class MainWindow(QtWidgets.QWidget):
@@ -101,6 +101,12 @@ class MainWindow(QtWidgets.QWidget):
         self.btn_open_report.clicked.connect(self.open_report)
         self.btn_settings.clicked.connect(self.open_settings)
 
+        # The last run, refreshed on a timer (gui.refresh_interval_sec, issue #88).
+        self._refresher = refresh_logic.Refresher()
+        self._refresh_timer = QtCore.QTimer(self)
+        self._refresh_timer.timeout.connect(self._refresh_tick)
+        self._restart_refresh_timer()
+
         # Load data
         asyncio.create_task(self.load_latest())
 
@@ -127,7 +133,11 @@ class MainWindow(QtWidgets.QWidget):
         self.findings_layout.addWidget(label)
 
     def _set_busy(self, busy):
-        """Disable the buttons that start a run while a call is pending (issue #221)."""
+        """Disable the buttons that start a run while a call is pending (issue #221).
+
+        No refresh of the last run while a run goes on (issue #88).
+        """
+        self._refresher.set_busy(busy)
         for name, enabled in run_progress.button_states(busy).items():
             getattr(self, name).setEnabled(enabled)
 
@@ -185,6 +195,50 @@ class MainWindow(QtWidgets.QWidget):
             self.append_output(note)
         if opens and not QtGui.QDesktopServices.openUrl(QtCore.QUrl.fromLocalFile(path)):
             self.append_output(f"Report not opened: no application on this desktop opened {path}.")
+        self._refresher.run_ended(run)
+
+    def _restart_refresh_timer(self):
+        """Start the refresh timer anew with the interval the user settings hold now."""
+        self._refresh_timer.start(refresh_logic.interval_ms(self.client.user_settings()))
+
+    def _refresh_tick(self):
+        """The refresh timer's slot (gui.refresh_interval_sec, issue #88).
+
+        The setting is read at each tick, so a change counts from the next
+        one; gui/refresh_logic.py decides whether a refresh starts now.
+        """
+        interval = refresh_logic.interval_ms(self.client.user_settings())
+        if self._refresh_timer.interval() != interval:
+            self._refresh_timer.start(interval)
+        token = self._refresher.tick(QtWidgets.QApplication.activeModalWidget() is not None)
+        if token is not None:
+            asyncio.create_task(self._refresh(token))
+
+    async def _refresh(self, token):
+        """Refresh the last run without a password prompt (issue #88).
+
+        refresh_latest carries no flag for interactive authorization: the
+        daemon serves it while polkit keeps the user's authorization and
+        refuses it otherwise. gui/refresh_logic.py decides what the answer
+        shows: the last run when it has changed, at most one line in the
+        output log for a refresh that was refused or failed.
+        """
+        reply = error = None
+        try:
+            reply = await self.client.refresh_latest()
+        except Exception as e:
+            error = e
+        show, line = self._refresher.answered(
+            token, reply, error, QtWidgets.QApplication.activeModalWidget() is not None)
+        if line:
+            self.append_output(line)
+        if show:
+            await self.load_latest(reply)
+
+    def closeEvent(self, event):
+        """The refresh ends with the window (issue #88)."""
+        self._refresh_timer.stop()
+        super().closeEvent(event)
 
     async def _notify(self, line):
         """Show the outcome of a run as a desktop notification (issue #88).
@@ -208,9 +262,13 @@ class MainWindow(QtWidgets.QWidget):
         label.setStyleSheet("color: red; font-size: 14px;")
         self.findings_layout.addWidget(label)
 
-    async def load_latest(self):
+    async def load_latest(self, data=None):
+        """Show the last run. Without data the window asks the daemon (a call
+        that may ask for a password); a refresh hands over the answer it has
+        (issue #88)."""
         try:
-            data = await self.client.get_latest()
+            if data is None:
+                data = await self.client.get_latest()
             if data.get("error"):
                 self.display_error(f"Failed to load report: {data['error']}")
                 return
@@ -221,6 +279,7 @@ class MainWindow(QtWidgets.QWidget):
             self.display_findings(findings, findings_logic.empty_view_message(state))
             text, good = findings_logic.last_run_status(state)
             self.status_label.setText(("✅ " if good else "") + text)
+            self._refresher.loaded(data)
         except Exception as e:
             self.display_error(f"Failed to load report: {e}")
 
@@ -631,6 +690,8 @@ class MainWindow(QtWidgets.QWidget):
         from .settings_dialog import SettingsDialog
 
         SettingsDialog(self.client, self).exec()
+        # A refresh interval saved there counts from now (issue #88).
+        self._restart_refresh_timer()
 
     def open_report(self):
         # Mirror the report path provision-security.sh computes for $USER_HOME.

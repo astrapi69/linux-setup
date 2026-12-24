@@ -43,6 +43,7 @@ LAYERS = {
     "gui.consent": "gui-logic",
     "gui.consent_logic": "gui-logic",
     "gui.findings_logic": "gui-logic",
+    "gui.refresh_logic": "gui-logic",
     "gui.run_end_logic": "gui-logic",
     "gui.run_progress": "gui-logic",
     "gui.settings_logic": "gui-logic",
