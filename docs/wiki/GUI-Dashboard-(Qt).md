@@ -2,9 +2,10 @@
 
 The GUI runs **without root privileges**. Everything it shows or changes
 goes through the D-Bus daemon (`org.astrapi.LinuxSetup1`), which asks
-polkit to authenticate the caller for every call except the version and
-the plan preview of the consent flow (see the D-Bus interface overview
-below); system changes also go through the consent flow below. Loading the last run when the window
+polkit to authenticate the caller for every call except the version: for
+the action `org.astrapi.linux-setup.read` when the call reads or checks,
+for `org.astrapi.linux-setup.manage` when it changes the system (see the
+D-Bus interface overview below); system changes also go through the consent flow below. Loading the last run when the window
 opens is the first such call, so the authentication dialog can appear at
 start.
 
@@ -97,9 +98,11 @@ Opens the backup browser:
    (`scripts/rollback.sh`).
 
 ### Apply All Safe Fixes
-Full hardening with the consent flow: **Preview** (read-only plan) →
-report dialog → explicit **Apply changes** → polkit authentication →
-apply → outcome report. The daemon binds the consent to the exact
+Full hardening with the consent flow: polkit authentication for reading →
+**Preview** (the plan, nothing applied) → report dialog → explicit
+**Apply changes** → polkit authentication for changing → apply → outcome
+report. How many password prompts that takes:
+[Password prompts](#password-prompts). The daemon binds the consent to the exact
 previewed plan (refuses if the plan changed meanwhile). Hardening runs no
 scanner: Lynis and chkrootkit belong to the audit, see
 [What harden skips, and what always runs fresh](Hardening-Guide.md#what-harden-skips-and-what-always-runs-fresh).
@@ -154,7 +157,7 @@ Root-change consent (preview + confirm + polkit) is **not disableable**.
 
 ### System tab (root-level, via daemon)
 Stored in `/etc/linux-setup/settings.json`. Reading them (`GetSettings`)
-needs the polkit authentication too; until they are loaded the fields take
+needs the polkit authentication for reading too; until they are loaded the fields take
 no input, and when the authentication is refused or cancelled the tab says
 so, shows no values and saves nothing. Changes show **old → new**,
 require explicit confirmation, then polkit (`SetSettings`), and are
@@ -188,8 +191,11 @@ CLI equivalent: `linux-setup config list|get|set` (user-level).
 
 ## 🔐 Consent flow (issue #86)
 
-1. **Preview** — read-only `Preview` returns the plan (packages, config
+1. **Preview** — `Preview` asks polkit for `org.astrapi.linux-setup.read`
+   (`auth_admin_keep`) and then returns the plan (packages, config
    writes with create/update/unchanged, services, firewall per profile).
+   It changes nothing, but the plan is computed as root, so it is not
+   shown before that authentication.
    An action can carry a note in words, shown on its own line: the SSH
    baseline's drop-in says that it switches off password login and root
    login over SSH, and whether harden applies it. The daemon makes the
@@ -199,8 +205,9 @@ CLI equivalent: `linux-setup config list|get|set` (user-level).
    what to do, when harden will leave SSH as it is.
 2. **Report + consent** — the plan is shown; nothing is applied before an
    explicit click on *Apply changes*.
-3. **Authentication** — polkit (`org.astrapi.linux-setup.manage`,
-   `auth_admin_keep`) authorizes the caller.
+3. **Authentication** — `Harden` asks polkit for
+   `org.astrapi.linux-setup.manage` (`auth_admin_keep`). The authorization
+   for read from step 1 does not hold for it.
 4. **Plan binding** — the daemon remembers the previewed plan hash per
    caller; `Harden` refuses if the plan changed since consent, also when
    the answer about key login over SSH changed. Only a plan
@@ -208,16 +215,41 @@ CLI equivalent: `linux-setup config list|get|set` (user-level).
    earlier one), and `Harden` refuses when it cannot compute the plan.
 5. **Outcome report** — after the run: what was applied, status, findings.
 
+### Password prompts
+
+`auth_admin_keep` keeps an authorization "for a brief period (e.g. five
+minutes)" (polkit(8)), and an authorization for manage holds for read as
+well (the policy gives manage the annotation
+`org.freedesktop.policykit.imply`); one for read does not hold for manage.
+So one **Apply All Safe Fixes** asks:
+
+- **twice** when nothing is kept: the preview asks for read, then the
+  apply, after *Apply changes*, asks for manage;
+- **once**, for manage at the apply, when read is still kept, for example
+  from loading the last run when the window opened;
+- **not at all** when manage is still kept, for example from a fix or a
+  restore a moment ago.
+
+After the apply, manage is kept, so the reads that follow within the keep
+period (the report, a check) do not ask again. A cancelled prompt ends the
+call with `AccessDenied` and nothing runs; a cancelled first prompt shows no
+plan.
+
 ## 🔌 D-Bus interface (overview)
 
-Without polkit: `Version` (tells only the version) and `Preview` (the
-plan of the consent flow, shown before the authentication).
-Guarded (polkit, `org.astrapi.linux-setup.manage`), asked before the
-method does anything: `ProcessCheck`, `AideCheck`, `ComplianceScan`,
-`ListBackups`, `ReadBackup`, `GetLatest`, `GetSettings`, `Audit`, `Harden`
-(plan-bound), `Fix`, `RestoreBackup`, `SetSettings`. A refused or
-cancelled authentication ends the call with `AccessDenied`; the GUI shows
-it as an error card. Contract: `backend/dbus-interfaces/org.astrapi.LinuxSetup1.xml`.
+Which polkit action each method asks for before it does anything (the
+table is `AUTHORIZATION` in `backend/linux_setupd.py`; the actions are in
+`packaging/polkit/org.astrapi.linux-setup.policy`, both `auth_admin_keep`,
+allowed in an active local session only):
+
+| Action | Methods |
+|--------|---------|
+| none | `Version` (tells only the version) |
+| `org.astrapi.linux-setup.read` | `Preview`, `GetLatest`, `GetSettings`, `ListBackups`, `ReadBackup`, `Audit`, `ProcessCheck`, `AideCheck`, `ComplianceScan` |
+| `org.astrapi.linux-setup.manage` (implies read) | `Harden` (plan-bound), `Fix`, `RestoreBackup`, `SetSettings` |
+
+A refused or cancelled authentication ends the call with `AccessDenied`;
+the GUI shows it as an error card. Contract: `backend/dbus-interfaces/org.astrapi.LinuxSetup1.xml`.
 
 A method that starts a script runs it beside the daemon's event loop, so
 the daemon answers other calls while it runs. One run at a time changes
@@ -254,6 +286,16 @@ sudo systemctl restart linux-setupd.service
 ```
 
 `harden` does this automatically since issue #120.
+
+**Every button that reads ends with `AccessDenied` and "polkit unavailable:
+org.freedesktop.PolicyKit1.Error.Failed":** the daemon asks for
+`org.astrapi.linux-setup.read`, and the installed polkit policy is an
+earlier one that declares only `org.astrapi.linux-setup.manage` (polkit
+answers a check for an action it does not know with an error, and the daemon
+refuses the call). `harden` installs the policy before the daemon's code, so
+a harden run leaves no such pair behind; if a tree was copied by other
+means, run `sudo bash scripts/provision-security.sh harden` from the
+checkout. polkit reads a changed policy file without a restart.
 
 **"aide not found" / "oscap not found" error cards:** install the tools
 once with `sudo bash scripts/install-aide.sh` / `install-openscap.sh`.

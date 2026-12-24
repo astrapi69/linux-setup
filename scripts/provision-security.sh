@@ -1088,6 +1088,11 @@ EOF
   # conf and a running daemon the GUI security model is non-functional.
   log "Deploying linux-setup D-Bus daemon"
   LS_BASE="/usr/local/lib/linux-setup"
+  # The polkit policy before the daemon's code: it declares every action the
+  # running daemon and the new code ask for, so a run that stops half way
+  # leaves no daemon asking polkit for an action it does not know.
+  install -D -m 0644 "${REPO_ROOT}/packaging/polkit/org.astrapi.linux-setup.policy" \
+    /usr/share/polkit-1/actions/org.astrapi.linux-setup.policy
   if [[ "$REPO_ROOT" -ef "$LS_BASE" ]]; then
     # Started from the installed tree: the daemon and the installed CLI run
     # this copy of the script, so the repository root is the tree itself.
@@ -1137,8 +1142,6 @@ EOF
         || warn "dbus-next install failed"
     fi
   fi
-  install -D -m 0644 "${REPO_ROOT}/packaging/polkit/org.astrapi.linux-setup.policy" \
-    /usr/share/polkit-1/actions/org.astrapi.linux-setup.policy
   install -D -m 0644 "${REPO_ROOT}/packaging/dbus/org.astrapi.LinuxSetup1.conf" \
     /etc/dbus-1/system.d/org.astrapi.LinuxSetup1.conf
   install -D -m 0644 "${SYS_DIR}/linux-setupd.service" /etc/systemd/system/linux-setupd.service

@@ -77,6 +77,12 @@ def test_preview_hash_store_is_bounded(monkeypatch):
     svc = linux_setupd.LinuxSetupService(bus=None)
     from backend import auth
 
+    # Which authorization Preview asks for is test_daemon_method_authorization.py's.
+    async def allow(bus, action_id=auth.ACTION_ID):
+        return True
+
+    monkeypatch.setattr(auth, "require_authorization", allow)
+
     async def run():
         for i in range(300):
             token = auth.current_sender.set(f":1.{i}")
