@@ -3,7 +3,9 @@
 # /etc/apt/apt.conf.d/20auto-upgrades, the files UFW changes
 # (/etc/ufw/ufw.conf, /etc/default/ufw, /etc/ufw/user.rules, user6.rules;
 # ufw/backend.py files{} and backend_iptables.py _write_rules) and the Falco
-# local rules. A file that the step leaves as it is gets no backup, so a
+# local rules, and the files the system settings harden applies are written
+# into (security.env and the timer override). A file that the step leaves as
+# it is gets no backup, so a
 # repeated harden does not add copies of the same content. The same holds
 # for the firewall fix (firewall.disabled), which writes the UFW files as
 # harden does, and for install-auditd.sh, which writes the audit rules.
@@ -252,12 +254,41 @@ OTHER_OVERRIDE='[Timer]
 OnCalendar=
 OnCalendar=Mon *-*-* 01:00:00'
 
-@test "PIN: harden rewrites security.env and the timer override without a backup" {
+settings_weekly_with_recipient() {
   printf '{"mail.recipient": "new@example.org", "timer.schedule": "weekly-sun-03:00"}' > "$STUB/settings.json"
+}
+
+@test "harden backs up security.env and the timer override that it changes, once" {
+  settings_weekly_with_recipient
   printf '# own line\nCHKROOTKIT_MAIL_TO="old@example.org"\n' > "$STUB/security.env"
   plant /etc/systemd/system/security-check.timer.d/override.conf "$OTHER_OVERRIDE"
   run_harden
   [ "$(cat "$STUB/security.env")" = "$(printf '# own line\nCHKROOTKIT_MAIL_TO="new@example.org"')" ]
+  [ "$(sudo cat /etc/systemd/system/security-check.timer.d/override.conf)" = "$WEEKLY_OVERRIDE" ]
+  [ "$(backup_count security.env)" -eq 1 ]
+  [ "$(backup_content security.env)" = "$(printf '# own line\nCHKROOTKIT_MAIL_TO="old@example.org"')" ]
+  [ "$(backup_count override.conf)" -eq 1 ]
+  [ "$(backup_content override.conf)" = "$OTHER_OVERRIDE" ]
+  # A second harden finds both as the first one left them.
+  run_harden
+  [ "$(backup_count security.env)" -eq 1 ]
+  [ "$(backup_count override.conf)" -eq 1 ]
+}
+
+@test "harden takes no backup of security.env and the timer override that already have the content" {
+  settings_weekly_with_recipient
+  printf '# own line\nCHKROOTKIT_MAIL_TO="new@example.org"\n' > "$STUB/security.env"
+  plant /etc/systemd/system/security-check.timer.d/override.conf "$WEEKLY_OVERRIDE"
+  run_harden
+  [ "$(backup_count security.env)" -eq 0 ]
+  [ "$(backup_count override.conf)" -eq 0 ]
+}
+
+@test "harden takes no backup and no error when security.env and the timer override do not exist" {
+  settings_weekly_with_recipient
+  rm -f "$STUB/security.env"
+  run_harden
+  [ "$(cat "$STUB/security.env")" = 'CHKROOTKIT_MAIL_TO="new@example.org"' ]
   [ "$(sudo cat /etc/systemd/system/security-check.timer.d/override.conf)" = "$WEEKLY_OVERRIDE" ]
   [ "$(backup_count security.env)" -eq 0 ]
   [ "$(backup_count override.conf)" -eq 0 ]

@@ -24,10 +24,15 @@ set -euo pipefail
 #
 # A copied file does nothing until the program that reads it is told, so a
 # restore also applies it, chosen by the target path: the sysctl drop-in
-# (sysctl --system), the fail2ban jail (fail2ban-client reload) and the
-# audit rules (augenrules --load). A failed apply step makes the restore
-# exit non-zero and leaves the restored file in place. Any other listed file
-# is only copied.
+# (sysctl --system), the fail2ban jail (fail2ban-client reload), the audit
+# rules (augenrules --load) and the timer override (systemctl daemon-reload,
+# then systemctl try-restart security-check.timer, as a change of the
+# setting does). A failed apply step makes the restore exit non-zero and
+# leaves the restored file in place. Any other listed file is only copied:
+# 20auto-upgrades and security.env are read anew by apt and the chkrootkit
+# job at their next run. A restore never writes the system settings
+# (/etc/linux-setup/settings.json); the Rollback & Recovery page says
+# which of the two a later harden or change of the setting applies.
 
 # shellcheck source=./common.sh
 source "$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)/common.sh"
@@ -45,6 +50,17 @@ usage() {
 refuse() {
   printf 'Restore refused: %s (backup %q, target %q)\n' "$1" "$BACKUP" "$TARGET" >&2
   exit 2
+}
+
+# apply <command>...: tell the program that reads the restored file. A
+# failure ends the restore with 1 and leaves the restored file in place.
+apply() {
+  if "$@"; then
+    echo "Applied: $*"
+  else
+    echo "$* failed: the restored file $TARGET is left in place but is not applied" >&2
+    exit 1
+  fi
 }
 
 # listed_file <target-path>: print the entry of BACKED_UP_FILES that the
@@ -111,20 +127,15 @@ case "${1:-}" in
     esac
     [[ -n "$PREV" ]] && rm -f -- "$PREV"
     echo "Restored $BACKUP_FILE -> $TARGET"
-    APPLY=()
     case "$TARGET" in
-      */sysctl.d/99-linux-setup.conf) APPLY=(sysctl --system) ;;
-      */fail2ban/jail.d/linux-setup.local) APPLY=(fail2ban-client reload) ;;
-      */audit/rules.d/linux-setup.rules) APPLY=(augenrules --load) ;;
+      */sysctl.d/99-linux-setup.conf) apply sysctl --system ;;
+      */fail2ban/jail.d/linux-setup.local) apply fail2ban-client reload ;;
+      */audit/rules.d/linux-setup.rules) apply augenrules --load ;;
+      */security-check.timer.d/override.conf)
+        apply systemctl daemon-reload
+        apply systemctl try-restart security-check.timer
+        ;;
     esac
-    if ((${#APPLY[@]} > 0)); then
-      if "${APPLY[@]}"; then
-        echo "Applied: ${APPLY[*]}"
-      else
-        echo "${APPLY[*]} failed: the restored file $TARGET is left in place but is not applied" >&2
-        exit 1
-      fi
-    fi
     ;;
   *)
     usage

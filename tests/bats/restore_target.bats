@@ -66,6 +66,8 @@ restore() {
     "/etc/fail2ban/jail.d/linux-setup.local|fail2ban-client reload," \
     "/etc/audit/rules.d/linux-setup.rules|augenrules --load," \
     "/etc/apt/apt.conf.d/20auto-upgrades|" \
+    "/etc/linux-setup/security.env|" \
+    "/etc/systemd/system/security-check.timer.d/override.conf|systemctl daemon-reload,systemctl try-restart security-check.timer," \
     "/etc/ufw/sysctl.conf|" \
     "/etc/ufw/ufw.conf|" \
     "/etc/default/ufw|" \

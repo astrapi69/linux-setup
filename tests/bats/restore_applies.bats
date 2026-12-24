@@ -117,6 +117,37 @@ restore() {
   [ ! -s "$CALLS" ]
 }
 
+# security.env is sourced by the chkrootkit job at its next run: nothing to
+# tell. The timer override takes effect once systemd reloads its units and
+# the timer restarts, as after a change of the setting timer.schedule.
+@test "restoring security.env copies it and applies nothing" {
+  restore security.env_2026-01-01_000000 "$FIXTURE/etc/linux-setup/security.env"
+  [ "$status" -eq 0 ]
+  run cat "$FIXTURE/etc/linux-setup/security.env"
+  [ "$output" = "good" ]
+  [ ! -s "$CALLS" ]
+}
+
+@test "restoring the timer override reloads systemd and restarts the timer after the copy" {
+  restore override.conf_2026-01-01_000000 "$FIXTURE/etc/systemd/system/security-check.timer.d/override.conf"
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"Applied: systemctl daemon-reload"* ]]
+  [[ "$output" == *"Applied: systemctl try-restart security-check.timer"* ]]
+  run cat "$CALLS"
+  [ "${lines[0]}" = "systemctl daemon-reload [target=good]" ]
+  [ "${lines[1]}" = "systemctl try-restart security-check.timer [target=good]" ]
+  [ "${#lines[@]}" -eq 2 ]
+}
+
+@test "a failed apply step fails the restore and leaves the restored file: timer override" {
+  : > "$FIXTURE/systemctl.fails"
+  restore override.conf_2026-01-01_000000 "$FIXTURE/etc/systemd/system/security-check.timer.d/override.conf"
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"left in place"* ]]
+  run cat "$FIXTURE/etc/systemd/system/security-check.timer.d/override.conf"
+  [ "$output" = "good" ]
+}
+
 @test "the sysctl drop-in under another name is not applied" {
   restore other.conf_2026-01-01_000000 "$FIXTURE/etc/sysctl.d/50-other.conf"
   [ "$status" -eq 2 ]

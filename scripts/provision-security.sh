@@ -755,11 +755,17 @@ if [[ "$MODE" == "harden" ]]; then
     if [[ "$(jq -r '.["timer.schedule"] // "daily-07:00"' "$SETTINGS_FILE")" == "weekly-sun-03:00" ]]; then
       log "System settings: weekly timer schedule (Sun 03:00)"
       install -d -m 0755 /etc/systemd/system/security-check.timer.d
-      cat >/etc/systemd/system/security-check.timer.d/override.conf <<'EOF'
+      # Backed up first when it holds something else (issue #70, decision
+      # E5), then rewritten in place, so its owner and mode stay.
+      TIMER_OVERRIDE_NEW="$(mktemp)"
+      cat >"$TIMER_OVERRIDE_NEW" <<'EOF'
 [Timer]
 OnCalendar=
 OnCalendar=Sun *-*-* 03:00:00
 EOF
+      backup_config_if_changed /etc/systemd/system/security-check.timer.d/override.conf "$TIMER_OVERRIDE_NEW"
+      cat -- "$TIMER_OVERRIDE_NEW" >/etc/systemd/system/security-check.timer.d/override.conf
+      rm -f -- "$TIMER_OVERRIDE_NEW"
     fi
     # mail.recipient goes into security.env, which root shells source, only
     # as one e-mail address (is_mail_address, common.sh). jq prints the
@@ -778,12 +784,22 @@ EOF
       MAIL_RCPT="${MAIL_RCPT%\"}"
       if [[ "$MAIL_RCPT_JSON" == "\"$MAIL_RCPT\"" ]] && is_mail_address "$MAIL_RCPT"; then
         log "System settings: mail recipient"
-        set_mail_recipient "$SEC_ENV" "$MAIL_RCPT"
       else
         warn "System settings: mail.recipient is not an e-mail address; it is not written, and chkrootkit mails nothing until it is set again"
-        set_mail_recipient "$SEC_ENV" ""
+        MAIL_RCPT=""
         json_append "findings" '{"id":"settings.mail_recipient_invalid","title":"The stored mail recipient is not an e-mail address; chkrootkit mails nothing until it is set again","severity":"medium","status":"unfixed","source":"settings"}'
       fi
+      # The line is set in a copy first, so that security.env is backed up
+      # only when the line changes it (issue #70, decision E5); the copy is
+      # then written into the file in place, so its owner and mode stay.
+      SEC_ENV_NEW="$(mktemp)"
+      if [[ -f "$SEC_ENV" ]]; then
+        cat -- "$SEC_ENV" >"$SEC_ENV_NEW"
+      fi
+      set_mail_recipient "$SEC_ENV_NEW" "$MAIL_RCPT"
+      backup_config_if_changed "$SEC_ENV" "$SEC_ENV_NEW"
+      cat -- "$SEC_ENV_NEW" >"$SEC_ENV"
+      rm -f -- "$SEC_ENV_NEW"
     fi
   fi
 
