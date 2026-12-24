@@ -476,9 +476,25 @@ def cmd_quickstart_commands(args):
 
 # --- TUI (AC-4.15) -----------------------------------------------------------
 
-# Key presses that reach every entry of the TUI's menu (18 entries in
-# merge train 2), down and then up again.
+# Key presses that reach every entry of the TUI's menu (18 entries on
+# develop fcb2be4, 20 with #234), down and then up again; more than the
+# menu has, checked against the menu read from the script.
 MENU_KEYS = 40
+
+
+def tui_menu_tags(script):
+    """The tags of the TUI's main menu, in the script's order.
+
+    Read from the whiptail call of the menu loop in scripts/linux-setup-ui.sh
+    (the block from --menu "Select an action:" to its redirections), one tag
+    per line that starts with a quoted lowercase tag and its quoted text.
+    """
+    text = Path(script).read_text(encoding="utf-8")
+    block = re.search(r'--menu "Select an action:".*?3>&1 1>&2 2>&3', text, re.S)
+    if block is None:
+        return []
+    return re.findall(r'^\s+"([a-z][a-z-]*)"\s+"', block.group(0), re.M)
+
 
 ANSI = re.compile(r"\x1b(\[[0-9;?]*[ -/]*[@-~]|\][^\x07]*\x07|[()][0-9A-Za-z]|[=>78])")
 
@@ -528,15 +544,23 @@ def cmd_tui(args):
                 return False
         return False
 
-    result = {"menu": False, "entries": {}, "verify_confirm": False, "verify_done": False, "exit": None}
+    def drawn(tag, text):
+        # The tag as a word of its own: summary is not found in
+        # verify-summary, nor audit in audit-quick.
+        return bool(re.search(rf"(?<![\w-]){re.escape(tag)}(?![\w-])", text))
+
+    result = {"menu": False, "entries": {}, "menu_tags": [], "tags_not_drawn": [],
+              "verify_index": None, "verify_confirm": False, "verify_done": False, "exit": None}
+    tags = tui_menu_tags(REPO_ROOT / "scripts" / "linux-setup-ui.sh")
+    result["menu_tags"] = tags
     result["menu"] = wait_for(r"Select an action", 30)
     read_for(1.0)
-    # The menu shows as many entries as its list height (15) and scrolls
-    # the others into view: move down past the last entry, reading what is
+    # The menu shows as many entries as its list height and scrolls the
+    # others into view: move down past the last entry, reading what is
     # drawn, then back up to the first. The keys are xterm's cursor keys in
     # application mode (terminfo kcud1 and kcuu1 of xterm). That the list
     # stops at either end instead of wrapping is assumed; the question
-    # verify asks next shows whether the first entry is selected.
+    # verify asks next shows whether verify was selected.
     for _ in range(MENU_KEYS):
         os.write(master, b"\x1bOB")
         read_for(0.2)
@@ -545,8 +569,15 @@ def cmd_tui(args):
         os.write(master, b"\x1bOA")
         read_for(0.2)
     for entry in args.entry:
-        result["entries"][entry] = bool(re.search(rf"(?<![\w-]){re.escape(entry)}(?![\w-])", menu))
-    # verify is the first entry of the menu: Enter runs it.
+        result["entries"][entry] = drawn(entry, menu)
+    result["tags_not_drawn"] = [t for t in tags if not drawn(t, menu)]
+    # verify is selected by its tag: its place in the script's menu is the
+    # number of Down presses from the first entry.
+    if "verify" in tags and len(tags) < MENU_KEYS:
+        result["verify_index"] = tags.index("verify")
+        for _ in range(result["verify_index"]):
+            os.write(master, b"\x1bOB")
+            read_for(0.2)
     screen.clear()
     os.write(master, b"\r")
     result["verify_confirm"] = wait_for(r"Run verify-security-json\.sh now", 20)

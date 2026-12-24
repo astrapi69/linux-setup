@@ -3,8 +3,9 @@
 # the TUI's menu, and its verify entry runs. The TUI as
 # docs/wiki/Security-Verification.md starts it (bash scripts/linux-setup-ui.sh,
 # whiptail and jq installed), driven through a pseudo terminal from Python's
-# pty module (drive.py tui): read the menu, Enter on verify (its first
-# entry), Enter on the question, Enter on the result, Escape to quit.
+# pty module (drive.py tui): read the menu, scrolled to its end, select
+# verify by its tag (its place in the menu as the script lists it), Enter on
+# the question, Enter on the result, Escape to quit.
 
 setup_file() {
   load helpers
@@ -36,6 +37,8 @@ setup() {
   [ "$status" -eq 0 ]
   printf '%s\n' "$output" > "$ACC_DIR/state/tui.json"
   acc_note "- TUI: $(jq -c . "$ACC_DIR/state/tui.json")"
+  # The driver read the menu from the script and saw each of its tags drawn.
+  jq -e '(.menu_tags | length > 0) and .tags_not_drawn == [] and .verify_index != null' "$ACC_DIR/state/tui.json"
   jq -e '.menu and .verify_confirm and .verify_done and .exit == 0' "$ACC_DIR/state/tui.json"
   jq -e '.entries | to_entries | all(.value)' "$ACC_DIR/state/tui.json"
   # verify wrote its report during the session.
