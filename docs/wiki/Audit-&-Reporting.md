@@ -2,13 +2,14 @@
 
 ## 🏭 How findings are produced (and what harden installs)
 
-`harden` installs the tools that produce findings, so a fresh system
-gets the full detection stack with one command:
+`harden` installs the tools that produce findings (Falco and AIDE in the
+desktop and server profiles; USBGuard and OpenSCAP have opt-in
+installers), so a fresh system gets the detection stack with one command:
 
 | Installed by harden | Produces findings |
 |---------------------|-------------------|
 | lynis | `lynis.*` (audit warnings/suggestions; in `audit` only) |
-| Falco + local rules | runtime alerts (rules validated by verify) |
+| Falco + local rules | none: no script turns its runtime alerts into findings; verify validates the rules (`falco_rules_validation` in its JSON) and reports a stopped Falco unit (`service.not_running.*`) |
 | AIDE + baseline + weekly timer | `aide.*` (integrity changes, missing DB) |
 | sysctl baseline (dev-sec) | `sysctl.*` (deviations from the baseline) |
 | SSH drop-in (dev-sec) | `ssh.*` (effective config deviations; `ssh.kbd_interactive_with_pam` when keyboard-interactive login with PAM still takes a password, no automatic fix) |
@@ -34,9 +35,9 @@ JSON reports automatically.
 | Human-readable run report | `~/linux-setup-report/latest.md` |
 | The same report, one file per run | `/var/log/linux-setup/provision-security_*.md` |
 | Provision run JSON | `/var/log/linux-setup/provision-security_*.json` |
-| Verification JSON | `~/tmp/linux_setup_security_report.json` |
+| Verification JSON | `~/tmp/linux_setup_security_report.json`; `verify-security.sh` run as root (the daily timer): `/var/lib/linux-setup/reports/security_report.json` |
 | Process check JSON | `~/tmp/linux_setup_processes_report.json` |
-| AIDE check JSON | `~/tmp/linux_setup_aide_report.json` |
+| AIDE check JSON | `~/tmp/linux_setup_aide_report.json`; run as root (the weekly timer): `/var/lib/linux-setup/reports/aide_report.json` |
 | Compliance JSON | `~/tmp/linux_setup_compliance_report.json` |
 | Daily timer logs | `/var/log/linux-setup/security_check_*.log` |
 | Backend state / report | `/var/lib/linux-setup/state/latest.json`, `/var/lib/linux-setup/reports/latest.md` |
@@ -58,7 +59,8 @@ xdg-open ~/linux-setup-report/latest.md
 
 All findings share the schema `id`, `title`, `severity`, `status`, `source`.
 Sources: `lynis`, `processes`, `ufw`, `sysctl`, `ssh`, `updates`, `apparmor`,
-`usbguard`, `aide`, `openscap`, `scan`.
+`usbguard`, `aide`, `openscap`, `scan`, `services`, `packages`, `auditd`,
+`baseline`.
 
 ```bash
 jq '.findings[] | {id, title, severity, source}' /var/log/linux-setup/provision-security_*.json

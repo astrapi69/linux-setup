@@ -30,19 +30,40 @@ repository root; `gui` and `backend` are packages and are imported from there.)
 ## 🧭 Buttons — full reference
 
 ### Run Quick Audit
-Read-only audit via the daemon (`Audit`): packages, services, Falco
-rules, sysctl/SSH baselines, automatic updates, AppArmor, AIDE database,
+Audit via the daemon (`Audit`, polkit authentication): packages,
+services, Falco rules, sysctl/SSH baselines, automatic updates, AppArmor, AIDE database,
 plus Lynis and the process snapshot check. As a quick audit it leaves the
-chkrootkit run out; `linux-setup audit` without `--quick` runs it. Uses
+chkrootkit run out; **Run Full Audit** runs it. Uses
 your **default profile** from Settings. The shell output streams into the
-output log; findings render as cards. Nothing is changed.
+output log; findings render as cards. It changes no configuration: it
+writes the run's log, JSON and reports, and installs `jq` first if it is
+missing.
+
+### Run Full Audit
+The same audit without `--quick`, as `linux-setup audit`: the daemon's
+`Audit` with `quick` false runs everything Run Quick Audit runs, plus
+chkrootkit. The script bounds chkrootkit to 120 seconds (its chkdirs check
+can block, issue #147), so a full audit takes up to about two minutes
+longer than a quick one. The daemon gives any run 30 minutes, and the GUI
+waits for its answer without a time limit. chkrootkit adds no finding
+cards: its output goes to the run's log
+(`/var/log/linux-setup/provision-security_<time>.log`), whose last 200
+lines the output log shows. Profile, finding cards and status line as for
+the quick audit. Nothing is changed.
 
 ### Check Processes
 Snapshot analysis of running processes (`ProcessCheck`): executables in
 world-writable dirs, deleted executables, unowned binaries, shells
 spawned by daemons, root processes outside system dirs, unexpected
-listeners. Honors the process allowlist and expected listeners from
-Settings. Findings are **informational** (Details, no Apply Fix).
+listeners, control characters in a process name or executable path.
+Honors the process allowlist and expected listeners from Settings: a
+path matches that executable exactly; a name stands for the program of
+that file name installed in a directory only root can write (the process
+name must be the executable's file name, its first 15 bytes). For
+anything else, a script run by an interpreter or a program that runs
+under another name than its file, give the executable's path. Names and
+paths in the findings are shown escaped (`\t`, `\n`, `\xNN`). Findings
+are **informational** (Details, no Apply Fix).
 
 ### AIDE Check
 File integrity check (`AideCheck` → `check-aide.sh`): compares the
@@ -52,19 +73,27 @@ Changes found → high-severity finding (informational).
 
 ### Compliance Scan
 OpenSCAP CIS/STIG scan (`ComplianceScan` → `compliance-scan.sh`). The
-installer downloads the SCAP datastream for your distro. Failed rules
+installer (`install-openscap.sh`) takes the SCAP datastream from the
+distribution's content package (`ssg-debderived` on Ubuntu, `ssg-debian`
+on Debian) and stops without installing anything when that package has
+no datastream for your release. Failed rules
 become findings (informational). Without oscap/content you get a clear
 error card with the fix hint.
 
 ### Backups
 Opens the backup browser:
 1. Lists backups **with their full path** in `/var/backups/linux-setup/`.
-   Backups are created **automatically** by harden/fix before every
-   config change — you never need to create them yourself.
+   Backups are created **automatically** before harden, the SSH fix,
+   `install-aide.sh` or `install-falco.sh` changes one of the files listed in
+   [Rollback & Recovery](Rollback-&-Recovery.md); you never need to
+   create them yourself.
 2. Select one → the content is fetched (`ReadBackup`) and shown in the
    restore confirmation via **Show Details** — inspect before restoring.
 3. **Restore** (consent) → `RestoreBackup` as root; `sshd_config`
-   restores are validated with `sshd -t` and reverted on failure.
+   restores are validated with `sshd -t` and reverted on failure. The
+   GUI restores the backups of the SSH, sysctl, Fail2ban and audit rule
+   files; for any other backup it says to use the CLI
+   (`scripts/rollback.sh`).
 
 ### Apply All Safe Fixes
 Full hardening with the consent flow: **Preview** (read-only plan) →
@@ -76,8 +105,9 @@ scanner: Lynis and chkrootkit belong to the audit, see
 
 ### Apply All Fixes
 Applies every **fixable** finding currently shown, sequentially:
-consent dialog lists them → polkit → each fix runs with backup and
-validation. If none are fixable, an info dialog explains that
+consent dialog lists them → polkit → each fix runs in turn and is
+reported as applied or not applied; the firewall fix makes no backup.
+If none are fixable, an info dialog explains that
 informational findings have no automatic fix.
 
 ### Show All Details
@@ -99,7 +129,8 @@ Opens the settings dialog — see the full field reference below.
   findings), detail text, and whether a fix exists.
 - **Apply Fix**: only for the documented fixable set:
   `ssh.password_auth_enabled`, `firewall.disabled`, `lynis.KRNL-5830`.
-  Each fix asks consent, creates a backup, validates before reload.
+  Each fix asks consent first; the consent dialog says what it changes
+  and whether it makes a backup.
 - All other findings (process, sysctl, SSH baseline, updates, AppArmor,
   USBGuard, AIDE, compliance) are informational — remediation via the
   [Hardening Guide](Hardening-Guide.md) or harden.
@@ -132,8 +163,8 @@ require explicit confirmation, then polkit (`SetSettings`), and are
 | Automatic security updates | bool | on | writes `/etc/apt/apt.conf.d/20auto-upgrades` (1/0) |
 | Timer schedule | daily-07:00 / weekly-sun-03:00 | daily-07:00 | systemd drop-in override for security-check.timer |
 | Mail recipient | empty or one e-mail address | empty | `CHKROOTKIT_MAIL_TO` in `/etc/linux-setup/security.env` |
-| Process allowlist | list of paths/comms | [] | merged into verify-processes.sh allowlist |
-| Expected listeners | list of comms | [] | merged into the expected listener set |
+| Process allowlist | list of paths/comms | [] | merged into verify-processes.sh allowlist; a comm holds only for the executable of that file name in a root-only directory |
+| Expected listeners | list of comms | [] | merged into the expected listener set; holds only for the executable of that file name in a root-only directory |
 
 The mail recipient is empty (no mail) or one e-mail address: ASCII letters,
 digits, `.`, `_`, `+` and `-` before exactly one `@` (the first a letter or
@@ -175,6 +206,17 @@ method does anything: `ProcessCheck`, `AideCheck`, `ComplianceScan`,
 (plan-bound), `Fix`, `RestoreBackup`, `SetSettings`. A refused or
 cancelled authentication ends the call with `AccessDenied`; the GUI shows
 it as an error card. Contract: `backend/dbus-interfaces/org.astrapi.LinuxSetup1.xml`.
+
+A method that starts a script runs it beside the daemon's event loop, so
+the daemon answers other calls while it runs. One run at a time changes
+the system or writes a run's files: `Audit`, `Harden`, `Fix`,
+`RestoreBackup` and `SetSettings` share one guard, and `ProcessCheck`,
+`AideCheck`, `ComplianceScan`, `ListBackups` and `Preview` each run once
+at a time. A call that finds its kind of run in progress ends at once,
+after its authorization, with `org.astrapi.LinuxSetup1.Error.InProgress`
+and starts nothing; the GUI shows its text as an error card. After a
+harden run the guard stays taken until the daemon has asked systemd for
+its restart.
 
 > **PySide6** needs a working Qt platform plugin (xcb on X11/Wayland).
 

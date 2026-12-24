@@ -53,9 +53,11 @@ make_proc() {
   [ "$(jq '.findings | length' "$OUT")" -eq 0 ]
 }
 
-@test "verify-processes honors listeners.expected from system settings" {
+# A process "myserver" (pid 901, not root, below /usr) that listens on port
+# 9000, as ss reports it; verify-processes.sh runs with this ss and the
+# settings in $SETTINGS and writes its report to $OUT.
+run_listener_check() {
   make_proc 901 myserver /usr/bin/myserver 1000 1
-  printf '{"listeners.expected": ["myserver"]}' > "$SETTINGS"
   mkdir -p "$STUB/bin"
   cat > "$STUB/bin/ss" <<'EOF'
 #!/bin/sh
@@ -66,7 +68,21 @@ EOF
   run env PATH="$STUB/bin:$PATH" LS_SETTINGS_FILE="$SETTINGS" \
     bash "$REPO_ROOT/scripts/verify-processes.sh" \
     --proc-root "$PROC" --json-out "$OUT" --no-package-check
+}
+
+@test "verify-processes honors listeners.expected from system settings" {
+  printf '{"listeners.expected": ["myserver"]}' > "$SETTINGS"
+  run_listener_check
+  # exit 0: no finding at all (verify-processes.sh: 0 none, 1 findings)
+  [ "$status" -eq 0 ]
   [ "$(jq '[.findings[] | select(.id == "proc.unexpected_listener")] | length' "$OUT")" -eq 0 ]
+}
+
+@test "verify-processes flags the same listener when the system settings do not expect it" {
+  printf '{}' > "$SETTINGS"
+  run_listener_check
+  [ "$status" -eq 1 ]
+  [ "$(jq '[.findings[] | select(.id == "proc.unexpected_listener")] | length' "$OUT")" -eq 1 ]
 }
 
 @test "harden applies updates.auto=false" {
