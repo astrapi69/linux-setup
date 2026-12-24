@@ -71,9 +71,11 @@ class SettingsStore:
         the new file is synced, renamed over the previous one and its
         directory synced, so a power loss after save returns keeps them,
         and the name is given only to a file whose data were synced first.
-        A save that fails, the error raised, keeps the previous file and
-        leaves nothing beside it; a failed sync of the directory is raised
-        with the new file in place.
+        Where the directory cannot be synced (no os.O_DIRECTORY, or a file
+        system whose fsync of a directory fails with EINVAL or EBADF), save
+        returns without it. A save that fails, the error raised, keeps the
+        previous file and leaves nothing beside it; any other failed sync
+        of the directory is raised with the new file in place.
         """
         self.path.parent.mkdir(parents=True, exist_ok=True)
         write_whole(self.path, json.dumps(self._values, ensure_ascii=False, indent=2))

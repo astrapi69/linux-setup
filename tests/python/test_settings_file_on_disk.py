@@ -21,6 +21,7 @@ directory. save now puts its file in place through write_whole, which
 syncs the directory after the rename.
 """
 
+import errno
 import os
 import stat
 
@@ -137,6 +138,35 @@ def test_an_error_of_the_fsync_of_the_directory_is_raised(tmp_path, monkeypatch)
         store.save()
     monkeypatch.undo()
     assert raised.value.errno == 5
+    assert settings.SettingsStore(path, settings.USER_SCHEMA).get("profile.default") == "server"
+    assert os.listdir(tmp_path) == ["settings.json"]
+
+
+@pytest.mark.parametrize("error", [errno.EINVAL, errno.EBADF], ids=["EINVAL", "EBADF"])
+def test_a_file_system_that_cannot_sync_a_directory_is_not_an_error(tmp_path, monkeypatch, error):
+    # fsync(2), EINVAL: "fd is bound to a special file ... which does not
+    # support synchronization". A file system that cannot sync a directory
+    # answers EINVAL or EBADF: the write did not fail, the new file is in
+    # place, and save returns without an error.
+    path, store = _changed_store(tmp_path)
+    real_fsync = os.fsync
+
+    def fsync(fd):
+        if stat.S_ISDIR(os.fstat(fd).st_mode):
+            raise OSError(error, os.strerror(error))
+        return real_fsync(fd)
+
+    monkeypatch.setattr(os, "fsync", fsync)
+    events = _record(monkeypatch)
+    store.save()
+    monkeypatch.undo()
+    size = len(path.read_bytes())
+    inode = path.stat().st_ino
+    assert events == [
+        ("fsync", "file", inode, size),
+        ("replace", inode, size, str(path)),
+        ("fsync", "dir", tmp_path.stat().st_ino, None),
+    ]
     assert settings.SettingsStore(path, settings.USER_SCHEMA).get("profile.default") == "server"
     assert os.listdir(tmp_path) == ["settings.json"]
 
