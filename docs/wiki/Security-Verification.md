@@ -36,8 +36,12 @@ Status & logs:
 ```bash
 systemctl status security-check.service
 systemctl list-timers | grep security-check
-ls -1t /var/log/linux-setup/security_check_*.log 2>/dev/null | head -n1 | xargs -r sudo tail -n 200
+sudo sh -c 'ls -1t /var/log/linux-setup/security_check_*.log 2>/dev/null | head -n 1 | xargs -r tail -n 200'
 ```
+
+harden makes `/var/log/linux-setup` readable for root and the group adm
+only (mode 0750), so the file names are listed as root: as another user
+the pattern matches nothing.
 
 ---
 
@@ -74,7 +78,8 @@ bash scripts/linux-setup-ui.sh
 ### Menu actions
 
 * **Verify** — runs `verify-security-json.sh` → JSON report
-* **Summary** — compact ✅/⚠/❌ view from last JSON
+* **Summary**: the last run as the CLI's `latest` reports it, read as root through sudo (harden makes `/var/log/linux-setup` readable for root and the group adm only), in the words the CLI prints after a run: mode, profile, status, findings and the report
+* **Verify-Summary**: compact view of the last verification JSON (what Summary showed before)
 * **Apply**: shows the install/enable/start commands from the JSON and runs them after a yes
 * **Audit** and **Audit-quick**: after a yes, run `provision-security.sh audit` (with `--quick`: without chkrootkit) as root through sudo, with the profile picked under Plan, as the CLI's `audit` and `audit --quick` do. The audit changes no configuration. Its output shows on the terminal while it runs; then a box says how the run ended and holds the output, and a last box names the run's report and JSON
 * **Plan**: pick a profile (desktop, server or minimal); shows the CLI's `plan` for it, the preview of what harden would change, in a box that scrolls. No root. The profile picked here is the one Install and the audits use, desktop until one is picked
@@ -83,6 +88,10 @@ bash scripts/linux-setup-ui.sh
 * **Services** — manage systemd units
 * **Logs** — quick viewers for Falco/Fail2ban/Auditd and the daily security report
 * **Falco-Val** — validate local Falco rules
+* **Fix**: offers the findings of the last run (the CLI's `latest`, read as root) that have an automatic fix (see Fixable findings in the CLI & Script Reference); for the picked one it shows what the fix changes, the text the CLI shows before its fix, asks, and has the CLI apply it as root through sudo (`linux-setup fix <id> --yes`)
+* **AIDE**: after a yes, runs `check-aide.sh` as root through sudo, as the GUI's AIDE Check does, and shows how it ended, what the script said (that AIDE is not installed, for one) and its findings (without a baseline: AIDE's own message)
+* **Rollback** and **Restore**: list the config backups, and restore one onto the file it was taken from, through `rollback.sh` as root through sudo; what `rollback.sh` refuses is shown as refused (see Rollback & Recovery)
+* **Settings**: lists your settings (`linux-setup config list`, not as root: they are yours, in `~/.config/linux-setup`); a picked one gets a new value through `linux-setup config set`, which checks it, and a value it refuses is shown as refused with its reason
 
 ---
 
@@ -155,7 +164,7 @@ sudo journalctl --unit=falco-modern-bpf.service --since="2026-12-23 06:50:00 UTC
 
 ```bash
 sudo systemctl start security-check.service
-ls -1t /var/log/linux-setup/security_check_*.log 2>/dev/null | head -n 1 | xargs -r cat
+sudo sh -c 'ls -1t /var/log/linux-setup/security_check_*.log 2>/dev/null | head -n 1 | xargs -r cat'
 ```
 
 The service runs `verify-security.sh`, which runs `verify-security-json.sh`
@@ -236,10 +245,12 @@ sudo bash scripts/provision-security.sh harden --profile desktop
   both. The unit does not use `LS_REPO`.
 
 * **zsh “no matches found” on log globs**
-  Use a safe pattern:
+  The directory is readable for root and the group adm only, so your
+  shell cannot expand the pattern there. Quote it and let a shell run as
+  root expand it:
 
   ```bash
-  LAST_LOG=$(ls -1t /var/log/linux-setup/security_check_*.log 2>/dev/null | head -n1)
+  LAST_LOG=$(sudo sh -c 'ls -1t /var/log/linux-setup/security_check_*.log 2>/dev/null | head -n 1')
   [ -n "$LAST_LOG" ] && sudo tail -n 100 "$LAST_LOG"
   ```
 
@@ -259,7 +270,7 @@ sudo bash scripts/provision-security.sh harden --profile desktop
   the journal of the running Falco unit (→ one `falco.alerts` finding: high
   when one is critical or above, otherwise medium)
 - **sysctl baseline** vs `sysctl-hardening.conf` (deviations → `sysctl.*` findings)
-- **SSH effective config** via `sshd -T` (deviations → `ssh.*` findings; keyboard-interactive login together with PAM → `ssh.kbd_interactive_with_pam`, see SSH baseline in the [Hardening Guide](Hardening-Guide.md))
+- **SSH effective config** via `sshd -T`, else `sshd -G` (deviations → `ssh.*` findings; keyboard-interactive login together with PAM → `ssh.kbd_interactive_with_pam`; an SSH server whose configuration neither prints → `ssh.config_unreadable` (high), and the SSH baseline is not checked; see SSH baseline in the [Hardening Guide](Hardening-Guide.md))
 - **Automatic updates** via `apt-config` (`updates.*` findings)
 - **AppArmor** via `aa-status` (disabled → high, complain-mode → medium)
 - **USBGuard** (optional): installed-but-not-running → finding

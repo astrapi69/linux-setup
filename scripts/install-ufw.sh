@@ -5,10 +5,19 @@ set -euo pipefail
 # Uses init_scripts.sh for OS detection and logging.
 #
 # Optional env flags:
-#   UFW_ENABLE=true          # apply defaults and enable UFW
-#   UFW_ALLOW_SSH=true       # allow OpenSSH (port 22) before enabling
-#   UFW_DEFAULT_IN=deny      # set default incoming policy (deny|allow)
-#   UFW_DEFAULT_OUT=allow    # set default outgoing policy (deny|allow)
+#   UFW_ENABLE=true          # set the two default policies below and enable
+#                            # UFW; without it the script only installs ufw
+#   UFW_ALLOW_SSH=true       # with UFW_ENABLE=true and an sshd found: allow
+#                            # SSH (port 22) before enabling
+#   UFW_DEFAULT_IN=deny      # the default policy for incoming traffic
+#                            # (ufw default <policy> incoming): deny, allow
+#                            # or reject; deny when unset
+#   UFW_DEFAULT_OUT=allow    # the default policy for outgoing traffic
+#                            # (ufw default <policy> outgoing): deny, allow
+#                            # or reject; allow when unset
+# With UFW_ENABLE=true, a policy other than deny, allow or reject (in any
+# case, as ufw takes them) stops the script with an error before it installs
+# or changes anything.
 
 # Source the common initialization script (defines $OS, info/warning/error, etc.)
 if [[ -f "./init_scripts.sh" ]]; then
@@ -23,6 +32,25 @@ UFW_ENABLE="${UFW_ENABLE:-false}"
 UFW_ALLOW_SSH="${UFW_ALLOW_SSH:-false}"
 UFW_DEFAULT_IN="${UFW_DEFAULT_IN:-deny}"
 UFW_DEFAULT_OUT="${UFW_DEFAULT_OUT:-allow}"
+
+# ufw takes deny, allow or reject as a default policy, in any case (ufw,
+# src/parser.py, UFWCommandDefault.parse lowercases the word and compares
+# it). Each value is checked before anything is installed or changed, and
+# passed on in lower case.
+if [[ "$UFW_ENABLE" == "true" ]]; then
+  for policy_var in UFW_DEFAULT_IN UFW_DEFAULT_OUT; do
+    policy="${!policy_var}"
+    policy="${policy,,}"
+    case "$policy" in
+      deny | allow | reject) printf -v "$policy_var" '%s' "$policy" ;;
+      *)
+        # One line whatever the value holds: %q quotes it as the shell would.
+        printf '[ERROR] %s must be deny, allow or reject, not %q.\n' "$policy_var" "${!policy_var}" >&2
+        exit 1
+        ;;
+    esac
+  done
+fi
 
 # Components to install (key = package name on that OS)
 TO_INSTALL=()
@@ -181,9 +209,19 @@ info "✅ ufw package is installed."
 
 # Optional: configure & enable
 if [[ "$UFW_ENABLE" == "true" ]]; then
+  # ufw writes its own files (UFW_FILES, common.sh). Each that is there is
+  # backed up before the first ufw call below, and the backups of the files
+  # the calls left as they were are dropped after the last, as harden and
+  # the fix firewall.disabled do. This script runs as a user other than
+  # root; the two functions call sudo themselves.
+  # shellcheck source=./common.sh
+  source "$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)/common.sh"
+  backup_config_ufw_files
   info "Applying UFW defaults: incoming=$UFW_DEFAULT_IN, outgoing=$UFW_DEFAULT_OUT"
-  sudo ufw --force default "${UFW_DEFAULT_IN}"
-  sudo ufw --force default "${UFW_DEFAULT_OUT}"
+  # Each call names its direction: without one, ufw sets the incoming
+  # policy (ufw, src/parser.py, UFWCommandDefault.parse).
+  sudo ufw --force default "${UFW_DEFAULT_IN}" incoming
+  sudo ufw --force default "${UFW_DEFAULT_OUT}" outgoing
 
   if [[ "$UFW_ALLOW_SSH" == "true" ]]; then
     if command -v sshd >/dev/null 2>&1 || grep -q '^sshd\.service' < <(systemctl list-unit-files); then
@@ -203,6 +241,7 @@ if [[ "$UFW_ENABLE" == "true" ]]; then
   info "Enabling UFW now…"
   # --force skips the interactive prompt
   sudo ufw --force enable
+  backup_drop_unchanged_ufw_files
 
   # Show status
   sudo ufw status verbose || true
