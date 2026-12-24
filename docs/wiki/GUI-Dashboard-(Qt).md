@@ -108,9 +108,13 @@ Opens the backup browser:
    restore confirmation via **Show Details** — inspect before restoring.
 3. **Restore** (consent) → `RestoreBackup` as root; `sshd_config`
    restores are validated with `sshd -t` and reverted on failure. The
-   GUI restores the backups of the SSH, sysctl, Fail2ban and audit rule
-   files; for any other backup it says to use the CLI
-   (`scripts/rollback.sh`).
+   GUI restores a backup of every file in the table of
+   [Rollback & Recovery](Rollback-&-Recovery.md), onto the file it was
+   taken of: the daemon's `ListBackups` names that file for each backup
+   (the key `targets` beside `backups`), from the same list
+   `scripts/rollback.sh` restores (`BACKED_UP_FILES` in
+   `scripts/common.sh`). A file in the backup directory that is no backup
+   of a listed file is shown, but not restored: the GUI says so.
 
 ### Apply All Safe Fixes
 Full hardening with the consent flow: polkit authentication for reading →

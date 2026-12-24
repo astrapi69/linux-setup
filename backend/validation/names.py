@@ -58,3 +58,17 @@ def is_backup_of(name, path):
     prefix = f"{file_name}_"
     return (file_name != "" and name.startswith(prefix)
             and BACKUP_STAMP_RE.fullmatch(name[len(prefix):]) is not None)
+
+
+def backup_targets(backups, files):
+    """{backup name: file} for each backup that is one of a file in files
+    (is_backup_of), the file a restore puts it back onto. A backup of no
+    file in files has no entry. files is BACKED_UP_FILES, where no two
+    files share a file name, so a backup is one of at most one of them."""
+    targets = {}
+    for name in backups:
+        for path in files:
+            if is_backup_of(name, path):
+                targets[name] = path
+                break
+    return targets

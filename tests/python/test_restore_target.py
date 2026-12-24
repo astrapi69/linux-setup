@@ -257,16 +257,20 @@ def _gui_functions():
 
 
 def test_the_gui_restores_only_listed_files_each_from_its_own_backups():
+    # The GUI holds no table of restore targets: the target of a backup is
+    # the one the daemon's listing gives (backups_logic.target_of), which
+    # list_backups takes from BACKED_UP_FILES (test_backup_targets.py).
     choose = _gui_functions()["_choose_backup"]
-    assigns = [n for n in ast.walk(choose) if isinstance(n, ast.Assign)
-               and any(isinstance(t, ast.Name) and t.id == "targets" for t in n.targets)]
-    assert len(assigns) == 1
-    targets = ast.literal_eval(assigns[0].value)
-    assert targets
-    listed = set(_listed())
-    for base, path in targets.items():
-        assert path in listed
-        assert Path(path).name == base
+    assert not [n for n in ast.walk(choose) if isinstance(n, ast.Dict)]
+    assert not [n for n in ast.walk(choose) if isinstance(n, ast.Constant)
+                and isinstance(n.value, str) and n.value.startswith("/etc/")]
+    calls = [n for n in ast.walk(choose) if isinstance(n, ast.Call)
+             and isinstance(n.func, ast.Attribute) and n.func.attr == "target_of"
+             and isinstance(n.func.value, ast.Name) and n.func.value.id == "backups_logic"]
+    assert len(calls) == 1
+    previews = [n for n in ast.walk(choose) if isinstance(n, ast.Call)
+                and isinstance(n.func, ast.Attribute) and n.func.attr == "_preview_backup"]
+    assert len(previews) == 1
 
 
 def test_the_gui_passes_the_backup_by_its_name():
