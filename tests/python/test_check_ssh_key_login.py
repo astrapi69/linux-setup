@@ -990,6 +990,18 @@ def test_a_key_type_the_server_does_not_accept(tmp_path, keys):
     assert (rc, out) == (1, _no_key(m, " (PubkeyAcceptedAlgorithms does not accept ssh-ed25519)"))
 
 
+@pytest.mark.parametrize("value", [
+    "+ssh-ed25519", "-ssh-rsa", "^ssh-ed25519", "ssh-ed25519,!ssh-ed25519", "ssh-*", "ssh-ed2551?",
+], ids=["appended", "removed", "put-first", "negated", "wildcard", "single-character-wildcard"])
+def test_accepted_algorithms_that_are_not_a_plain_list_are_cannot_tell(tmp_path, keys, value):
+    m = Machine(tmp_path)
+    m.add_key(keys["ed25519"])
+    m.config["pubkeyacceptedalgorithms"] = value
+    rc, out, _ = m.run(USER)
+    assert (rc, out) == (1, f"cannot tell: PubkeyAcceptedAlgorithms {value} is not a plain list of names, "
+                            "which this check does not expand\n")
+
+
 def test_an_rsa_key_signs_with_rsa_sha2(tmp_path, keys):
     m = Machine(tmp_path)
     path = m.add_key(keys["rsa"])
@@ -1193,6 +1205,23 @@ def test_reading_the_key_files_stops_at_the_time_limit_and_leaves_nothing_behind
         time.sleep(0.1)
     else:
         pytest.fail(f"the stand-in for ssh-keygen (pid {pid}) is still running")
+
+
+def test_the_reading_side_writes_nothing_to_standard_error(tmp_path, keys):
+    """The reading side runs as the user, and harden's standard error is its
+    log and the terminal of whoever runs it. A dirname that writes there
+    when it runs on the reading side (KL_HOME is set there only) stands in
+    for anything the user could make it write."""
+    m = Machine(tmp_path)
+    path = m.add_key(keys["ed25519"])
+    noisy = m.bin / "dirname"
+    noisy.write_text("#!/usr/bin/env bash\n"
+                     "[ -z \"${KL_HOME:-}\" ] || echo 'written on the reading side' >&2\n"
+                     f"exec '{shutil.which('dirname')}' \"$@\"\n", encoding="utf-8")
+    noisy.chmod(0o755)
+    rc, out, err = m.run(USER)
+    assert (rc, out) == (0, f"yes: {USER} can log in over SSH with a key from {path}\n")
+    assert "written on the reading side" not in err
 
 
 # --- control characters do not reach the line ----------------------------------------

@@ -20,11 +20,17 @@
 # harden asks it before it touches SSH and applies the SSH baseline only on
 # yes: the baseline switches password login and root login off. The check
 # does not reproduce sshd. It says yes only in the plain case described
-# here; what it does not evaluate makes the answer "cannot tell", and "no"
-# stands where sshd refuses for certain. The rules follow OpenSSH 10.2p1
-# (sshd(8), sshd_config(5) and the sources auth.c allowed_user and
-# expand_authorized_keys, auth2-pubkey.c, auth2-pubkeyfile.c, misc.c
-# safe_path, servconf.c match_cfg_line):
+# here; what it does not evaluate makes the answer "cannot tell". "no" says
+# that the check found no way in for the user: no account, uid 0, no home,
+# a shell that refuses, PubkeyAuthentication no, a list that leaves the
+# user out, or no key that counts in the files it reads. sshd may still let
+# a key in where the check says no (a missing home with an absolute
+# AuthorizedKeysFile, a user without a shell who only forwards ports); for
+# harden that is the same as "cannot tell", since it leaves SSH as it is on
+# both. The rules follow OpenSSH 10.2p1 (sshd(8), sshd_config(5) and the
+# sources auth.c allowed_user and expand_authorized_keys, auth2-pubkey.c,
+# auth2-pubkeyfile.c, auth-options.c, authfile.c, misc.c safe_path and
+# skip_space, servconf.c match_cfg_line):
 #
 # - The account exists, is not root (uid 0: the baseline sets
 #   PermitRootLogin no) and has a home directory and a login shell that
@@ -39,7 +45,9 @@
 #   RevokedKeys set (sshd refuses every key when it cannot read that file);
 #   UsePAM not yes (without PAM sshd refuses a locked account, which this
 #   check does not look at); PermitTTY no (a login without a terminal does
-#   not count).
+#   not count); PubkeyAcceptedAlgorithms that is not a plain list of names
+#   (it starts with +, - or ^, or holds *, ? or !), which the check would
+#   have to expand against sshd's own lists.
 # - sshd_config (LS_SSHD_CONFIG, default /etc/ssh/sshd_config) and the files
 #   its Include lines name (a relative name below the directory of
 #   sshd_config, glob patterns expanded, up to 16 levels deep) hold Match
@@ -263,6 +271,13 @@ use_pam="$(first usepam)"
   || answer "cannot tell" "UsePAM is ${use_pam:-not reported}; without PAM sshd refuses a locked account, which this check does not look at"
 [[ "$(first permittty)" == "yes" ]] \
   || answer "cannot tell" "PermitTTY is no for $user; this check does not count a login without a terminal"
+# sshd -T prints the list as sshd assembled it (servconf.c
+# copy_set_server_options calls assemble_algorithms for a Match block as
+# well); a list with +, -, ^ or a pattern in it is not compared by name.
+accepted_list="$(first pubkeyacceptedalgorithms)"
+if [[ "$accepted_list" == [-+^]* || "$accepted_list" == *[*?!]* ]]; then
+  answer "cannot tell" "PubkeyAcceptedAlgorithms $accepted_list is not a plain list of names, which this check does not expand"
+fi
 
 # --- Match blocks sshd -T -C user= does not evaluate
 config_unsure=""
@@ -813,7 +828,9 @@ KEY_SIDE="$(declare -f plain_key_type harmless_option algorithm_accepted strict_
   storage_problem cut_options line_verdict key_side)"
 
 # read_key_files <file...>: key_side with the user's ids, under the time
-# limit, with nothing to read from the caller.
+# limit, with nothing to read from the caller and nothing to write to its
+# standard error: that is harden's log and terminal, and the reading side
+# runs as the user.
 read_key_files() {
   local -a as_user=()
   if [[ "$(id -u)" != "$uid" ]]; then
@@ -824,7 +841,7 @@ read_key_files() {
     KL_SECURITY_KEYS="$security_keys" KL_MAX_BYTES="$MAX_KEY_FILE_BYTES" \
     KL_MAX_LINES="$MAX_KEY_FILE_LINES" \
     timeout -k 2 "$KEY_FILES_TIME_LIMIT" "${as_user[@]}" \
-    bash -c "$KEY_SIDE"$'\ncd / || exit 1\nkey_side "$@"' read-key-files "$@" </dev/null
+    bash -c "$KEY_SIDE"$'\ncd / || exit 1\nkey_side "$@"' read-key-files "$@" </dev/null 2>/dev/null
 }
 
 # service_problem: nothing when systemd starts sshd with no option this
