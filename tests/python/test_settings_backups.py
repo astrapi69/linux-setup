@@ -1,4 +1,4 @@
-"""A change of a system setting and the files it rewrites (decision E5).
+"""A change of a system setting and the files it rewrites.
 
 apply_system_setting, which the daemon's SetSettings runs as root, rewrites
 one file per setting: updates.auto the apt periodic file, mail.recipient
