@@ -1012,7 +1012,7 @@ EOF
   TIMER_DST="/etc/systemd/system/security-check.timer"
 
   # Single source of truth: security/systemd/ (issue #69). The same units
-  # are installed by install-security.sh and install-security-timer.sh.
+  # are installed by install-security-timer.sh.
   log "Installing systemd units"
   install -D -m 0644 "${SYS_DIR}/security-check.service" "${SERVICE_DST}"
   install -D -m 0644 "${SYS_DIR}/security-check.timer" "${TIMER_DST}"

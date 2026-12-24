@@ -39,12 +39,6 @@ setup() {
   ! grep -q "security_check.sh" "$REPO_ROOT/scripts/install-security-timer.sh"
 }
 
-@test "install-security installs the verify scripts to the root-owned path" {
-  run grep -c "/usr/local/lib/linux-setup/scripts" "$REPO_ROOT/scripts/install-security.sh"
-  [ "$output" -ge 1 ]
-  ! grep -q "security_check.sh" "$REPO_ROOT/scripts/install-security.sh"
-}
-
 @test "legacy standalone security_check.sh is removed" {
   [ ! -f "$REPO_ROOT/security/security_check.sh" ]
 }
