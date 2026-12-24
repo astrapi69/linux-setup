@@ -89,7 +89,7 @@ Which interface reaches which capability (a dash: not offered there):
 
 | Capability | CLI (`linux-setup …`) | GUI | TUI |
 |------------|----------------------|-----|-----|
-| Audit | `audit [--quick]` | Run Quick Audit | verify (the baseline verification only, no Lynis or chkrootkit) |
+| Audit | `audit [--quick]` | Run Full Audit, Run Quick Audit (`--quick`) | verify (the baseline verification only, no Lynis or chkrootkit) |
 | Preview / plan | `plan [--json]` | shown before Apply | — (read-only, CLI) |
 | Harden | `harden [--yes]` | Apply All Safe Fixes (consent) | install runs `install-security.sh`, a smaller stack (no sysctl or SSH baseline, no AIDE, no daemon) |
 | Targeted fix | `fix <id> [--yes]` | Apply Fix per finding (consent) | none; apply installs the missing packages and enables and starts the stopped services that the verification JSON names |

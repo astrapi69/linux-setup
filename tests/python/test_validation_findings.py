@@ -93,12 +93,19 @@ def test_the_report_of_verify_processes(tmp_path):
         ("proc.root_unexpected", "medium", "104", "tool", "/home/u/tool", ""),
         ("proc.unowned_exec", "medium", "105", "bin", "/usr/local/bin/bin", ""),
         ("proc.unexpected_listener", "medium", "?", "", "", "0.0.0.0:8080"),
+        ("proc.control_characters", "high", "106", "a\tb", "/usr/bin/x\ny", ""),
     ]
-    tsv = tmp_path / "findings.tsv"
-    tsv.write_text("".join("\t".join(row) + "\n" for row in rows), encoding="utf-8")
-    doc = run_writer("verify-processes.sh", tmp_path / "out.json", tsv, 42)
+    # The script hands its findings over as fields that each end with a NUL
+    # byte, six to a finding (add_finding in verify-processes.sh).
+    handover = tmp_path / "findings"
+    handover.write_bytes(b"".join(field.encode("utf-8") + b"\0" for row in rows for field in row))
+    doc = run_writer("verify-processes.sh", tmp_path / "out.json", handover, 42)
     assert len(doc["findings"]) == len(rows)
+    assert [f["id"] for f in doc["findings"]] == [row[0] for row in rows]
     assert report_problems(doc) == []
+    # A control character in a name or a path is shown, not passed on.
+    assert doc["findings"][-1]["comm"] == "a\\tb"
+    assert doc["findings"][-1]["exe"] == "/usr/bin/x\\ny"
 
 
 @pytest.mark.parametrize("output", [

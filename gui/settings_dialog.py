@@ -83,6 +83,7 @@ class SettingsDialog(QtWidgets.QDialog):
         self.w_timer.addItems(["daily-07:00", "weekly-sun-03:00"])
         form.addRow("Timer schedule", self.w_timer)
         self.w_mail = QtWidgets.QLineEdit()
+        self.w_mail.setPlaceholderText(settings_logic.MAIL_RECIPIENT_HINT)
         form.addRow("Mail recipient", self.w_mail)
         self.w_allowlist = QtWidgets.QPlainTextEdit()
         self.w_allowlist.setPlaceholderText("One exe path or comm per line")

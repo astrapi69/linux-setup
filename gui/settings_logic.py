@@ -8,6 +8,11 @@ summary (old -> new) and allowlist editing.
 SYSTEM_LOADING = ("Loading the system settings from the daemon "
                   "(authentication may be required)...")
 
+# Placeholder of the Mail recipient field: the setting is read only by the
+# cron script, which linux-setup does not install (FAQ, "I set a mail
+# recipient and get no mail").
+MAIL_RECIPIENT_HINT = "No mail unless you install etc/cron.daily/chkrootkit.sh by hand"
+
 
 def system_load_failed(error):
     """Text for the System tab when the daemon did not return the settings.
