@@ -29,8 +29,9 @@ install -m 0755 -o root -g root "$REPO_ROOT/scripts/verify-security.sh" /usr/loc
 install -m 0755 -o root -g root "$REPO_ROOT/scripts/verify-security-json.sh" /usr/local/lib/linux-setup/scripts/verify-security-json.sh
 install -m 0644 -o root -g root "$REPO_ROOT/scripts/common.sh" /usr/local/lib/linux-setup/scripts/common.sh
 
-# /etc/linux-setup/security.env is never installed by anything; provide it
-# so the security check script can read EMAIL and other config (issue #10 / C6).
+# /etc/linux-setup/security.env (issue #10 / C6): the settings that
+# etc/cron.daily/chkrootkit.sh reads (CHKROOTKIT_MAIL_TO). The daily check
+# reads nothing from it. A file that is there is replaced.
 install -d -m 0755 /etc/linux-setup
 install -D -m 0644 "$REPO_ROOT/security/config/security.env" /etc/linux-setup/security.env
 

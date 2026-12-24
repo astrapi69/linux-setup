@@ -21,6 +21,12 @@ CRON_SCRIPT = "etc/cron.daily/chkrootkit.sh"
 # new file that names the variable fails the first test: decide whether it
 # reads it, and check the pages below.
 WRITERS = {"backend/services.py", "scripts/common.sh", "scripts/provision-security.sh"}
+# Files that name it and do not read it: the template that
+# install-security-timer.sh installs as /etc/linux-setup/security.env, which
+# sets it empty, and the comments in install-security-timer.sh and
+# install-mailutils.sh that say who reads it.
+NAMES_IT = {"security/config/security.env", "scripts/install-security-timer.sh",
+            "scripts/install-mailutils.sh"}
 # Shell reads the variable by expanding it.
 EXPANDS = re.compile(r"\$\{?CHKROOTKIT_MAIL_TO\b")
 # A command that sends mail: mail, mailx, sendmail or s-nail with an option,
@@ -61,7 +67,7 @@ def _code_files():
 
 def test_only_the_cron_script_reads_the_recipient():
     naming = {p for p in _code_files() if "CHKROOTKIT_MAIL_TO" in _text(p)}
-    assert naming == WRITERS | {CRON_SCRIPT}
+    assert naming == WRITERS | NAMES_IT | {CRON_SCRIPT}
     assert {p for p in naming if EXPANDS.search(_text(p))} == {CRON_SCRIPT}
     assert '"${CHKROOTKIT_CONFIG:-/etc/linux-setup/security.env}"' in _text(CRON_SCRIPT)
 

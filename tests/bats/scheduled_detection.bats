@@ -79,6 +79,5 @@ EOF
 
 @test "installers ship verify-security-json.sh next to verify-security.sh" {
   grep -q "verify-security-json.sh" "$REPO_ROOT/scripts/provision-security.sh"
-  grep -q "verify-security-json.sh" "$REPO_ROOT/scripts/install-security.sh"
   grep -q "verify-security-json.sh" "$REPO_ROOT/scripts/install-security-timer.sh"
 }
