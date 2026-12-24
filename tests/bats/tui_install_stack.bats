@@ -1,13 +1,13 @@
 #!/usr/bin/env bats
-# The TUI's install entry (action_install_stack in scripts/linux-setup-ui.sh).
-# Pins today's behaviour: after a yes it runs install-security.sh from
-# scripts/, without sudo, through run_cmd, which keeps the output until the
-# run has ended and then shows it in a message box. The change to one
-# installation path turns these assertions.
+# The TUI's install entry (action_install_stack in scripts/linux-setup-ui.sh)
+# runs provision-security.sh harden, the one way linux-setup installs its
+# security stack, as root through sudo and after a yes. harden runs for
+# minutes: its output goes to the terminal while it runs, and a box at the
+# end says how the run ended and holds the output.
 #
-# The tests drive a copy of the TUI whose installer is a stand-in, with
-# stand-ins for whiptail, sudo and jq first in PATH and a call log; nothing
-# runs as root and nothing is written outside $STUB.
+# The tests drive a copy of the TUI whose provision-security.sh is a
+# stand-in, with stand-ins for whiptail, sudo and jq first in PATH and a
+# call log; nothing runs as root and nothing is written outside $STUB.
 
 setup() {
   REPO_ROOT="$(cd "$BATS_TEST_DIRNAME/../.." && pwd)"
@@ -29,15 +29,13 @@ setup() {
     cp -a "$REPO_ROOT/scripts/$f" "$TREE/scripts/$f"
   done
 
-  # The stand-in for the installer logs its name, its arguments and its
-  # working directory, prints a line and a line on standard error, and
-  # exits with $STUB_EXIT. Without arguments printf(1) would still print
-  # its format once, as " []", so the arguments are logged only when there
-  # are some.
-  cat > "$TREE/scripts/install-security.sh" <<'EOF'
+  # The stand-in for harden logs its arguments, prints a line in colour as
+  # harden's log() does and a line on standard error, and exits with
+  # $STUB_EXIT.
+  cat > "$TREE/scripts/provision-security.sh" <<'EOF'
 #!/usr/bin/env bash
-{ printf 'install-security.sh'; [ "$#" -eq 0 ] || printf ' [%s]' "$@"; printf ' in %s\n' "$PWD"; } >> "$STUB_CALLS"
-echo "stand-in: installing packages"
+{ printf 'provision-security.sh'; printf ' [%s]' "$@"; printf '\n'; } >> "$STUB_CALLS"
+printf '\033[1;34m== %s\033[0m\n' "stand-in: installing packages"
 echo "stand-in: a line on standard error" >&2
 exit "$STUB_EXIT"
 EOF
@@ -99,44 +97,62 @@ run_tui() {
   run env PATH="$STUB/bin:$PATH" bash "$TREE/scripts/linux-setup-ui.sh"
 }
 
-@test "install runs install-security.sh from scripts/ without sudo after a yes" {
+@test "install runs provision-security.sh harden as root through sudo after a yes" {
   run_tui install yes
   [ "$status" -eq 0 ]
-  grep -qxF "install-security.sh in $TREE/scripts" "$STUB_CALLS"
-  run grep '^sudo ' "$STUB_CALLS"
-  [ "$status" -ne 0 ]
+  grep -qxF "sudo [bash] [$TREE/scripts/provision-security.sh] [harden]" "$STUB_CALLS"
+  grep -qxF "provision-security.sh [harden]" "$STUB_CALLS"
+  # harden is the one command that runs as root.
+  [ "$(grep -c '^sudo ' "$STUB_CALLS")" -eq 1 ]
 }
 
 @test "install runs nothing when the answer is no" {
   run_tui install no
   [ "$status" -eq 0 ]
-  run grep -E '^(sudo|install-security\.sh) ' "$STUB_CALLS"
+  run grep -E '^(sudo|provision-security\.sh) ' "$STUB_CALLS"
   [ "$status" -ne 0 ]
 }
 
-@test "the question before the run lists the single installers" {
+@test "the question before the run names harden, its effect on SSH login and the preview" {
   run_tui install no
   run grep -F -- '[--yesno]' "$STUB_CALLS"
   [ "$status" -eq 0 ]
-  [[ "$output" == *"install-firewall.sh"* ]]
-  [[ "$output" != *"provision-security.sh"* ]]
+  [[ "$output" == *"provision-security.sh harden"* ]]
+  [[ "$output" == *"password login and root login over SSH"* ]]
+  [[ "$output" == *"provision-security.sh plan"* ]]
 }
 
-@test "the output of the run shows only after the end, in a message box" {
+@test "the output of the run shows on the terminal while it runs" {
   run_tui install yes
   [ "$status" -eq 0 ]
-  [[ "$output" != *"stand-in: installing packages"* ]]
-  grep -qF '[--title] [Install Security Stack] [--msgbox] [stand-in: installing packages' "$STUB_CALLS"
-  grep -qF 'stand-in: a line on standard error] [20] [100]' "$STUB_CALLS"
+  [[ "$output" == *"stand-in: installing packages"* ]]
+  [[ "$output" == *"stand-in: a line on standard error"* ]]
 }
 
-@test "a failed run shows the message box with FAILED in its title" {
-  export STUB_EXIT=3
-  run_tui install yes
-  [ "$status" -eq 0 ]
-  grep -qF '[--title] [Install Security Stack (FAILED)] [--msgbox]' "$STUB_CALLS"
-  # No text box and no exit code in the title.
-  [ ! -e "$STUB_BOXES/0" ]
-  run grep -F 'exit code' "$STUB_CALLS"
-  [ "$status" -ne 0 ]
+@test "a box at the end says how the run ended and holds its output without colour codes" {
+  local code first
+  for code in 0 3; do
+    rm -f "$STUB_BOXES"/*
+    : > "$STUB_CALLS"
+    export STUB_EXIT="$code"
+    run_tui install yes
+    echo "exit code of the run: $code"
+    # The TUI goes on after the run and ends at the next menu.
+    [ "$status" -eq 0 ]
+    [ "$(grep -c -F -- '[--menu]' "$STUB_CALLS")" -eq 2 ]
+    [ -f "$STUB_BOXES/0" ]
+    [ ! -e "$STUB_BOXES/1" ]
+    first="$(head -n 1 "$STUB_BOXES/0")"
+    if [ "$code" -eq 0 ]; then
+      [ "$first" = "Finished: exit code 0." ]
+      grep -qF '[--title] [Install Security Stack: finished] [--textbox]' "$STUB_CALLS"
+    else
+      [[ "$first" == "FAILED: exit code 3."* ]]
+      grep -qF '[--title] [Install Security Stack (FAILED, exit code 3)] [--textbox]' "$STUB_CALLS"
+    fi
+    grep -qx '== stand-in: installing packages' "$STUB_BOXES/0"
+    grep -qx 'stand-in: a line on standard error' "$STUB_BOXES/0"
+    run grep -c $'\033' "$STUB_BOXES/0"
+    [ "$output" = 0 ]
+  done
 }

@@ -61,9 +61,8 @@ Written without a backup:
 - by `install-auditd.sh`: the audit rules `/etc/audit/rules.d/linux-setup.rules`;
 - by `install-firewall.sh`: the UFW files it changes, and the Fail2ban jail
   as `/etc/fail2ban/jail.d/jail.local`;
-- by `install-security.sh` and `install-security-timer.sh`: the
-  `security-check` service and timer and `/etc/logrotate.d/linux-setup`;
-  `install-security-timer.sh` also writes `/etc/default/linux-setup` and
+- by `install-security-timer.sh`: the `security-check` service and timer,
+  `/etc/logrotate.d/linux-setup` and `/etc/default/linux-setup`; it also
   replaces `/etc/linux-setup/security.env` with the repository's copy;
 - by the firewall fix (`firewall.disabled`): the UFW files it changes when it
   adds the SSH rule and enables UFW;

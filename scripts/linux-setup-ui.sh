@@ -3,7 +3,8 @@ set -euo pipefail
 
 # linux-setup-ui.sh — TUI for linux-setup: verify, install, and manage security stack
 # Requires: whiptail (or dialog), jq
-# Uses your repo scripts: init_scripts.sh, verify-security-json.sh, install-*.sh
+# Uses your repo scripts: init_scripts.sh, verify-security-json.sh,
+# provision-security.sh, install-*.sh
 
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
@@ -54,6 +55,34 @@ run_cmd() {
   else
     "$WHIPTAIL_BIN" --title "$title (FAILED)" --msgbox "$output" 20 100
   fi
+}
+
+# run_live <title> <command...>: for a command that runs for minutes. run_cmd
+# shows the output only after the end, in a box that does not scroll; here
+# the output goes to the terminal while the command runs, so the run shows
+# what it does, and is kept in a file. After the end a box that scrolls
+# shows a first line that says how the run ended, then the output without
+# its colour codes.
+run_live() {
+  local title="$1"; shift
+  local out view ended rc=0
+  out="$(mktemp)"
+  view="$(mktemp)"
+  printf '\n== %s: %s\n\n' "$title" "$*"
+  "$@" 2>&1 | tee -- "$out" || rc=$?
+  if [[ "$rc" -eq 0 ]]; then
+    ended="Finished: exit code 0."
+    title="$title: finished"
+  else
+    ended="FAILED: exit code $rc. The output below shows where the run stopped."
+    title="$title (FAILED, exit code $rc)"
+  fi
+  {
+    printf '%s\n\n' "$ended"
+    sed 's/\x1b\[[0-9;]*m//g' -- "$out"
+  } > "$view"
+  "$WHIPTAIL_BIN" --title "$title" --textbox "$view" 25 100 || true
+  rm -f -- "$out" "$view"
 }
 
 # Validate that a string contains only safe characters (no shell metacharacters).
@@ -175,9 +204,13 @@ action_enable_start_services() {
   fi
 }
 
+# The install entry runs harden, the one way linux-setup installs its
+# security stack (make harden and make install-stack run it too): as root
+# through sudo, with harden's default profile. harden asks nothing on the
+# terminal; it installs its packages with DEBIAN_FRONTEND=noninteractive.
 action_install_stack() {
-  if "$WHIPTAIL_BIN" --yesno "Install full security stack now?\n\nThis runs:\n - install-jq.sh (if needed)\n - install-lynis.sh\n - install-auditd.sh\n - install-falco.sh\n - install-firewall.sh\n - pm_install rkhunter chkrootkit ...\n - install security-check timer" 18 90; then
-    run_cmd "Install Security Stack" bash ./install-security.sh
+  if "$WHIPTAIL_BIN" --title "Install Security Stack" --yesno "Install the full security stack now?\n\nThis runs harden as root through sudo, with its default profile (desktop):\n  provision-security.sh harden\n\nIt installs and configures UFW, Fail2ban, auditd, AppArmor, automatic security updates, the sysctl and SSH baselines, Falco and AIDE, the linux-setup daemon and the daily security check. It backs up the configuration files it changes (see Rollback & Recovery in the wiki).\n\nThe SSH baseline switches off password login and root login over SSH: on a machine you reach over SSH, key login as a user other than root must work first.\n\nPreview without root: bash scripts/provision-security.sh plan" 24 90; then
+    run_live "Install Security Stack" sudo bash "$SCRIPT_DIR/provision-security.sh" harden
   fi
 }
 

@@ -256,8 +256,9 @@ backup_drop_unchanged() {
 # root-owned with mode 0644, one KEY="value" line per key. The unit's
 # ExecStart reads LOG_DIR, verify-security-json.sh reads LS_PROFILE; LS_REPO
 # names the tree the file was written from. Only harden passes a profile,
-# because only harden applies one. Works as root and, through sudo, as a
-# normal user (install-security.sh calls sudo itself).
+# because only harden applies one. Its callers, harden and
+# install-security-timer.sh, run as root; a normal user's call writes
+# through sudo.
 write_defaults_file() {
   local tmp rc=0
   tmp="$(mktemp)" || return 1

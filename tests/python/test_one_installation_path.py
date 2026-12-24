@@ -1,9 +1,9 @@
-"""How make install-stack installs the security stack.
+"""One way to install the security stack: provision-security.sh harden.
 
-Pins today's behaviour: make install-stack runs the stack installer that
-chains the single installers, while make harden runs
-provision-security.sh harden, and the Makefile and the TUI name the stack
-installer. The change to one installation path turns these assertions.
+make install-stack runs harden, as make harden does, and the stack
+installer that chained the single installers is gone: no tracked file
+names it. The TUI's install entry is tested in
+tests/bats/tui_install_stack.bats.
 
 make -n prints the commands of a target without running them (GNU make
 manual, "Instead of Executing Recipes"); the Makefile's own $(shell pwd) is
@@ -16,7 +16,13 @@ from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 
-STACK_INSTALLER = "install-security.sh"
+# The name of the removed script, put together here so that this file does
+# not name it itself.
+REMOVED = "install-security" + ".sh"
+
+# The release history keeps the names of its time: CHANGELOG.md is written
+# for a release, not by a change.
+HISTORY = {"CHANGELOG.md"}
 
 
 def make_dry_run(target):
@@ -34,14 +40,38 @@ def make_dry_run(target):
     return result.stdout.splitlines()
 
 
-def test_make_install_stack_runs_the_stack_installer_and_make_harden_runs_harden():
+def tracked_files():
+    result = subprocess.run(
+        ["git", "ls-files", "-z"],
+        cwd=REPO_ROOT,
+        capture_output=True,
+        text=True,
+        timeout=60,
+        check=True,
+    )
+    return [name for name in result.stdout.split("\0") if name]
+
+
+def test_make_install_stack_runs_harden_as_make_harden_does():
     harden = f"sudo bash {REPO_ROOT}/scripts/provision-security.sh harden --profile desktop"
     assert make_dry_run("harden") == [harden]
-    assert make_dry_run("install-stack") == [f"sudo bash {REPO_ROOT}/scripts/{STACK_INSTALLER}"]
+    assert make_dry_run("install-stack") == [harden]
 
 
-def test_the_stack_installer_is_there_and_the_makefile_and_the_tui_name_it():
-    assert (REPO_ROOT / "scripts" / STACK_INSTALLER).is_file()
-    assert STACK_INSTALLER in (REPO_ROOT / "Makefile").read_text(encoding="utf-8")
-    tui = (REPO_ROOT / "scripts" / "linux-setup-ui.sh").read_text(encoding="utf-8")
-    assert STACK_INSTALLER in tui
+def test_the_stack_installer_is_gone_and_no_tracked_file_names_it():
+    assert not (REPO_ROOT / "scripts" / REMOVED).exists()
+    files = tracked_files()
+    # The search below passes on an empty list without looking at anything.
+    assert "Makefile" in files
+    hits = []
+    for name in files:
+        if name in HISTORY:
+            continue
+        try:
+            text = (REPO_ROOT / name).read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError):
+            continue
+        for number, line in enumerate(text.splitlines(), start=1):
+            if REMOVED in line:
+                hits.append(f"{name}:{number}: {line.strip()}")
+    assert hits == []
