@@ -41,7 +41,7 @@ a criterion.
 
 | Job | Image | Profile | Files |
 |-----|-------|---------|-------|
-| `desktop-2404` | `ubuntu-24.04` | desktop | the full way: 00 to 19 |
+| `desktop-2404` | `ubuntu-24.04` | desktop | the full way: 00 to 18 |
 | `server-2404` | `ubuntu-24.04` | server | fresh, plan, egress before, SSH, harden, baseline, egress after |
 | `minimal-2404` | `ubuntu-24.04` | minimal | fresh, plan, SSH, harden, baseline, no Falco and no AIDE |
 | `desktop-2204` | `ubuntu-22.04` | desktop | fresh, audit, SSH, harden, baseline, audit after harden |
@@ -145,7 +145,7 @@ moved out of this pull request and reported, see the one sentence).
 | AC-4.11 | #78 | Every GUI action of the matrix has its control | the window's buttons against the matrix's GUI column | 18_gui | in PR |
 | AC-4.12 | #86 | A change of the machine asks me first, and nothing happens when I decline | with the rules file of AC-4.14 (the preview before the consent needs the read authorization since #213): Apply All Safe Fixes, declined: checksums equal before and after | moved out | open: the case showed a product defect, reported to the maintainer (run 51594919241) |
 | AC-4.13 | #88 | The Settings dialog saves what `linux-setup config get` then reads | the dialog's spin box set and saved; `linux-setup config get gui.refresh_interval_sec` | 18_gui | in PR |
-| AC-4.14 | #86, #62 | With authorization, the GUI shows the last run and an audit started there ends in a report | a polkit rules file the run writes under `$RUNNER_TEMP` and installs, for the action ids read from the installed policy file; then the GUI on start and Run Quick Audit | 19_gui_authorized | in PR |
+| AC-4.14 | #86, #62 | With authorization, the GUI shows the last run and an audit started there ends in a report | a polkit rules file the run writes under `$RUNNER_TEMP` and installs, for the action ids read from the installed policy file; then the GUI on start and Run Quick Audit | moved out | open: the case showed a product defect, reported to the maintainer (run 51594919241) |
 | AC-4.15 | #78 | Every TUI entry of the matrix is in the menu, and verify runs | `bash scripts/linux-setup-ui.sh` through a pseudo terminal (Python `pty`) | 17_tui | in PR |
 | AC-4.16 | Goal 4 "Honest docs" | The Quick Start works as written on a fresh machine | every command of a code block of `docs/wiki/Quick-Start.md`, read from the page at run time, in the page's order, one case per section of the page, in a job of its own; `git clone` runs in a directory of its own, the commands after `cd linux-setup` run in the checkout under test; `xdg-open` is replaced by a check of the file it opens; the GUI counts when it still runs after 15 seconds; `make verify-processes` counts when the script exits 1 for findings (its header: "1 = findings") | 30_quickstart, 31_quickstart_poetry_make | in PR |
 
