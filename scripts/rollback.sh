@@ -13,8 +13,9 @@ set -euo pipefail
 # directly in the backup directory, not a link. <target-path> is one of the
 # files linux-setup backs up (BACKED_UP_FILES in common.sh), not a link, and
 # the backup is one of that file: its name is the file's name, "_" and the
-# time stamp. Anything else is refused before a file is copied: one line on
-# stderr says why, and the exit code is 2.
+# time stamp, which ends in ".1", ".2" ... for the second and later backup
+# of one second. Anything else is refused before a file is copied: one
+# line on stderr says why, and the exit code is 2.
 #
 # Restoring an sshd_config validates with sshd -t and reverts on failure;
 # after a successful sshd_config restore the service is reloaded.
@@ -34,7 +35,7 @@ source "$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)/common.sh"
 BACKUP_DIR="${LS_BACKUP_DIR:-/var/backups/linux-setup}"
 
 usage() {
-  sed -n '3,20p' "$0" >&2
+  sed -n '3,18p' "$0" >&2
   exit 2
 }
 
@@ -78,12 +79,10 @@ case "${1:-}" in
     esac
     OWN_FILE="$(listed_file "$TARGET")" \
       || refuse "the target is not one of the files linux-setup backs up"
-    # backup_config names a backup <file name>_<YYYY-MM-DD>_<HHMMSS>.
-    # [[:digit:]] is 0 to 9 in every locale, unlike a range; the pattern is
-    # left unquoted after =~ so that it is read as a regular expression.
-    STAMP="${BACKUP#"${OWN_FILE##*/}_"}"
-    STAMP_RE='^[[:digit:]]{4}-[[:digit:]]{2}-[[:digit:]]{2}_[[:digit:]]{6}$'
-    [[ "$STAMP" != "$BACKUP" && $STAMP =~ $STAMP_RE ]] \
+    # The name binds the backup to the file it was taken of (is_backup_of,
+    # common.sh): <file name>_<YYYY-MM-DD>_<HHMMSS>, or with ".1", ".2" ...
+    # after the stamp for the second and later backup of one second.
+    is_backup_of "$BACKUP" "$OWN_FILE" \
       || refuse "the backup was not taken of $OWN_FILE"
     [[ ! -L "$TARGET" ]] || refuse "the target is a link"
     [[ ! -e "$TARGET" || -f "$TARGET" ]] || refuse "the target is not a regular file"

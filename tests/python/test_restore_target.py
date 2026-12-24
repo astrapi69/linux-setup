@@ -92,7 +92,8 @@ def test_read_backup_reads_only_a_regular_file_in_the_backup_directory(tree, cas
     assert "MARKER-CONTENT" not in json.dumps(result)
 
 
-@pytest.mark.parametrize("name", [NAME, "sshd_config_2026-01-01_000000", "a-b.c_d"])
+@pytest.mark.parametrize("name", [NAME, "sshd_config_2026-01-01_000000", "a-b.c_d",
+                                  "20auto-upgrades_2026-01-01_000000.1"])
 def test_is_backup_name_takes_a_name_as_list_prints_it(name):
     assert names.is_backup_name(name)
 
