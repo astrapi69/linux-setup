@@ -15,12 +15,17 @@ log "Installing UFW and Fail2ban..."
 
 pm_install ufw fail2ban
 
-# Configure UFW
+# Configure UFW. ufw writes its own files (UFW_FILES, common.sh): each that
+# is there is backed up before the first ufw call, and the backups of the
+# files the calls left as they were are dropped after the last, as harden
+# and the fix firewall.disabled do. As root or as a user who calls sudo.
 log "Configuring UFW firewall..."
+backup_config_ufw_files
 sudo ufw default deny incoming
 sudo ufw default allow outgoing
 sudo ufw allow 22/tcp comment 'Allow SSH' || true
 sudo ufw --force enable
+backup_drop_unchanged_ufw_files
 
 # Enable Fail2ban
 log "Enabling Fail2ban..."

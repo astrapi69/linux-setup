@@ -329,13 +329,22 @@ fi
 echo
 
 # ---------- SSH baseline (issue #66) ----------
+# sshd_effective_config (common.sh) reads the effective configuration with
+# sshd -T, else sshd -G. An SSH server whose configuration neither prints
+# is a finding: without it the check cannot tell whether password login is
+# allowed. With no SSH server there is nothing to check.
 echo "== Checking SSH baseline =="
 ssh_deviations=()
 ssh_kbd_interactive_with_pam=0
 ssh_unit=""
+ssh_config_unreadable=0
+ssh_config_error=""
 if command -v sshd >/dev/null 2>&1; then
-  SSHD_EFFECTIVE="$(sshd -T 2>/dev/null || true)"
-  if [[ -n "$SSHD_EFFECTIVE" ]]; then
+  if sshd_effective_config; then
+    SSHD_EFFECTIVE="$SSHD_CONFIG"
+    if [[ "$SSHD_CONFIG_FROM" != "sshd -T" ]]; then
+      warn "sshd -T printed no configuration (${SSHD_CONFIG_ERROR:-no message}); read with $SSHD_CONFIG_FROM"
+    fi
     for pair in "permitrootlogin no" "passwordauthentication no" "maxauthtries 3" "x11forwarding no"; do
       key="${pair%% *}"
       expected="${pair##* }"
@@ -347,7 +356,7 @@ if command -v sshd >/dev/null 2>&1; then
       fi
     done
     if ((${#ssh_deviations[@]} == 0)); then
-      ok "SSH baseline matches (sshd -T)"
+      ok "SSH baseline matches ($SSHD_CONFIG_FROM)"
     fi
     # With UsePAM yes, keyboard-interactive authentication asks PAM, which
     # usually asks for the password: password login stays possible with
@@ -364,7 +373,9 @@ if command -v sshd >/dev/null 2>&1; then
       err "sshd kbdinteractiveauthentication=yes with usepam=yes: password login through PAM stays possible (set KbdInteractiveAuthentication no)"
     fi
   else
-    warn "sshd -T produced no output; skipping SSH baseline check"
+    ssh_config_unreadable=1
+    ssh_config_error="$SSHD_CONFIG_ERROR"
+    err "sshd printed no configuration (sshd -T, then sshd -G): ${SSHD_CONFIG_ERROR:-no message}; the SSH baseline was not checked"
   fi
 else
   warn "sshd not found; skipping SSH baseline check"
@@ -541,6 +552,8 @@ printf '%s' "$aide_missing_db" > "$TMPDIR/aide_missing_db.txt"
 printf '%s' "$firewall_inactive" > "$TMPDIR/firewall_inactive.txt"
 printf '%s' "$ssh_kbd_interactive_with_pam" > "$TMPDIR/ssh_kbd_interactive_with_pam.txt"
 printf '%s' "$ssh_unit" > "$TMPDIR/ssh_unit.txt"
+printf '%s' "$ssh_config_unreadable" > "$TMPDIR/ssh_config_unreadable.txt"
+printf '%s' "$ssh_config_error" > "$TMPDIR/ssh_config_error.txt"
 printf '%s' "$AIDE_REPORT" > "$TMPDIR/aide_report_path.txt"
 printf '%s' "$COMPLIANCE_REPORT" > "$TMPDIR/compliance_report_path.txt"
 printf '%s' "$install_cmd"            > "$TMPDIR/install_cmd.txt"
@@ -737,6 +750,37 @@ ssh_unit = read_str("ssh_unit.txt")
 ssh_reload = (f"sudo systemctl reload {ssh_unit}" if ssh_unit in ("ssh.service", "sshd.service")
               else "reload sshd")
 
+
+def ssh_config_unreadable_findings():
+    """The finding of an SSH server whose effective configuration sshd
+    printed neither with -T nor with -G; none when it printed one or when
+    there is no SSH server. A finding without a fix: the reason is the
+    user's to read (sshd -t), and harden creates the directory that sshd
+    -T most often lacks."""
+    if read_str("ssh_config_unreadable.txt") != "1":
+        return []
+    said = read_str("ssh_config_error.txt") or "no message"
+    return [{
+        "id": "ssh.config_unreadable",
+        "title": f"The SSH baseline was not checked: sshd printed no configuration ({said})",
+        "detail": ("The check asked sshd for its effective configuration with sshd -T, then "
+                   "with sshd -G, and neither printed one. sshd -T said: \"" + said + "\". "
+                   "Without the configuration the check cannot tell whether password login "
+                   "or root login over SSH is allowed. Run sudo sshd -t to see the reason. "
+                   "On Debian and Ubuntu, sshd -t and sshd -T need the directory /run/sshd, "
+                   "which the SSH service creates when it starts and harden creates too "
+                   "(until the next reboot, which empties /run): after the SSH service has "
+                   "started once, or after a harden run, the check can read the "
+                   "configuration. sshd -G does not need that directory, but only OpenSSH "
+                   "9.3 and later have it."),
+        "severity": "high",
+        "status": "unfixed",
+        "source": "ssh",
+    }]
+
+
+ssh_config_unreadable = ssh_config_unreadable_findings()
+
 doc = {
   "os":               read_str("distro.txt"),
   "package_manager":  read_str("pm.txt"),
@@ -799,7 +843,7 @@ doc = {
       "status": "unfixed",
       "source": "ssh",
     }
-  ] if read_str("ssh_kbd_interactive_with_pam.txt") == "1" else []) + [
+  ] if read_str("ssh_kbd_interactive_with_pam.txt") == "1" else []) + ssh_config_unreadable + [
     {
       "id": f"updates.{parts[0]}",
       "title": f"{parts[0]}={parts[1]} (expected {parts[2]})",
@@ -894,7 +938,7 @@ fi
 
 # ---------- Exit code ----------
 rc=0
-if ((${#missing_pkgs[@]})) || ((${#services_stopped[@]})) || ((${#sysctl_deviations[@]})) || ((${#ssh_deviations[@]})) || ((ssh_kbd_interactive_with_pam)) || ((${#updates_deviations[@]})) || ((aide_missing_db)) || ((${#apparmor_findings[@]})) || ((${#usbguard_findings[@]})) || ((firewall_inactive)) || ((falco_alerts)); then
+if ((${#missing_pkgs[@]})) || ((${#services_stopped[@]})) || ((${#sysctl_deviations[@]})) || ((${#ssh_deviations[@]})) || ((ssh_kbd_interactive_with_pam)) || ((ssh_config_unreadable)) || ((${#updates_deviations[@]})) || ((aide_missing_db)) || ((${#apparmor_findings[@]})) || ((${#usbguard_findings[@]})) || ((firewall_inactive)) || ((falco_alerts)); then
   rc=1
 fi
 exit "$rc"

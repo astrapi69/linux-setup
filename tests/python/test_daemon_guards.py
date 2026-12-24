@@ -214,6 +214,9 @@ class _Store:
     def as_dict(self):
         return {}
 
+    def get(self, key):
+        return None
+
     def set(self, key, value):
         pass
 

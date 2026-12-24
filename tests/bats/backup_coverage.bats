@@ -28,6 +28,9 @@ setup() {
     printf '#!/usr/bin/env bash\necho "%s $*" >> "%s"\nexit 0\n' "$cmd" "$CALLS" > "$STUB/$cmd"
     chmod +x "$STUB/$cmd"
   done
+  # sshd -T prints a configuration that names no port, so the rule for SSH
+  # is the OpenSSH profile and harden and the firewall fix go on to UFW.
+  printf '#!/usr/bin/env bash\necho "sshd $*" >> "%s"\nif [ "$1" = -T ]; then echo "permitrootlogin no"; fi\nexit 0\n' "$CALLS" > "$STUB/sshd"
   # tee must pass stdin through: provision logs via exec > >(tee -a LOG)
   printf '#!/usr/bin/env bash\nexec cat\n' > "$STUB/tee"
   chmod +x "$STUB/tee"
@@ -42,9 +45,13 @@ setup() {
   # a default policy writes /etc/default/ufw, a rule writes user.rules.
   # user6.rules stays as it is, like a system without IPv6 rules. A rule
   # cannot be added, and nothing is written, while ufw.allow.fails exists.
+  # --force only skips a question, before any command.
   cat > "$STUB/ufw" <<EOF
 #!/usr/bin/env bash
 echo "ufw \$*" >> "$CALLS"
+if [ "\$1" = --force ]; then
+  shift
+fi
 case "\$1" in
   allow)
     if [ -f "$STUB/ufw.allow.fails" ]; then
@@ -54,7 +61,7 @@ case "\$1" in
     echo "# rule \$2" >> /etc/ufw/user.rules
     ;;
   default) echo "# default \$2 \$3" >> /etc/default/ufw ;;
-  --force) echo "ENABLED=yes" >> /etc/ufw/ufw.conf ;;
+  enable) echo "ENABLED=yes" >> /etc/ufw/ufw.conf ;;
   status) echo "Status: active" ;;
 esac
 exit 0
@@ -294,6 +301,64 @@ settings_weekly_with_recipient() {
   [ "$(backup_count override.conf)" -eq 0 ]
 }
 
+@test "harden with the daily schedule removes the override a weekly schedule wrote, after a backup, and restarts the timer" {
+  # As a change of the setting to daily does, so that the timer runs on the
+  # schedule settings.json has.
+  printf '{"timer.schedule": "daily-07:00"}' > "$STUB/settings.json"
+  plant /etc/systemd/system/security-check.timer.d/override.conf "$WEEKLY_OVERRIDE"
+  run_harden
+  [ ! -e /etc/systemd/system/security-check.timer.d/override.conf ]
+  [ "$(backup_count override.conf)" -eq 1 ]
+  [ "$(backup_content override.conf)" = "$WEEKLY_OVERRIDE" ]
+  # The restart comes once, after the reload that drops the override.
+  [ "$(grep -x -B2 'systemctl try-restart security-check.timer' "$CALLS")" = "$(printf '%s\n' \
+    'systemctl daemon-reload' \
+    'systemctl enable --now security-check.timer' \
+    'systemctl try-restart security-check.timer')" ]
+  # A second harden finds nothing to remove.
+  : > "$CALLS"
+  run_harden
+  [ "$(backup_count override.conf)" -eq 1 ]
+  run grep -c -x 'systemctl try-restart security-check.timer' "$CALLS"
+  [ "$output" = 0 ]
+}
+
+@test "harden with the daily schedule leaves an override of other content, without a backup" {
+  # Not what the weekly schedule writes: an override of the user's own.
+  printf '{"timer.schedule": "daily-07:00"}' > "$STUB/settings.json"
+  plant /etc/systemd/system/security-check.timer.d/override.conf "$OTHER_OVERRIDE"
+  run_harden
+  [ "$(sudo cat /etc/systemd/system/security-check.timer.d/override.conf)" = "$OTHER_OVERRIDE" ]
+  [ "$(backup_count override.conf)" -eq 0 ]
+  run grep -c -x 'systemctl try-restart security-check.timer' "$CALLS"
+  [ "$output" = 0 ]
+}
+
+@test "harden restarts the timer after it writes a changed weekly override, and not when nothing changed" {
+  # As a change of the setting restarts it after writing the override.
+  printf '{"timer.schedule": "weekly-sun-03:00"}' > "$STUB/settings.json"
+  plant /etc/systemd/system/security-check.timer.d/override.conf "$OTHER_OVERRIDE"
+  run_harden
+  [ "$(sudo cat /etc/systemd/system/security-check.timer.d/override.conf)" = "$WEEKLY_OVERRIDE" ]
+  [ "$(grep -x -B2 'systemctl try-restart security-check.timer' "$CALLS")" = "$(printf '%s\n' \
+    'systemctl daemon-reload' \
+    'systemctl enable --now security-check.timer' \
+    'systemctl try-restart security-check.timer')" ]
+  # A second harden finds the override as the first one wrote it.
+  : > "$CALLS"
+  run_harden
+  run grep -c -x 'systemctl try-restart security-check.timer' "$CALLS"
+  [ "$output" = 0 ]
+}
+
+@test "harden restarts the timer after it writes the weekly override where there was none" {
+  printf '{"timer.schedule": "weekly-sun-03:00"}' > "$STUB/settings.json"
+  run_harden
+  [ "$(sudo cat /etc/systemd/system/security-check.timer.d/override.conf)" = "$WEEKLY_OVERRIDE" ]
+  run grep -c -x 'systemctl try-restart security-check.timer' "$CALLS"
+  [ "$output" = 1 ]
+}
+
 # --- UFW ------------------------------------------------------------------
 
 @test "harden backs up the UFW files that the firewall step changes" {
@@ -527,4 +592,107 @@ run_aide_installer() {
   common_as_user backup_config_if_changed "$STUB/root-only/linux-setup.rules" "$STUB/new.rules"
   [ "$status" -eq 0 ]
   [ "$(backup_count linux-setup.rules)" -eq 0 ]
+}
+
+# --- install-ufw.sh and install-firewall.sh -------------------------------
+# Both run ufw, which writes the UFW files itself. install-ufw.sh changes
+# the firewall only with UFW_ENABLE=true. It runs from scripts/ (it sources
+# ./init_scripts.sh) as a user other than root and calls sudo itself, as
+# the TUI starts it; dpkg answers that ufw is installed, so it installs
+# nothing. install-firewall.sh runs as root, as firewall_installer.bats
+# starts it.
+
+# <VAR=value>...: install-ufw.sh as the runner's user with these variables.
+run_ufw_installer_as_user() {
+  mkdir -p "$STUB/ufw-installer-bin"
+  printf '#!/usr/bin/env bash\necho "dpkg $*" >> "%s"\nexit 0\n' "$CALLS" > "$STUB/ufw-installer-bin/dpkg"
+  chmod +x "$STUB/ufw-installer-bin/dpkg"
+  run env PATH="$STUB/user-bin:$STUB/ufw-installer-bin:$STUB:$PATH" LS_BACKUP_DIR="$BACKUPS" "$@" \
+    bash -c 'cd "$1" && bash ./install-ufw.sh' _ "$REPO_ROOT/scripts"
+  if [ "$status" -ne 0 ]; then
+    printf '%s\n' "$output" >&2
+  fi
+  [ "$status" -eq 0 ]
+}
+
+run_firewall_installer() {
+  run sudo env PATH="$STUB:$PATH" LS_BACKUP_DIR="$BACKUPS" \
+    bash "$REPO_ROOT/scripts/install-firewall.sh"
+  if [ "$status" -ne 0 ]; then
+    printf '%s\n' "$output" >&2
+  fi
+  [ "$status" -eq 0 ]
+}
+
+@test "install-ufw.sh run by a user backs up each UFW file it changes once, with the content from before" {
+  [ "$(id -u)" -ne 0 ] || skip "needs a user other than root"
+  plant_ufw_files
+  run_ufw_installer_as_user UFW_ENABLE=true UFW_ALLOW_SSH=true
+  sudo grep -q 'ENABLED=yes' /etc/ufw/ufw.conf
+  sudo grep -q '^# default' /etc/default/ufw
+  sudo grep -q '# rule OpenSSH' /etc/ufw/user.rules
+  [ "$(backup_count ufw.conf)" -eq 1 ]
+  [ "$(backup_content ufw.conf)" = 'ENABLED=no' ]
+  [ "$(backup_count ufw)" -eq 1 ]
+  [ "$(backup_content ufw)" = 'DEFAULT_INPUT_POLICY="ACCEPT"' ]
+  [ "$(backup_count user.rules)" -eq 1 ]
+  [ "$(backup_content user.rules)" = '# user rules before' ]
+  # user6.rules was left as it was: its backup is dropped again.
+  [ "$(backup_count user6.rules)" -eq 0 ]
+}
+
+@test "install-ufw.sh without UFW_ENABLE runs no ufw and takes no backup" {
+  [ "$(id -u)" -ne 0 ] || skip "needs a user other than root"
+  plant_ufw_files
+  run_ufw_installer_as_user
+  run grep '^ufw ' "$CALLS"
+  [ "$status" -ne 0 ]
+  [ "$(sudo cat /etc/ufw/ufw.conf)" = 'ENABLED=no' ]
+  [ "$(backup_count ufw.conf)" -eq 0 ]
+  [ "$(backup_count user.rules)" -eq 0 ]
+}
+
+@test "install-ufw.sh takes no backup and no error when the UFW files do not exist" {
+  [ "$(id -u)" -ne 0 ] || skip "needs a user other than root"
+  run_ufw_installer_as_user UFW_ENABLE=true UFW_ALLOW_SSH=true
+  [ "$(backup_count ufw.conf)" -eq 0 ]
+  [ "$(backup_count ufw)" -eq 0 ]
+  [ "$(backup_count user.rules)" -eq 0 ]
+  [ "$(backup_count user6.rules)" -eq 0 ]
+}
+
+@test "install-firewall.sh backs up each UFW file it changes once, with the content from before" {
+  plant_ufw_files
+  run_firewall_installer
+  sudo grep -q 'ENABLED=yes' /etc/ufw/ufw.conf
+  sudo grep -q '^# default deny incoming' /etc/default/ufw
+  sudo grep -q '# rule 22/tcp' /etc/ufw/user.rules
+  [ "$(backup_count ufw.conf)" -eq 1 ]
+  [ "$(backup_content ufw.conf)" = 'ENABLED=no' ]
+  [ "$(backup_count ufw)" -eq 1 ]
+  [ "$(backup_content ufw)" = 'DEFAULT_INPUT_POLICY="ACCEPT"' ]
+  [ "$(backup_count user.rules)" -eq 1 ]
+  [ "$(backup_content user.rules)" = '# user rules before' ]
+  [ "$(backup_count user6.rules)" -eq 0 ]
+}
+
+@test "install-firewall.sh run by a user through sudo backs up the UFW files it changes" {
+  [ "$(id -u)" -ne 0 ] || skip "needs a user other than root"
+  plant_ufw_files
+  run env PATH="$STUB/user-bin:$STUB:$PATH" LS_BACKUP_DIR="$BACKUPS" \
+    bash "$REPO_ROOT/scripts/install-firewall.sh"
+  printf '%s\n' "$output"
+  [ "$status" -eq 0 ]
+  [ "$(backup_count ufw.conf)" -eq 1 ]
+  [ "$(backup_content ufw.conf)" = 'ENABLED=no' ]
+  [ "$(backup_count user.rules)" -eq 1 ]
+  [ "$(backup_count user6.rules)" -eq 0 ]
+}
+
+@test "install-firewall.sh takes no backup and no error when the UFW files do not exist" {
+  run_firewall_installer
+  [ "$(backup_count ufw.conf)" -eq 0 ]
+  [ "$(backup_count ufw)" -eq 0 ]
+  [ "$(backup_count user.rules)" -eq 0 ]
+  [ "$(backup_count user6.rules)" -eq 0 ]
 }

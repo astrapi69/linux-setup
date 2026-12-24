@@ -30,6 +30,10 @@ setup() {
   chmod +x "$STUB/sudo"
 
   # sshd: -T prints the lines of $STUB/sshd.T, nothing when there is none.
+  # By default a configuration that names no port; a case that needs ports
+  # writes its own. (When sshd prints no configuration at all, the ports
+  # are unknown and UFW is left as it is: sshd_config_readable.bats.)
+  printf 'permitrootlogin no\n' > "$STUB/sshd.T"
   cat > "$STUB/sshd" <<EOF
 #!/usr/bin/env bash
 echo "sshd \$*" >> "$CALLS"
