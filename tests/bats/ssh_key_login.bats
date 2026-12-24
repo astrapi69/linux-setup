@@ -86,6 +86,7 @@ EOF
 
 teardown() {
   [ -n "${STUB:-}" ] || return 0
+  [ -z "${ECRYPTFS_MADE:-}" ] || sudo rm -rf "$ECRYPTFS_MADE"
   sudo rm -f /etc/ssh/sshd_config.d/00-linux-setup.conf
   sudo rm -f /usr/share/polkit-1/actions/org.astrapi.linux-setup.policy
   sudo rm -f /etc/dbus-1/system.d/org.astrapi.LinuxSetup1.conf
@@ -330,6 +331,22 @@ ssh_left_alone() {
   check_as_root
   [ "$status" -eq 1 ]
   [ "$output" = "cannot tell: SSHD_OPTS in $STUB/default-ssh gives sshd options this check does not see" ]
+}
+
+@test "the check as root takes /home/.ecryptfs/USER for a home that may be locked at the next login" {
+  # eCryptfs keeps the encrypted home of USER below /home/.ecryptfs/USER;
+  # sshd reads the key file before the session that unlocks it.
+  [ ! -e "/home/.ecryptfs/$USER_NAME" ] || skip "/home/.ecryptfs/$USER_NAME is there already"
+  if [ -e /home/.ecryptfs ]; then
+    ECRYPTFS_MADE="/home/.ecryptfs/$USER_NAME"
+  else
+    ECRYPTFS_MADE=/home/.ecryptfs
+  fi
+  sudo mkdir -p "/home/.ecryptfs/$USER_NAME"
+  give_the_user_a_key
+  check_as_root
+  [ "$status" -eq 1 ]
+  [ "$output" = "cannot tell: /home/.ecryptfs/$USER_NAME is there: the home of $USER_NAME may be encrypted and readable only while a session is open" ]
 }
 
 @test "the check as root reads the SSH unit of the runner itself and finds nothing it cannot see" {

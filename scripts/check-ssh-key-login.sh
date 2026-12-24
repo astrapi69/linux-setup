@@ -75,6 +75,12 @@
 #   262144 bytes and 2000 lines are read, and a larger file is "cannot
 #   tell". All of it runs under timeout, LS_SSH_KEY_FILES_TIME_LIMIT seconds
 #   (default 20); when the limit strikes the answer is "cannot tell".
+# - A key counts only from a file on storage that is there at the next
+#   login as it is now (storage_problem below): sshd reads the key file
+#   before the login's session starts, so a home that is unlocked or
+#   mounted at login (eCryptfs, fscrypt, systemd-homed, pam_mount) or a
+#   network file system makes the answer "cannot tell" unless another file
+#   holds a key that counts.
 # - A line counts when it reads "TYPE KEY" or "OPTIONS TYPE KEY", each
 #   followed by an optional comment, and:
 #   - TYPE is one of ssh-ed25519, ssh-rsa, ecdsa-sha2-nistp256,
@@ -508,6 +514,77 @@ strict_modes_problem() {
   done
 }
 
+# storage_problem <file>: nothing when the key file is on storage that is
+# there at the next login as it is now, else why this check cannot tell.
+# sshd reads the key file before any session of the login starts, so a
+# file that is readable only while a session is open (an encrypted home
+# unlocked at login, a file system mounted at login or one that needs a
+# ticket of the session) may be gone for sshd at the next login:
+# - in the home: /home/.ecryptfs/USER or HOME/.ecryptfs (eCryptfs), or
+#   HOME.home or HOME.homedir (systemd-homed, homectl(1) --image-path);
+# - the file and each directory above it on a file system of type
+#   ecryptfs, fuseblk (every FUSE file system), nfs, cifs, smb, smb2,
+#   autofs, afs, k-afs, coda, ceph or v9fs, or of a type stat does not
+#   know, as stat -f -c %T names them (GNU coreutils stat(1));
+# - a mount point at or below the home (stat -c %d differs from that of
+#   the directory above it), which pam_mount and systemd-homed make;
+# - .fscrypt at the root of the file system that holds the file (the
+#   metadata of the fscrypt tool, which pam_fscrypt unlocks at login).
+# Not seen: a home encrypted or mounted by other means than these, and
+# whether a file system found here is in fact there at the next login.
+storage_problem() {
+  local real home_real marker dir parent fstype dev parent_dev fs_root=""
+  real="$(realpath -e -- "$1" 2>/dev/null)" || {
+    printf 'the real path of %s cannot be resolved' "$1"
+    return 0
+  }
+  home_real="$(realpath -e -- "$KL_HOME" 2>/dev/null || true)"
+  if [[ -n "$home_real" && "$real" == "$home_real"/* ]]; then
+    for marker in "/home/.ecryptfs/$KL_USER" "$home_real/.ecryptfs" "$KL_HOME.home" "$KL_HOME.homedir"; do
+      if [[ -e "$marker" || -L "$marker" ]]; then
+        printf '%s is there: the home of %s may be encrypted and readable only while a session is open' \
+          "$marker" "$KL_USER"
+        return 0
+      fi
+    done
+  fi
+  dir="$real"
+  while :; do
+    fstype="$(stat -f -c %T -- "$dir" 2>/dev/null)" || {
+      printf 'the file system of %s cannot be read' "$dir"
+      return 0
+    }
+    case "$fstype" in
+      ecryptfs | fuseblk | nfs | cifs | smb | smb2 | autofs | afs | k-afs | coda | ceph | v9fs | 'UNKNOWN '*)
+        printf '%s is on a file system of type %s, which may not be there or readable at the next login' \
+          "$dir" "$fstype"
+        return 0
+        ;;
+    esac
+    [[ "$dir" != "/" ]] || break
+    parent="$(dirname -- "$dir")"
+    if ! dev="$(stat -c %d -- "$dir" 2>/dev/null)" || ! parent_dev="$(stat -c %d -- "$parent" 2>/dev/null)"; then
+      printf 'the device of %s cannot be read' "$dir"
+      return 0
+    fi
+    if [[ "$dev" != "$parent_dev" ]]; then
+      fs_root="${fs_root:-$dir}"
+      if [[ -n "$home_real" && ("$dir" == "$home_real" || "$dir" == "$home_real"/*) ]]; then
+        printf '%s is a mount point in the home of %s, which may be mounted only while a session is open' \
+          "$dir" "$KL_USER"
+        return 0
+      fi
+    fi
+    dir="$parent"
+  done
+  fs_root="${fs_root:-/}"
+  if [[ -e "${fs_root%/}/.fscrypt" ]]; then
+    printf '%s/.fscrypt is there: files on that file system may be encrypted with fscrypt and readable only while a session is open' \
+      "${fs_root%/}"
+  fi
+  return 0
+}
+
 # line_verdict <line>: sets verdict to usable, restricted, rejected:<why>,
 # or nothing when the line holds no key that counts.
 line_verdict() {
@@ -565,7 +642,7 @@ line_verdict() {
 # key_side <file...>: prints one line, "found<TAB>FILE", "none<TAB>NOTE" or
 # "unsure<TAB>WHY". Runs with the user's ids.
 key_side() {
-  local file content line note="" restricted=0 rejected="" problem verdict
+  local file content line note="" restricted=0 rejected="" problem verdict stored=""
   local -a lines accepted_algorithms
   IFS=, read -ra accepted_algorithms <<<"$KL_ALGORITHMS"
   for file in "$@"; do
@@ -602,6 +679,13 @@ key_side() {
       line_verdict "$line"
       case "$verdict" in
         usable)
+          # A key that may be gone for sshd at the next login does not
+          # count; another file may still hold one that does.
+          problem="$(storage_problem "$file")"
+          if [[ -n "$problem" ]]; then
+            stored="${stored:-$problem}"
+            continue 2
+          fi
           printf 'found\t%s\n' "$file"
           return 0
           ;;
@@ -610,6 +694,10 @@ key_side() {
       esac
     done
   done
+  if [[ -n "$stored" ]]; then
+    printf 'unsure\t%s\n' "$stored"
+    return 0
+  fi
   if [[ -z "$note" ]]; then
     if ((restricted)); then
       note="keys with options that restrict the login, such as command= or from=, do not count"
@@ -621,7 +709,7 @@ key_side() {
 }
 
 KEY_SIDE="$(declare -f plain_key_type harmless_option algorithm_accepted strict_modes_problem \
-  line_verdict key_side)"
+  storage_problem line_verdict key_side)"
 
 # read_key_files <file...>: key_side with the user's ids, under the time
 # limit, with nothing to read from the caller.
@@ -630,7 +718,7 @@ read_key_files() {
   if [[ "$(id -u)" != "$uid" ]]; then
     as_user=(setpriv "--reuid=$uid" "--regid=$gid" --init-groups --inh-caps=-all --)
   fi
-  KL_HOME="$home" KL_UID="$uid" KL_STRICT="$(first strictmodes)" \
+  KL_HOME="$home" KL_USER="$user" KL_UID="$uid" KL_STRICT="$(first strictmodes)" \
     KL_ALGORITHMS="$(first pubkeyacceptedalgorithms)" KL_RSA_MIN="$rsa_min" \
     KL_SECURITY_KEYS="$security_keys" KL_MAX_BYTES="$MAX_KEY_FILE_BYTES" \
     KL_MAX_LINES="$MAX_KEY_FILE_LINES" \

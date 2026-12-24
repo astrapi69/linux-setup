@@ -75,6 +75,24 @@ fi
 exit 1
 """
 
+# stat answers stat -f -c %T and stat -c %d for the directories of the test
+# (each with everything below it) and hands every other call to the real
+# stat.
+STAT = """#!/usr/bin/env bash
+if [ "$#" -eq 5 ] && [ "$1" = -f ] && [ "$2" = -c ] && [ "$3" = %T ] && [ "$4" = -- ]; then
+  case "$5" in
+@FSTYPES@
+  esac
+fi
+if [ "$#" -eq 4 ] && [ "$1" = -c ] && [ "$2" = %d ] && [ "$3" = -- ]; then
+  case "$4" in
+@DEVICES@
+  esac
+fi
+exec '@STAT@' "$@"
+"""
+REAL_STAT = shutil.which("stat")
+
 
 def _fixture():
     """The effective configuration of the fixture, keyword -> value."""
@@ -124,7 +142,12 @@ class Machine:
 
     The unit is ssh.service of openssh-server as systemctl show prints it:
     sshd -D $SSHD_OPTS, with an EnvironmentFile that leaves SSHD_OPTS
-    empty. unit None: systemd has no SSH unit loaded."""
+    empty. unit None: systemd has no SSH unit loaded.
+
+    fs_types maps a directory to the file system type stat -f names for it
+    and everything below it, fs_types_exact for the directory alone;
+    mount_dir is a directory that, with everything below it, lies on a
+    device of its own (stat -c %d)."""
 
     def __init__(self, tmp_path):
         self.tmp = tmp_path
@@ -144,6 +167,9 @@ class Machine:
         self.environment = ""
         self.default_ssh = tmp_path / "default-ssh"
         self.default_ssh.write_text("# Options to pass to sshd\nSSHD_OPTS=\n", encoding="utf-8")
+        self.fs_types = {}
+        self.fs_types_exact = {}
+        self.mount_dir = None
         self.accounts = {}
         self.home = self.account(USER)
 
@@ -185,6 +211,19 @@ class Machine:
         systemctl.write_text(SYSTEMCTL.replace("@UNIT@", self.unit or "")
                              .replace("@OUTPUT@", str(shown)), encoding="utf-8")
         systemctl.chmod(0o755)
+        stat = self.bin / "stat"
+        if self.fs_types or self.fs_types_exact or self.mount_dir:
+            fs_types = "".join(f"    '{d}') printf '%s\\n' '{t}'; exit 0 ;;\n"
+                               for d, t in self.fs_types_exact.items())
+            fs_types += "".join(f"    '{d}' | '{d}'/*) printf '%s\\n' '{t}'; exit 0 ;;\n"
+                                for d, t in self.fs_types.items())
+            devices = (f"    '{self.mount_dir}' | '{self.mount_dir}'/*) printf '4242\\n'; exit 0 ;;\n"
+                       if self.mount_dir else "")
+            stat.write_text(STAT.replace("@FSTYPES@", fs_types).replace("@DEVICES@", devices)
+                            .replace("@STAT@", REAL_STAT), encoding="utf-8")
+            stat.chmod(0o755)
+        elif stat.exists():
+            stat.unlink()
         stub = self.bin / "sshd"
         path = os.environ["PATH"].split(os.pathsep)
         if sshd:
@@ -661,6 +700,93 @@ def test_a_key_file_outside_the_home(tmp_path, keys):
     directory.mkdir()
     (directory / USER).write_text(keys["ed25519"] + "\n", encoding="utf-8")
     m.config["authorizedkeysfile"] = f"{directory}/%u"
+    rc, out, _ = m.run(USER)
+    assert (rc, out) == (0, f"yes: {USER} can log in over SSH with a key from {directory}/{USER}\n")
+
+
+# --- storage that may be gone at the next login ------------------------------------
+#
+# sshd reads the key file before the session of the login starts. A file
+# that is readable only while a session is open, in a home unlocked or
+# mounted at login or on a network file system, may be gone for sshd at the
+# next login, after password login is off.
+
+@pytest.mark.parametrize("fstype", [
+    "ecryptfs", "fuseblk", "nfs", "cifs", "smb2", "autofs", "UNKNOWN (0x1234abcd)",
+], ids=["ecryptfs", "fuse", "nfs", "cifs", "smb2", "autofs", "a-type-stat-does-not-know"])
+def test_a_key_file_on_a_file_system_that_may_be_gone_at_the_next_login(tmp_path, keys, fstype):
+    m = Machine(tmp_path)
+    path = os.path.realpath(m.add_key(keys["ed25519"]))
+    m.fs_types[os.path.realpath(m.home)] = fstype
+    rc, out, _ = m.run(USER)
+    assert (rc, out) == (1, f"cannot tell: {path} is on a file system of type {fstype}, "
+                            "which may not be there or readable at the next login\n")
+
+
+def test_a_file_system_above_the_home_counts_too(tmp_path, keys):
+    """autofs mounts a home on access: the directory above it is of type
+    autofs, the home and what is below it of the type it mounts."""
+    m = Machine(tmp_path)
+    m.add_key(keys["ed25519"])
+    above = os.path.realpath(tmp_path)
+    m.fs_types_exact[above] = "autofs"
+    rc, out, _ = m.run(USER)
+    assert (rc, out) == (1, f"cannot tell: {above} is on a file system of type autofs, "
+                            "which may not be there or readable at the next login\n")
+
+
+@pytest.mark.parametrize("where", ["home", ".ssh"])
+def test_a_mount_point_in_the_home_may_be_mounted_only_while_a_session_is_open(tmp_path, keys, where):
+    m = Machine(tmp_path)
+    path = m.add_key(keys["ed25519"])
+    mounted = os.path.realpath(m.home if where == "home" else path.parent)
+    m.mount_dir = mounted
+    rc, out, _ = m.run(USER)
+    assert (rc, out) == (1, f"cannot tell: {mounted} is a mount point in the home of {USER}, "
+                            "which may be mounted only while a session is open\n")
+
+
+@pytest.mark.parametrize("marker", [".ecryptfs", ".home", ".homedir"],
+                         ids=["ecryptfs", "systemd-homed-image", "systemd-homed-directory"])
+def test_a_home_that_may_be_locked_at_the_next_login(tmp_path, keys, marker):
+    """eCryptfs keeps ~/.ecryptfs; systemd-homed keeps a home in
+    /home/USER.home or /home/USER.homedir (homectl(1), --image-path)."""
+    m = Machine(tmp_path)
+    m.add_key(keys["ed25519"])
+    if marker == ".ecryptfs":
+        made = Path(os.path.realpath(m.home)) / ".ecryptfs"
+        made.mkdir()
+    else:
+        made = Path(f"{m.home}{marker}")
+        made.mkdir()
+    rc, out, _ = m.run(USER)
+    assert (rc, out) == (1, f"cannot tell: {made} is there: the home of {USER} may be encrypted "
+                            "and readable only while a session is open\n")
+
+
+def test_fscrypt_metadata_at_the_root_of_the_file_system(tmp_path, keys):
+    """The fscrypt tool keeps its metadata in .fscrypt at the root of the
+    file system it encrypts on, and pam_fscrypt unlocks at login."""
+    m = Machine(tmp_path)
+    m.add_key(keys["ed25519"])
+    root = os.path.realpath(tmp_path)
+    m.mount_dir = root
+    (tmp_path / ".fscrypt").mkdir()
+    rc, out, _ = m.run(USER)
+    assert (rc, out) == (1, f"cannot tell: {root}/.fscrypt is there: files on that file system may be "
+                            "encrypted with fscrypt and readable only while a session is open\n")
+
+
+def test_a_key_in_another_file_on_storage_that_stays_counts(tmp_path, keys):
+    m = Machine(tmp_path)
+    m.config["strictmodes"] = "no"
+    m.add_key(keys["ed25519"])
+    m.fs_types[os.path.realpath(m.home)] = "nfs"
+    (m.home / ".ecryptfs").mkdir()
+    directory = tmp_path / "keys"
+    directory.mkdir()
+    (directory / USER).write_text(keys["ed25519"] + "\n", encoding="utf-8")
+    m.config["authorizedkeysfile"] = f".ssh/authorized_keys {directory}/%u"
     rc, out, _ = m.run(USER)
     assert (rc, out) == (0, f"yes: {USER} can log in over SSH with a key from {directory}/{USER}\n")
 
