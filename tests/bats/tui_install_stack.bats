@@ -7,7 +7,9 @@
 #
 # The tests drive a copy of the TUI whose provision-security.sh is a
 # stand-in, with stand-ins for whiptail, sudo and jq first in PATH and a
-# call log; nothing runs as root and nothing is written outside $STUB.
+# call log; nothing runs as root and nothing is written outside $STUB. The
+# copy has the real backend/ beside scripts/, as a checkout and the
+# installed tree have it, so that the CLI the TUI starts is the real one.
 
 setup() {
   REPO_ROOT="$(cd "$BATS_TEST_DIRNAME/../.." && pwd)"
@@ -28,13 +30,19 @@ setup() {
   for f in linux-setup-ui.sh init_scripts.sh print_messages.sh detect_script_permissions.sh detect_os.sh; do
     cp -a "$REPO_ROOT/scripts/$f" "$TREE/scripts/$f"
   done
+  cp -a "$REPO_ROOT/backend" "$TREE/backend"
 
   # The stand-in for harden logs its arguments, prints a line in colour as
   # harden's log() does and a line on standard error, and exits with
-  # $STUB_EXIT.
+  # $STUB_EXIT. In plan mode it writes a plan of one action to $LS_PLAN_OUT,
+  # where the CLI's plan (run_plan) reads it, and exits 0.
   cat > "$TREE/scripts/provision-security.sh" <<'EOF'
 #!/usr/bin/env bash
 { printf 'provision-security.sh'; printf ' [%s]' "$@"; printf '\n'; } >> "$STUB_CALLS"
+if [ "${1:-}" = plan ]; then
+  printf '{"mode": "plan", "profile": "%s", "actions": [{"type": "config", "target": "/etc/stand-in.conf", "action": "create"}]}\n' "${3:-desktop}" > "$LS_PLAN_OUT"
+  exit 0
+fi
 printf '\033[1;34m== %s\033[0m\n' "stand-in: installing packages"
 echo "stand-in: a line on standard error" >&2
 exit "$STUB_EXIT"
@@ -120,6 +128,17 @@ run_tui() {
   [[ "$output" == *"provision-security.sh harden"* ]]
   [[ "$output" == *"password login and root login over SSH"* ]]
   [[ "$output" == *"provision-security.sh plan"* ]]
+}
+
+@test "install asks its question first: no preview is made or shown before it" {
+  run_tui install no
+  [ "$status" -eq 0 ]
+  # The first call after the main menu is the question.
+  sed -n 2p "$STUB_CALLS" | grep -qF -- '[--yesno]'
+  run grep -F -- '[--textbox]' "$STUB_CALLS"
+  [ "$status" -ne 0 ]
+  run grep -F 'provision-security.sh [plan]' "$STUB_CALLS"
+  [ "$status" -ne 0 ]
 }
 
 @test "the output of the run shows on the terminal while it runs" {
