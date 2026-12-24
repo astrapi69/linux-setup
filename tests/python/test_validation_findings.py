@@ -124,14 +124,17 @@ def test_the_findings_provision_security_builds_with_jq(names, program):
 
 
 def test_every_finding_provision_security_appends_is_run_above():
-    """A literal, a jq -n program, or "$finding": the AIDE renewal's, each of
-    Lynis' and each of the process check's (verify-processes.sh), whose
-    programs the tests above and below run."""
+    """A literal, a jq -n program, "$finding": the AIDE renewal's, each of
+    Lynis' and each of the process check's (verify-processes.sh), or the
+    SSH baseline's (ssh_baseline_not_applied_finding), whose programs the
+    tests above and below run."""
     appends = re.findall(r'json_append "findings" ', PROVISION)
     literals = re.findall(r"""json_append "findings" '(\{.*?\})'""", PROVISION)
     variables = re.findall(r'json_append "findings" "\$finding"\n', PROVISION)
+    ssh_baseline = re.findall(r'json_append "findings" "\$\(ssh_baseline_not_applied_finding ', PROVISION)
     assert len(variables) == 3
-    assert len(appends) == len(literals) + len(JQ_N_FINDINGS) + len(variables)
+    assert len(ssh_baseline) == 1
+    assert len(appends) == len(literals) + len(JQ_N_FINDINGS) + len(variables) + len(ssh_baseline)
 
 
 # --- the check scripts --------------------------------------------------------
