@@ -9,7 +9,7 @@ from pathlib import Path
 
 import pytest
 
-from backend import linux_setup_backend as backend
+from backend import services as backend
 from backend import linux_setupd
 
 REPO_ROOT = Path(__file__).resolve().parents[2]

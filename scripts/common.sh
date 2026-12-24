@@ -143,7 +143,7 @@ BACKED_UP_FILES=(
 # the caller's check. The characters are listed, not given as ranges: a
 # range in a bracket expression follows the locale's collating sequence
 # (bash(1), Pattern Matching). The same rule for Python:
-# check_profile_name in backend/linux_setup_backend.py.
+# check_profile_name in backend/validation/names.py.
 is_profile_name() {
   local name="${1-}"
   case "$name" in
@@ -179,7 +179,7 @@ is_mail_address() {
 # <address> is empty (no mail) or passes is_mail_address, so the line is
 # plain data for the shell; any other value is refused (return 1) before
 # the file is touched. The file is rewritten in place with cat, so its owner
-# and mode stay. apply_system_setting in backend/linux_setup_backend.py
+# and mode stay. apply_system_setting in backend/services.py
 # writes the same line.
 set_mail_recipient() {
   local file="$1" address="$2" line found=false tmp
@@ -263,8 +263,9 @@ backup_drop_unchanged() {
 # root-owned with mode 0644, one KEY="value" line per key. The unit's
 # ExecStart reads LOG_DIR, verify-security-json.sh reads LS_PROFILE; LS_REPO
 # names the tree the file was written from. Only harden passes a profile,
-# because only harden applies one. Works as root and, through sudo, as a
-# normal user (install-security.sh calls sudo itself).
+# because only harden applies one. Its callers, harden and
+# install-security-timer.sh, run as root; a normal user's call writes
+# through sudo.
 write_defaults_file() {
   local tmp rc=0
   tmp="$(mktemp)" || return 1

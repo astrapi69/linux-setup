@@ -10,7 +10,7 @@ import json
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
-from backend import linux_setup_backend
+from backend import services
 from backend import linux_setupd
 from gui import consent
 
@@ -43,8 +43,8 @@ def test_run_plan_invokes_plan_mode_and_returns_json(monkeypatch, tmp_path):
 
         return P()
 
-    monkeypatch.setattr(linux_setup_backend.subprocess, "run", fake_run)
-    result = linux_setup_backend.run_plan("server")
+    monkeypatch.setattr(services.subprocess, "run", fake_run)
+    result = services.run_plan("server")
     assert result == PLAN
     assert "plan" in captured["cmd"]
     assert "--profile" in captured["cmd"]
@@ -66,8 +66,8 @@ def test_run_plan_makes_the_plan_with_the_extra_environment(monkeypatch):
 
         return P()
 
-    monkeypatch.setattr(linux_setup_backend.subprocess, "run", fake_run)
-    result = linux_setup_backend.run_plan(
+    monkeypatch.setattr(services.subprocess, "run", fake_run)
+    result = services.run_plan(
         "server", extra_env={"SUDO_USER": "alice", "HOME": "/root", "LS_PLAN_OUT": "/elsewhere"})
     assert result == PLAN
     assert captured["env"]["SUDO_USER"] == "alice"
@@ -83,8 +83,8 @@ def test_run_plan_reports_errors_without_raising(monkeypatch):
 
         return P()
 
-    monkeypatch.setattr(linux_setup_backend.subprocess, "run", fake_run)
-    result = linux_setup_backend.run_plan("nope")
+    monkeypatch.setattr(services.subprocess, "run", fake_run)
+    result = services.run_plan("nope")
     assert "error" in result
     assert result["actions"] == []
 

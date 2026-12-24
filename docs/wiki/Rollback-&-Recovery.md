@@ -53,18 +53,39 @@ Written without a backup:
   policy, the D-Bus configuration, `/etc/logrotate.d/linux-setup` and the
   `CHKROOTKIT_MAIL_TO` line in `/etc/linux-setup/security.env`; it also deletes
   `/etc/audit/rules.d/99-linux-setup.rules`, the name an older
-  `install-auditd.sh` gave the same rules;
+  `install-auditd.sh` gave the same rules. Started in a checkout, it installs
+  the code the daemon and the timers run below `/usr/local/lib/linux-setup/`
+  without a backup, and deletes from its `backend/` and `gui/` what the
+  checkout no longer has (see the Hardening Guide);
 - by `install-falco.sh`, when the Falco package is not installed yet: Falco's
   apt source list and keyring;
 - by `install-aide.sh`: the `aide-check` service and timer;
-- by `install-firewall.sh`: the UFW files it changes, and the Fail2ban jail
-  as `/etc/fail2ban/jail.d/jail.local`;
-- by `install-security.sh` and `install-security-timer.sh`: the
-  `security-check` service and timer and `/etc/logrotate.d/linux-setup`;
-  `install-security-timer.sh` also writes `/etc/default/linux-setup` and
+- by `install-firewall.sh`: the UFW files it changes (an earlier version
+  also copied the Fail2ban jail, see below);
+- by `install-security-timer.sh`: the `security-check` service and timer,
+  `/etc/logrotate.d/linux-setup` and `/etc/default/linux-setup`; it also
   replaces `/etc/linux-setup/security.env` with the repository's copy;
 - by a change of a System setting in the GUI: `20auto-upgrades`, the timer
   override and `security.env`.
+
+### A second Fail2ban jail file from an earlier version
+
+An earlier `install-firewall.sh`, which `make install-stack` and the TUI's
+install entry ran before they ran `harden`, copied the jail template
+`security/config/fail2ban/jail.local` to `/etc/fail2ban/jail.d/jail.local`
+as well, beside harden's `/etc/fail2ban/jail.d/linux-setup.local`. It
+installs no jail file now, and nothing removes the one it left: the name is
+not one only linux-setup uses, and the file may hold settings of your own.
+It does not change what `harden` set: Fail2ban reads the `jail.d/*.local`
+files in alphabetical order, and a setting read later wins (jail.conf(5)).
+`linux-setup.local` is read after `jail.local` and sets every key the
+template sets, which only ever changed in its comments. When the file holds
+nothing of your own, remove it and restart Fail2ban:
+
+```bash
+sudo rm /etc/fail2ban/jail.d/jail.local
+sudo systemctl restart fail2ban
+```
 
 ## List backups
 

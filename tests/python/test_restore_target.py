@@ -21,7 +21,9 @@ from pathlib import Path
 
 import pytest
 
-from backend import linux_setup_backend as backend
+from backend import services as backend
+from backend.storage import backups as backup_store
+from backend.validation import names
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 AUTO = "/etc/apt/apt.conf.d/20auto-upgrades"
@@ -84,7 +86,7 @@ def _read_case(tree, case):
 
 @pytest.mark.parametrize("case", READ_CASES)
 def test_read_backup_reads_only_a_regular_file_in_the_backup_directory(tree, case):
-    result = backend.read_backup(_read_case(tree, case))
+    result = backup_store.read_backup(_read_case(tree, case))
     assert "error" in result
     assert "content" not in result
     assert "MARKER-CONTENT" not in json.dumps(result)
@@ -92,12 +94,12 @@ def test_read_backup_reads_only_a_regular_file_in_the_backup_directory(tree, cas
 
 @pytest.mark.parametrize("name", [NAME, "sshd_config_2026-01-01_000000", "a-b.c_d"])
 def test_is_backup_name_takes_a_name_as_list_prints_it(name):
-    assert backend.is_backup_name(name)
+    assert names.is_backup_name(name)
 
 
 @pytest.mark.parametrize("name", ["", ".", "..", "-x", "a/b", "/abs", "../x", "a\0b", None])
 def test_is_backup_name_refuses_everything_else(name):
-    assert not backend.is_backup_name(name)
+    assert not names.is_backup_name(name)
 
 
 # --- restore_backup ------------------------------------------------------

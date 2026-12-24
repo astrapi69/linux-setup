@@ -110,7 +110,7 @@ def test_preview_hashes_are_per_caller(svc, monkeypatch):
 # A plan is the document `provision-security.sh plan` writes:
 # {"mode": "plan", "profile": <name>, "actions": [...]}. When no plan can be
 # computed, run_plan returns an error document instead
-# (backend/linux_setup_backend.py, run_plan); its json.load of the plan file
+# (backend/services.py, run_plan); its json.load of the plan file
 # returns whatever JSON the file holds.
 
 ERROR_SCRIPT_FAILED = {"error": "plan failed (rc=1)", "stderr": "Unknown profile: nope",

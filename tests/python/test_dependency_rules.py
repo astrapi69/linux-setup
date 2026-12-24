@@ -29,15 +29,12 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 FIRST_PARTY = ("backend", "gui")
 
 # Module or package -> layer. A module below a listed package has the
-# package's layer. backend/settings.py and backend/linux_setup_backend.py
-# are the storage and the services of today.
+# package's layer.
 LAYERS = {
     "backend.core": "core",
     "backend.validation": "validation",
     "backend.storage": "storage",
-    "backend.settings": "storage",
     "backend.services": "services",
-    "backend.linux_setup_backend": "services",
     "backend.auth": "auth",
     "backend.linux_setupd": "interfaces",
     "backend.linux_setup_cli": "interfaces",
@@ -68,8 +65,8 @@ QT = ("PySide6", "qasync")
 # PIN: the main window and the settings dialog read the settings store
 # directly (issue #146 moves that behind gui/backend_client.py).
 VIOLATIONS_TODAY = {
-    "gui/main_window.py imports backend.settings (gui-widgets -> storage)",
-    "gui/settings_dialog.py imports backend.settings (gui-widgets -> storage)",
+    "gui/main_window.py imports backend.storage (gui-widgets -> storage)",
+    "gui/settings_dialog.py imports backend.storage (gui-widgets -> storage)",
 }
 
 
@@ -179,11 +176,11 @@ def test_checker_resolves_relative_and_nested_imports():
     source = (
         "from . import consent\n"
         "def later():\n"
-        "    from backend import settings\n"
+        "    from backend.storage import settings\n"
         "    from .backend_client import BackendClient\n"
     )
     assert _violations_of("gui/main_window.py", source) == [
-        "gui/main_window.py imports backend.settings (gui-widgets -> storage)",
+        "gui/main_window.py imports backend.storage (gui-widgets -> storage)",
     ]
 
 
@@ -210,9 +207,11 @@ def test_checker_keeps_qt_out_of_the_gui_logic():
 
 
 def test_checker_lets_the_adapter_take_only_the_user_settings_store():
-    assert _violations_of("gui/backend_client.py", "from backend.settings import user_store\n") == []
-    assert _violations_of("gui/backend_client.py", "from backend.settings import system_store\n") == [
-        "gui/backend_client.py imports backend.settings (gui-adapter -> storage)",
+    assert _violations_of("gui/backend_client.py",
+                          "from backend.storage.settings import user_store\n") == []
+    assert _violations_of("gui/backend_client.py",
+                          "from backend.storage.settings import system_store\n") == [
+        "gui/backend_client.py imports backend.storage (gui-adapter -> storage)",
     ]
 
 

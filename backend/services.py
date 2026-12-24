@@ -1,67 +1,30 @@
 #!/usr/bin/env python3
-import json, os, glob, re, subprocess, datetime, pathlib, pwd, tempfile, errno, stat
+"""What the interfaces ask the backend to do (issue #146).
 
-from . import settings
+The functions run a script of the tree (provision-security.sh, a check,
+rollback.sh) and return what it reports; run_provision and get_latest
+keep and read the outcome through backend/storage. apply_system_setting
+applies a system setting to the live system. The daemon and the CLI call
+these functions; the scripts do the work.
+"""
 
-LOG_BASE   = "/var/log/linux-setup"
-REPORT_DIR = "/var/lib/linux-setup/reports"   # backend-owned
-STATE_DIR  = "/var/lib/linux-setup/state"     # backend-owned
+import datetime, json, os, pathlib, pwd, subprocess, tempfile
+
+from .core.texts import format_run_report
+from .storage import reports, runs, state
+from .validation.names import check_profile_name
+from .validation.settings import MAIL_ADDRESS_ERROR, is_mail_address
+
 FIX_NOT_REPORTED = "the script did not report the fix as applied"
-# Optional: per-user copies can be added later
-
-# A profile is a name, never a path: 1 to 64 ASCII letters, digits, "_" and
-# "-", the first a letter or digit. provision-security.sh reads
-# security/profiles/<name>.conf of its own tree and refuses a name without
-# that file. The same rule for the scripts: is_profile_name in
-# scripts/common.sh.
-PROFILE_NAME_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}")
-PROFILE_NAME_ERROR = "not a profile name; a profile is the name of a file in security/profiles"
-
-
-def check_profile_name(profile):
-    """Return profile when it is a profile name; raise ValueError otherwise.
-
-    The message does not repeat the value.
-    """
-    if not isinstance(profile, str) or PROFILE_NAME_RE.fullmatch(profile) is None:
-        raise ValueError(PROFILE_NAME_ERROR)
-    return profile
 
 
 def _ts():
     return datetime.datetime.now(datetime.timezone.utc).isoformat()
 
 def _ensure_dirs():
-    for d in (LOG_BASE, REPORT_DIR, STATE_DIR):
-        os.makedirs(d, exist_ok=True)
-
-# The stamp in the names of a run's log and JSON, as provision-security.sh
-# takes it from its clock (date +%F_%H%M%S) and from LS_RUN_STAMP.
-RUN_STAMP_FORMAT = "%Y-%m-%d_%H%M%S"
-
-
-def _reserve_run():
-    """Choose the stamp of a new run; return it, its log open, and its JSON path.
-
-    The stamp is the first second from now on for which neither
-    provision-security_<stamp>.log nor .json exists in LOG_BASE, so a run
-    never shares its files with another run, also when both start in the
-    same second. The log is created with O_EXCL (open mode "x"): of two runs
-    that choose at the same time only one gets a stamp, the other goes on
-    to the next second.
-    """
-    second = datetime.datetime.now()
-    while True:
-        stamp = second.strftime(RUN_STAMP_FORMAT)
-        json_file = os.path.join(LOG_BASE, f"provision-security_{stamp}.json")
-        if not os.path.exists(json_file):
-            try:
-                log = open(os.path.join(LOG_BASE, f"provision-security_{stamp}.log"), "xb")
-            except FileExistsError:
-                pass
-            else:
-                return stamp, log, json_file
-        second += datetime.timedelta(seconds=1)
+    runs.ensure_dir()
+    reports.ensure_dir()
+    state.ensure_dir()
 
 def _report_path():
     """Mirror the report path provision-security.sh computes for $USER_HOME."""
@@ -222,47 +185,6 @@ def list_backups():
         return {"error": str(e), "backups": []}
 
 
-def is_backup_name(name):
-    """A backup is named as rollback.sh --list prints it.
-
-    The name of a file directly in the backup directory: not empty, no "/",
-    not "." or "..", not starting with "-". rollback.sh --restore takes the
-    same names.
-    """
-    return (isinstance(name, str) and name not in ("", ".", "..")
-            and "/" not in name and "\0" not in name and not name.startswith("-"))
-
-
-def read_backup(name):
-    """Read a config backup for inspection (issue #128). Root daemon only.
-
-    Only a regular file directly in the backup directory is read, never a
-    link: O_NOFOLLOW makes the open fail on a link (open(2), ELOOP), and
-    O_NONBLOCK keeps a FIFO from holding the open until fstat says it is
-    not a regular file (O_NONBLOCK has no effect on a regular file).
-    """
-    backup_dir = os.environ.get("LS_BACKUP_DIR", "/var/backups/linux-setup")
-    if not is_backup_name(name):
-        return {"error": "invalid backup name"}
-    path = os.path.join(backup_dir, name)
-    try:
-        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
-    except OSError as e:
-        if e.errno == errno.ELOOP:
-            return {"error": "the backup is a link, not a file"}
-        return {"error": str(e)}
-    try:
-        if not stat.S_ISREG(os.fstat(fd).st_mode):
-            return {"error": "the backup is not a regular file"}
-        with open(fd, encoding="utf-8", errors="replace", closefd=False) as f:
-            content = f.read(200000)
-        return {"name": name, "path": path, "content": content}
-    except OSError as e:
-        return {"error": str(e)}
-    finally:
-        os.close(fd)
-
-
 def restore_backup(backup, target):
     """Restore a config backup (issue #78). Root-level: daemon guards it.
 
@@ -305,8 +227,8 @@ def apply_system_setting(key, value):
         # only an empty value or one address is written, so the line is plain
         # data for the shell. The same line as set_mail_recipient in
         # scripts/common.sh writes.
-        if value != "" and not settings.is_mail_address(value):
-            raise ValueError(f"mail.recipient {settings.MAIL_ADDRESS_ERROR}")
+        if value != "" and not is_mail_address(value):
+            raise ValueError(f"mail.recipient {MAIL_ADDRESS_ERROR}")
         path = os.environ.get("LS_SECURITY_ENV", "/etc/linux-setup/security.env")
         os.makedirs(os.path.dirname(path), exist_ok=True)
         lines = []
@@ -356,9 +278,8 @@ def run_provision(mode: str, profile: str = "", quick: bool=False, extra_env=Non
     if mode != "fix" and profile:
         check_profile_name(profile)
     _ensure_dirs()
-    report_md = _report_path()
 
-    script = pathlib.Path(__file__).resolve().parents[1] / "scripts" / "provision-security.sh"
+    script =pathlib.Path(__file__).resolve().parents[1] / "scripts" / "provision-security.sh"
     if not script.exists():
         return False, {"error": "provision-security.sh not found", "script": str(script)}
 
@@ -387,7 +308,7 @@ def run_provision(mode: str, profile: str = "", quick: bool=False, extra_env=Non
     # The script names the run's log and JSON after the stamp it is handed
     # here, so the JSON read below is that of this run and of no other. Set
     # after extra_env: no caller chooses it.
-    stamp, lf, json_file = _reserve_run()
+    stamp, lf, json_file = runs.reserve_run()
     log_file = lf.name
     env["LS_RUN_STAMP"] = stamp
     with lf:
@@ -408,28 +329,10 @@ def run_provision(mode: str, profile: str = "", quick: bool=False, extra_env=Non
         meta["artifacts"]["json"] = json_file
 
     # Surface the run's findings so the GUI dashboard can show them.
-    findings: list = []
-    run_json: dict = {}
-    json_path = meta["artifacts"]["json"]
-    if json_path and os.path.exists(json_path):
-        try:
-            with open(json_path, encoding="utf-8") as jf:
-                loaded = json.load(jf)
-            if isinstance(loaded, dict):
-                run_json = loaded
-            findings = run_json.get("findings", [])
-            if not isinstance(findings, list):
-                findings = []
-        except Exception:
-            findings = []
-    meta["findings"] = findings
+    run_json, meta["findings"] = runs.read_run_json(meta["artifacts"]["json"])
 
     # Surface the run's shell output for the GUI log view (issue #128).
-    try:
-        with open(log_file, encoding="utf-8", errors="replace") as lf2:
-            meta["output"] = "".join(lf2.readlines()[-200:])
-    except OSError:
-        meta["output"] = ""
+    meta["output"] = runs.read_log_tail(log_file)
 
     # Summarize success/failure
     meta["returncode"] = proc.returncode
@@ -456,136 +359,41 @@ def run_provision(mode: str, profile: str = "", quick: bool=False, extra_env=Non
             meta["error"] = problem
 
     # Persist a lightweight state snapshot
-    state_file = os.path.join(STATE_DIR, "latest.json")
     try:
-        with open(state_file, "w", encoding="utf-8") as f:
-            json.dump(meta, f, indent=2)
+        state.save_latest(meta)
     except Exception as e:
         meta["state_write_error"] = str(e)
 
     # Write the promised report_md so the GUI/dashboard can serve it.
-    # REPORT_DIR is defined at module level but was never used; provision-
-    # security.sh writes its own report under $USER_HOME, but the canonical
-    # location promised by the backend is REPORT_DIR/latest.md.
+    # provision-security.sh writes its own report under $USER_HOME, but the
+    # canonical location promised by the backend is REPORT_DIR/latest.md.
     _ensure_dirs()
-    report_md_path = os.path.join(REPORT_DIR, "latest.md")
+    report_md_path = reports.latest_report_path()
     try:
-        ok_str = "ok" if meta["ok"] else f"failed (rc={meta['returncode']})"
-        lines = [
-            "# Linux-Setup Security Report",
-            "",
-            f"**Generated:** {meta['ts']}",
-            f"**Mode:** {meta['mode']}",
-            f"**Profile:** {meta['profile']}",
-            f"**Quick:** {meta['quick']}",
-            f"**Status:** {ok_str}",
-            "",
-            "## Artifacts",
-            "",
-            f"- Log: {meta['artifacts']['log']}",
-            f"- JSON: {meta['artifacts']['json'] or 'n/a'}",
-            f"- Report (this file): {report_md_path}",
-            "",
-            "## Findings",
-            "",
-        ]
-        if meta["findings"]:
-            for finding in meta["findings"]:
-                lines.append(
-                    f"- **[{finding.get('severity','?').upper()}]** "
-                    f"{finding.get('title','?')} (`{finding.get('id','?')}`)"
-                )
-        else:
-            lines.append("- No findings recorded.")
-        lines.append("")
-        with open(report_md_path, "w", encoding="utf-8") as rf:
-            rf.write("\n".join(lines))
+        reports.write_latest_report(format_run_report(meta, report_md_path))
         meta["artifacts"]["report_md"] = report_md_path
     except Exception as e:
         meta["report_md_write_error"] = str(e)
 
     return meta["ok"], meta
 
-RUN_JSON_RE = re.compile(r"^provision-security_(\d{4}-\d{2}-\d{2}_\d{6})\.json$")
-RUN_JSON_LOOKBACK = 20   # newest run JSON files looked at, at most
-
-
-def _parse_aware(value):
-    """A timezone-aware datetime from an ISO string, None when it is not one."""
-    try:
-        parsed = datetime.datetime.fromisoformat(str(value))
-    except (TypeError, ValueError):
-        return None
-    return parsed if parsed.tzinfo is not None else None
-
-
-def _newest_finished_run():
-    """State derived from the newest finished audit or harden run JSON.
-
-    provision-security.sh writes `finished` as the last JSON write of a run,
-    so a run started in a terminal (make audit, make harden, the TUI) is
-    found here although it never went through run_provision. Files are
-    ordered by the timestamp in their name, which the script writes, not by
-    mtime. Fix runs and runs without `finished` are skipped, as is any file
-    that cannot be read. Reading only; None when there is no such run.
-    """
-    try:
-        names = [n for n in os.listdir(LOG_BASE) if RUN_JSON_RE.match(n)]
-    except OSError:
-        return None
-    names.sort(key=lambda n: RUN_JSON_RE.match(n).group(1), reverse=True)
-    for name in names[:RUN_JSON_LOOKBACK]:
-        path = os.path.join(LOG_BASE, name)
-        try:
-            with open(path, encoding="utf-8") as f:
-                doc = json.load(f)
-        except (OSError, ValueError):
-            continue
-        if not isinstance(doc, dict) or doc.get("mode") not in ("audit", "harden"):
-            continue
-        finished = _parse_aware(doc.get("finished"))
-        if finished is None:
-            continue
-        findings = doc.get("findings", [])
-        if not isinstance(findings, list):
-            continue
-        # The script writes `finished` only after every earlier step
-        # succeeded (set -e), so a run that has it ended with return code 0.
-        # The key is absent from a finding-free run: none were appended.
-        return {
-            "mode": doc["mode"],
-            "profile": doc.get("profile") or "default",
-            "ts": doc["finished"],
-            "findings": findings,
-            "ok": True,
-            "returncode": 0,
-            "artifacts": {"json": path},
-            "origin": "run-json",
-            "_finished": finished,
-        }
-    return None
-
 
 def get_latest():
     _ensure_dirs()
-    latest_state = os.path.join(STATE_DIR, "latest.json")
     result = {"ts": _ts(), "state": None}
-    stored = None
-    if os.path.exists(latest_state):
-        try:
-            with open(latest_state, "r", encoding="utf-8") as f:
-                stored = json.load(f)
-            result["state"] = stored
-        except Exception as e:
-            result["error"] = f"Failed to read state: {e}"
+    stored, error = state.read_latest()
+    if error is not None:
+        result["error"] = f"Failed to read state: {error}"
+    elif stored is not None:
+        result["state"] = stored
 
     # A run started outside the backend leaves only its run JSON. It wins
     # when it finished after the stored run (run_provision stores `ts` after
     # its script ended, in UTC with an offset like the script's `finished`).
-    derived = _newest_finished_run()
+    derived = runs.newest_finished_run()
     if derived is not None:
         finished = derived.pop("_finished")
-        stored_ts = _parse_aware(stored.get("ts")) if isinstance(stored, dict) else None
+        stored_ts = runs.parse_aware(stored.get("ts")) if isinstance(stored, dict) else None
         if stored is None or (stored_ts is not None and finished > stored_ts):
             result["state"] = derived
             result.pop("error", None)

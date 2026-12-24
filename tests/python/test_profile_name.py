@@ -18,9 +18,11 @@ import pytest
 from dbus_next.errors import DBusError
 
 from backend import auth
-from backend import linux_setup_backend as backend
+from backend import services as backend
 from backend import linux_setup_cli as cli
 from backend import linux_setupd
+from backend.storage import reports as report_store, runs as run_files, state as state_store
+from backend.validation import names
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 
@@ -62,9 +64,9 @@ class Processes:
 
 @pytest.fixture
 def processes(tmp_path, monkeypatch):
-    monkeypatch.setattr(backend, "LOG_BASE", str(tmp_path / "log"))
-    monkeypatch.setattr(backend, "REPORT_DIR", str(tmp_path / "reports"))
-    monkeypatch.setattr(backend, "STATE_DIR", str(tmp_path / "state"))
+    monkeypatch.setattr(run_files, "LOG_BASE", str(tmp_path / "log"))
+    monkeypatch.setattr(report_store, "REPORT_DIR", str(tmp_path / "reports"))
+    monkeypatch.setattr(state_store, "STATE_DIR", str(tmp_path / "state"))
     monkeypatch.delenv("SUDO_USER", raising=False)
     monkeypatch.setenv("HOME", str(tmp_path / "home"))
     stand_in = Processes()
@@ -93,7 +95,7 @@ def test_the_tree_has_profiles():
 ])
 def test_check_profile_name_refuses_what_is_not_a_name(value):
     with pytest.raises(ValueError) as exc:
-        backend.check_profile_name(value)
+        names.check_profile_name(value)
     if isinstance(value, str) and value:
         assert value not in str(exc.value)
 
@@ -104,7 +106,7 @@ def test_check_profile_name_refuses_what_is_not_a_name(value):
     pytest.param("Z9_-x", id="every-kind-of-character"),
 ])
 def test_check_profile_name_takes_a_name(name):
-    assert backend.check_profile_name(name) == name
+    assert names.check_profile_name(name) == name
 
 
 # --- backend ------------------------------------------------------------------

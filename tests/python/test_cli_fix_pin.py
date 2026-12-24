@@ -11,10 +11,10 @@ from backend import linux_setup_cli
 
 
 def _isolate_dirs(tmp_path, monkeypatch):
-    from backend import linux_setup_backend as backend
-    monkeypatch.setattr(backend, "LOG_BASE", str(tmp_path / "log"))
-    monkeypatch.setattr(backend, "REPORT_DIR", str(tmp_path / "reports"))
-    monkeypatch.setattr(backend, "STATE_DIR", str(tmp_path / "state"))
+    from backend.storage import reports as report_store, runs as run_files, state as state_store
+    monkeypatch.setattr(run_files, "LOG_BASE", str(tmp_path / "log"))
+    monkeypatch.setattr(report_store, "REPORT_DIR", str(tmp_path / "reports"))
+    monkeypatch.setattr(state_store, "STATE_DIR", str(tmp_path / "state"))
 
 
 def test_cli_fix_passes_fix_id(tmp_path, monkeypatch):
@@ -23,9 +23,9 @@ def test_cli_fix_passes_fix_id(tmp_path, monkeypatch):
     argv_file = tmp_path / "argv.txt"
     monkeypatch.setenv("LS_TEST_ARGV_FILE", str(argv_file))
 
-    from backend import linux_setup_backend as backend
+    from backend import services as backend
 
-    fake_backend = tmp_path / "backend" / "linux_setup_backend.py"
+    fake_backend = tmp_path / "backend" / "services.py"
     fake_backend.parent.mkdir(parents=True, exist_ok=True)
     fake_backend.write_text("", encoding="utf-8")
     scripts = tmp_path / "scripts"

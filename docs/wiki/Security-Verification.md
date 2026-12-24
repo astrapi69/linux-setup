@@ -76,7 +76,7 @@ bash scripts/linux-setup-ui.sh
 * **Verify** — runs `verify-security-json.sh` → JSON report
 * **Summary** — compact ✅/⚠/❌ view from last JSON
 * **Apply**: shows the install/enable/start commands from the JSON and runs them after a yes
-* **Install** — full stack installer (auto-installs `jq` if missing)
+* **Install**: after a yes, runs `provision-security.sh harden` (see One-Shot Provisioning above) as root through sudo, with harden's default profile; its output shows on the terminal while it runs, and a box at the end says how the run ended and holds the output. harden needs apt: on Arch and Manjaro it stops
 * **Single** — install one component (ufw, fail2ban, chkrootkit, rkhunter, lynis, falco, auditd, jq…)
 * **Services** — manage systemd units
 * **Logs** — quick viewers for Falco/Fail2ban/Auditd and the daily security report
@@ -99,11 +99,15 @@ The JSON report includes **ready-to-run commands** under `.commands` (install pa
 
 ## ⚙️ Full Stack Installation (manual/CLI)
 
+linux-setup installs its security stack one way: `harden`, described in
+One-Shot Provisioning above. `make install-stack` is the same as
+`make harden`; both run:
+
 ```bash
-bash scripts/install-security.sh
+sudo bash scripts/provision-security.sh harden --profile desktop
 ```
 
-Installs `jq` (when missing), **Lynis**, **auditd** with the audit rules, **Falco**, **UFW & Fail2ban** (`install-firewall.sh`: deny incoming, allow outgoing, allow 22/tcp), **RKHunter/Chkrootkit** and helper tools, the logrotate entry, and the **daily** `security-check.timer` (07:00) with its root-owned verify scripts. At the end it asks whether to install `mailutils`. It does not write `/etc/default/linux-setup`, which `security-check.service` reads; `harden` and `install-security-timer.sh` write it.
+The one-off installers below install a single component each.
 
 ---
 
@@ -208,9 +212,8 @@ jq -r '.commands.install_packages // empty' /tmp/security_report.json | xargs -r
 jq -r '.commands.enable_services[]? '        /tmp/security_report.json | xargs -r -I{} bash -lc "{}"
 jq -r '.commands.start_services[]? '         /tmp/security_report.json | xargs -r -I{} bash -lc "{}"
 
-# 3) Full stack (idempotent); it ends with a mailutils prompt and exits
-#    non-zero when standard input is at end of file
-bash scripts/install-security.sh
+# 3) Full stack (idempotent, asks nothing; needs root)
+sudo bash scripts/provision-security.sh harden --profile desktop
 ```
 
 ---
@@ -228,8 +231,7 @@ bash scripts/install-security.sh
   ```
 
   Ensure both files exist: `harden` and `install-security-timer.sh` install
-  both; `install-security.sh` installs only the script. The unit does not
-  use `LS_REPO`.
+  both. The unit does not use `LS_REPO`.
 
 * **zsh “no matches found” on log globs**
   Use a safe pattern:

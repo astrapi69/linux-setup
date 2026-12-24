@@ -22,7 +22,7 @@ PLAN = {
 META = {"ok": True, "mode": "harden", "profile": "desktop", "returncode": 0,
         "findings": [], "artifacts": {}}
 
-# What run_plan (backend/linux_setup_backend.py) returns when the preview
+# What run_plan (backend/services.py) returns when the preview
 # fails: the script is missing, it exits non-zero (stderr is the tail of its
 # output, the last line from its die), it runs past the 120 second timeout,
 # or it leaves no JSON. The texts are those of the script, of

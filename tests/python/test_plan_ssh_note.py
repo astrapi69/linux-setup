@@ -21,7 +21,7 @@ import os
 
 import pytest
 
-from backend import linux_setup_backend as backend
+from backend import services as backend
 from gui import consent
 
 SSH_DROPIN = "/etc/ssh/sshd_config.d/00-linux-setup.conf"

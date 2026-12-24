@@ -127,6 +127,12 @@ harden also deploys the GUI backend stack (issue #108):
   with `pip install --require-hashes --no-deps`, so pip takes only the wheel or
   sdist whose sha256 the file lists; a venv that already holds that version
   gets no install call
+- a harden started in a checkout installs `backend/` and `gui/` below
+  `/usr/local/lib/linux-setup/` as the checkout has them, root-owned,
+  without python's byte-code caches: a module the checkout no longer has
+  (renamed or removed by an update) is removed from the installed tree, so
+  the daemon never runs beside a module of an earlier layout. `scripts/` and
+  `security/` are copied over the installed ones; nothing is removed there
 - `linux-setupd.service` (canonical unit in `security/systemd/`) installed and enabled
 
 ➡️ **See also:** [🔍 Audit & Reporting](Audit-&-Reporting.md)
