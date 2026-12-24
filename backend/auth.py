@@ -99,7 +99,11 @@ async def require_authorization(bus, action_id=ACTION_ID):
     if sender is None:
         raise DBusError(ACCESS_DENIED, "no sender context; cannot authorize")
 
-    subject = ("system-bus-name", {"name": Variant("s", sender)})
+    # The subject is the STRUCT (sa{sv}). dbus_next checks a body against its
+    # signature when it sends the message and takes a STRUCT only as a list
+    # (dbus_next 0.2.3, signature.py, _verify_struct); a tuple is refused
+    # before anything reaches polkit.
+    subject = ["system-bus-name", {"name": Variant("s", sender)}]
     try:
         reply = await bus.call(
             Message(

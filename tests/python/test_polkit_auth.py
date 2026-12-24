@@ -28,7 +28,13 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 
 
 class FakeBus:
-    """Minimal bus stub: call() returns a canned reply or raises."""
+    """Minimal bus stub: call() returns a canned reply or raises.
+
+    Each message is first marshalled with the library's own code, as
+    MessageBus.send does, so a body the library would refuse to send fails
+    here too (see "the messages as the library sends and delivers them"
+    below).
+    """
 
     def __init__(self, reply=None, error=None):
         self.reply = reply
@@ -37,6 +43,7 @@ class FakeBus:
 
     async def call(self, msg):
         self.calls.append(msg)
+        msg._marshall()
         if self.error:
             raise self.error
         return self.reply
@@ -441,7 +448,7 @@ def test_a_daemon_method_does_not_run_when_polkit_answers_with_an_error(call, mo
 # A reply reaches the caller as the library's Unmarshaller reads it
 # (aio/message_bus.py, line 401): a STRUCT as a list (read_struct), a BOOLEAN
 # as True or False (read_boolean), an ARRAY of DICT_ENTRY as a dict.
-# FakeBus above hands messages on as they are and checks nothing.
+# FakeBus above marshals every message it is given the same way.
 
 
 def delivered(message):
@@ -458,30 +465,31 @@ class LibraryBus(FakeBus):
     library's Unmarshaller would deliver it."""
 
     async def call(self, msg):
-        self.calls.append(msg)
-        msg._marshall()
-        if self.error:
-            raise self.error
-        return delivered(self.reply)
+        return delivered(await super().call(msg))
 
 
-def test_polkit_is_asked_with_a_body_the_library_refuses_to_send():
-    # PIN: the subject of CheckAuthorization is a tuple, the library refuses
-    # it before anything is sent, and the check ends as if polkit were gone.
+def test_polkit_is_asked_with_a_body_the_library_sends():
+    # The subject of CheckAuthorization, the STRUCT (sa{sv}), is a list, so
+    # the library sends the message and polkit's answer decides.
     bus = LibraryBus(reply=polkit_reply(True))
 
     async def run():
         token = auth.current_sender.set(CALLER)
         try:
-            with pytest.raises(DBusError) as exc:
-                await auth.require_authorization(bus, auth.READ_ACTION)
-            return exc.value
+            return await auth.require_authorization(bus, auth.READ_ACTION)
         finally:
             auth.current_sender.reset(token)
 
-    error = asyncio.run(run())
-    assert error.type == auth.ACCESS_DENIED
-    assert error.text == "polkit unavailable: SignatureBodyMismatchError"
+    assert asyncio.run(run()) is True
+    assert len(bus.calls) == 1
+    subject, action, details, flags, cancellation_id = bus.calls[0].body
+    assert subject == ["system-bus-name", {"name": Variant("s", CALLER)}]
+    assert (action, details, cancellation_id) == (auth.READ_ACTION, {}, "")
+
+
+def test_a_refusal_delivered_by_the_library_is_access_denied():
+    bus = LibraryBus(reply=polkit_reply(False))
+    assert asyncio.run(authorization_outcome(bus)) == "denied"
     assert len(bus.calls) == 1
 
 
