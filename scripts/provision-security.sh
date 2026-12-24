@@ -525,16 +525,23 @@ install_apt() {
 # --- firewall and remote access
 #
 # Print the TCP ports the SSH server listens on, one per line; nothing
-# when no SSH server is installed. sshd -T prints the effective
-# configuration: a "listenaddress ADDR:PORT" line per address it binds and
-# a "port N" line per Port option (sshd(8), sshd_config(5)). A
-# ListenAddress with a port of its own is not covered by Port, so the
-# listen addresses decide where sshd -T names them. When it names nothing,
-# 22 is assumed, the default of sshd_config(5).
+# when no SSH server is installed. The effective configuration
+# (sshd_effective_config, common.sh) holds a "listenaddress ADDR:PORT" line
+# per address sshd binds and a "port N" line per Port option (sshd(8),
+# sshd_config(5)). A ListenAddress with a port of its own is not covered by
+# Port, so the listen addresses decide where the configuration names them.
+# When a configuration that was read names no port, 22 is assumed, the
+# default of sshd_config(5). When sshd printed no configuration, the ports
+# are unknown: the function says so and fails, and no port is guessed.
 ssh_server_ports() {
   command -v sshd >/dev/null 2>&1 || return 0
+  if ! sshd_effective_config; then
+    # To standard error: the callers read the ports from standard output.
+    warn "The ports of the SSH server are unknown: sshd printed no configuration (${SSHD_CONFIG_ERROR:-no message}); no port is assumed" >&2
+    return 1
+  fi
   local ports
-  ports="$(sshd -T 2>/dev/null | awk '
+  ports="$(awk '
     tolower($1) == "listenaddress" {
       n = split($2, part, ":")
       if (part[n] ~ /^[0-9]+$/) { listen[part[n]] = 1; listening = 1 }
@@ -543,17 +550,18 @@ ssh_server_ports() {
     tolower($1) == "port" && $2 ~ /^[0-9]+$/ { port[$2] = 1 }
     END {
       if (listening) { for (p in listen) print p } else { for (p in port) print p }
-    }' | sort -un)" || true
+    }' <<< "$SSHD_CONFIG" | sort -un)" || true
   printf '%s\n' "${ports:-22}"
 }
 
 # Add the UFW rule for every port the SSH server listens on and leave
-# their number in UFW_SSH_RULES. Fails when a rule could not be added;
-# succeeds without a rule when there is no SSH server.
+# their number in UFW_SSH_RULES. Fails when the ports are unknown or a rule
+# could not be added; succeeds without a rule when there is no SSH server.
 UFW_SSH_RULES=0
 ufw_allow_ssh() {
-  local port
+  local port ports
   UFW_SSH_RULES=0
+  ports="$(ssh_server_ports)" || return 1
   while IFS= read -r port; do
     [[ -n "$port" ]] || continue
     if [[ "$port" == "22" ]]; then
@@ -564,7 +572,7 @@ ufw_allow_ssh() {
       ufw allow "${port}/tcp" || return 1
     fi
     UFW_SSH_RULES=$((UFW_SSH_RULES + 1))
-  done < <(ssh_server_ports)
+  done <<< "$ports"
   return 0
 }
 
@@ -842,6 +850,7 @@ EOF
     log "Installing SSH baseline drop-in"
     backup_config_if_changed /etc/ssh/sshd_config.d/00-linux-setup.conf "${CFG_DIR}/ssh/00-linux-setup.conf"
     install -C -D -m 0644 -o root -g root "${CFG_DIR}/ssh/00-linux-setup.conf" /etc/ssh/sshd_config.d/00-linux-setup.conf
+    ensure_sshd_runtime_dir
     if sshd -t; then
       systemctl reload sshd || true
     else
@@ -1257,10 +1266,12 @@ fi
 # (sshd(8)). LS_SSHD_CONFIG_D is the test seam for the drop-in directory.
 SSHD_CONFIG_D="${LS_SSHD_CONFIG_D:-/etc/ssh/sshd_config.d}"
 
-# The value of passwordauthentication that sshd -T reports, nothing when it
-# reports none.
+# The value of passwordauthentication in the effective configuration
+# (sshd_effective_config, common.sh), nothing when sshd printed none or
+# the configuration names none.
 sshd_effective_password_auth() {
-  { sshd -T 2>/dev/null || true; } | awk '$1 == "passwordauthentication" { print $2; exit }'
+  sshd_effective_config || return 0
+  awk '$1 == "passwordauthentication" { print $2; exit }' <<< "$SSHD_CONFIG"
 }
 
 # The drop-ins that set PasswordAuthentication to anything but no, one per
@@ -1319,6 +1330,9 @@ if [[ "$MODE" == "fix" && -n "$TARGET" ]]; then
       log "Fix: Disabling SSH password authentication"
       # The script runs as root here: its root check at the top ends every
       # mode but plan for any other user. So nothing goes through sudo.
+      # sshd -t needs its privilege separation directory, which the SSH
+      # service creates when it starts (ensure_sshd_runtime_dir, common.sh).
+      ensure_sshd_runtime_dir
       SSHD_BAK="$(backup_config /etc/ssh/sshd_config)"
       sed -i 's/#\?PasswordAuthentication.*/PasswordAuthentication no/' /etc/ssh/sshd_config
       if ! sshd -t; then
@@ -1349,7 +1363,10 @@ if [[ "$MODE" == "fix" && -n "$TARGET" ]]; then
       # Same order as harden: the rule for SSH first, the firewall only
       # when the rule is there, and applied only when UFW says it is active.
       # The files ufw writes are backed up first, and the backups of those
-      # it left alone are dropped at the end, as in harden.
+      # it left alone are dropped at the end, as in harden. sshd -T, which
+      # names the ports, needs its privilege separation directory
+      # (ensure_sshd_runtime_dir, common.sh).
+      ensure_sshd_runtime_dir
       backup_config_ufw_files
       if ! command -v ufw >/dev/null 2>&1; then
         json_add "fix_applied" "false"

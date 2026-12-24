@@ -12,9 +12,11 @@
 # fails, as with a configuration sshd cannot read. Each call is logged with
 # dir=yes or dir=no.
 #
-# These cases pin what harden and the fixes do today: nothing creates the
-# directory (the runs pass LS_SSHD_RUNTIME_DIR, which the scripts do not
-# read), so sshd -t fails and the port of the SSH server is taken to be 22.
+# harden and the fixes create the directory before they ask sshd
+# (ensure_sshd_runtime_dir, common.sh; the runs pass LS_SSHD_RUNTIME_DIR,
+# its test seam), so sshd -t judges the configuration and the port of the
+# SSH server comes from it. When sshd prints no configuration at all, the
+# port is unknown: UFW gets no rule and the firewall is left as it is.
 #
 # Runs as root on the disposable CI runner; skipped everywhere else,
 # because harden installs below /etc and /usr/local/lib and the SSH fix
@@ -136,21 +138,21 @@ key() {
   sudo jq -r --arg k "$1" 'if has($k) then .[$k] else "absent" end' "$RUN_JSON"
 }
 
-@test "harden: the directory stays missing, sshd -t fails and UFW allows the guessed port 22" {
+@test "harden creates the missing directory before sshd -t and allows the port the configuration names" {
   provision harden
-  [ ! -e "$RUNDIR" ]
-  [ "$(first_call '^sshd -t')" = "sshd -t dir=no" ]
-  # The drop-in was taken out again and sshd was not reloaded.
-  [ ! -e /etc/ssh/sshd_config.d/00-linux-setup.conf ]
+  [ "$(sudo stat -c '%U %G %a' "$RUNDIR")" = "root root 755" ]
+  [ "$(first_call '^sshd ')" = "sshd -t dir=yes" ]
+  # The drop-in stays and sshd was reloaded.
+  [ -e /etc/ssh/sshd_config.d/00-linux-setup.conf ]
   run grep "^systemctl reload sshd" "$CALLS"
-  [ "$status" -ne 0 ]
+  [ "$status" -eq 0 ]
   local allow enable
-  allow="$(line_of '^ufw allow OpenSSH')"
+  allow="$(line_of '^ufw allow 2222/tcp')"
   enable="$(line_of '^ufw --force enable')"
   [ -n "$allow" ]
   [ -n "$enable" ]
   [ "$allow" -lt "$enable" ]
-  run grep "^ufw allow 2222/tcp" "$CALLS"
+  run grep "^ufw allow OpenSSH" "$CALLS"
   [ "$status" -ne 0 ]
 }
 
@@ -160,51 +162,78 @@ key() {
   [ "$(sudo stat -c '%U %G %a' "$RUNDIR")" = "root root 700" ]
 }
 
-@test "the SSH fix: the directory stays missing and sshd -t fails" {
+@test "the SSH fix creates the missing directory before sshd -t" {
   printf '%s\n' "$SSHD_FIXTURE" | sudo tee /etc/ssh/sshd_config >/dev/null
   provision fix --fix ssh.password_auth_enabled
-  [ ! -e "$RUNDIR" ]
-  [ "$(first_call '^sshd -t')" = "sshd -t dir=no" ]
-  [ "$(key fix_applied)" = "false" ]
-  [ "$(key fix_error)" = "sshd validation failed" ]
-  run sudo cat /etc/ssh/sshd_config
-  [ "$output" = "$SSHD_FIXTURE" ]
+  [ "$(sudo stat -c '%U %G %a' "$RUNDIR")" = "root root 755" ]
+  [ "$(first_call '^sshd ')" = "sshd -t dir=yes" ]
+  [ "$(key fix_applied)" = "true" ]
+  [ "$(key fix_note)" = "SSH password auth disabled" ]
+  run sudo grep -x "PasswordAuthentication no" /etc/ssh/sshd_config
+  [ "$status" -eq 0 ]
 }
 
-@test "the firewall fix: the directory stays missing and UFW allows the guessed port 22" {
+@test "the firewall fix creates the missing directory and allows the port the configuration names" {
   provision fix --fix firewall.disabled
-  [ ! -e "$RUNDIR" ]
+  [ "$(sudo stat -c '%U %G %a' "$RUNDIR")" = "root root 755" ]
+  [ "$(first_call '^sshd ')" = "sshd -T dir=yes" ]
   local allow enable
-  allow="$(line_of '^ufw allow OpenSSH')"
+  allow="$(line_of '^ufw allow 2222/tcp')"
   enable="$(line_of '^ufw --force enable')"
   [ -n "$allow" ]
   [ -n "$enable" ]
   [ "$allow" -lt "$enable" ]
-  run grep "^ufw allow 2222/tcp" "$CALLS"
+  run grep "^ufw allow OpenSSH" "$CALLS"
   [ "$status" -ne 0 ]
   [ "$(key fix_applied)" = "true" ]
 }
 
-@test "harden: a configuration sshd cannot read gives port 22 and UFW is enabled" {
+@test "harden: a configuration sshd cannot read leaves the firewall as it is" {
   touch "$STUB/sshd.unreadable"
   provision harden
-  local allow enable
-  allow="$(line_of '^ufw allow OpenSSH')"
-  enable="$(line_of '^ufw --force enable')"
-  [ -n "$allow" ]
-  [ -n "$enable" ]
-  [ "$allow" -lt "$enable" ]
-  [ "$(finding firewall.ssh_rule_missing | jq 'length')" -eq 0 ]
+  [[ "$output" == *"The ports of the SSH server are unknown: sshd printed no configuration ($STUB/sshd_config: line 1: Bad configuration option: Nonsense); no port is assumed"* ]]
+  # No rule, no default policy, no enable: UFW was not touched.
+  run grep -E "^ufw (allow|default|--force enable)" "$CALLS"
+  [ "$status" -ne 0 ]
+  [ "$(finding firewall.ssh_rule_missing | jq 'length')" -eq 1 ]
 }
 
-@test "the firewall fix: a configuration sshd cannot read gives port 22 and UFW is enabled" {
+@test "the firewall fix: a configuration sshd cannot read leaves the firewall as it is" {
   touch "$STUB/sshd.unreadable"
   provision fix --fix firewall.disabled
-  local allow enable
-  allow="$(line_of '^ufw allow OpenSSH')"
-  enable="$(line_of '^ufw --force enable')"
-  [ -n "$allow" ]
-  [ -n "$enable" ]
-  [ "$allow" -lt "$enable" ]
-  [ "$(key fix_applied)" = "true" ]
+  [[ "$output" == *"The ports of the SSH server are unknown"* ]]
+  run grep -E "^ufw (allow|default|--force enable)" "$CALLS"
+  [ "$status" -ne 0 ]
+  [ "$(key fix_applied)" = "false" ]
+  [ "$(key fix_error)" = "The UFW rule for SSH could not be added, the firewall was not enabled" ]
+}
+
+# ensure_sshd_runtime_dir on its own, as root.
+ensure_dir() {
+  run sudo env PATH="$1" LS_SSHD_RUNTIME_DIR="$RUNDIR" \
+    bash -c 'source "$1" && ensure_sshd_runtime_dir' ensure "$REPO_ROOT/scripts/common.sh"
+  [ "$status" -eq 0 ]
+}
+
+@test "ensure_sshd_runtime_dir creates the directory: owner root, mode 0755" {
+  ensure_dir "$STUB:$PATH"
+  [ "$(sudo stat -c '%U %G %a' "$RUNDIR")" = "root root 755" ]
+  [[ "$output" == *"Created $RUNDIR (owner root, mode 0755)"* ]]
+}
+
+@test "ensure_sshd_runtime_dir leaves a symbolic link at the path as it is" {
+  sudo ln -s "$STUB/elsewhere" "$RUNDIR"
+  ensure_dir "$STUB:$PATH"
+  [ -L "$RUNDIR" ]
+  [ ! -e "$STUB/elsewhere" ]
+  [[ "$output" != *"Created"* ]]
+}
+
+@test "ensure_sshd_runtime_dir does nothing without an SSH server" {
+  # sshd is in /usr/sbin: this PATH holds none.
+  run env PATH=/usr/bin:/bin bash -c 'command -v sshd'
+  [ "$status" -ne 0 ]
+  ensure_dir /usr/bin:/bin
+  [ ! -e "$RUNDIR" ]
+  [[ "$output" != *"Created"* ]]
 }
