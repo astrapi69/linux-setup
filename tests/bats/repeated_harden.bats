@@ -354,20 +354,28 @@ stamp() {
   sudo stat -c '%i %y %z' "$1"
 }
 
-@test "PIN: a second harden with the weekly schedule and a mail recipient writes the timer override and security.env again, without a backup" {
+@test "a second harden with the weekly schedule and a mail recipient writes neither the timer override nor security.env again, nor their directories" {
   printf '{"timer.schedule": "weekly-sun-03:00", "mail.recipient": "admin@example.org"}\n' > "$STUB/settings.json"
   run_harden
   sudo grep -qxF 'OnCalendar=Sun *-*-* 03:00:00' "$OVERRIDE"
   sudo grep -qF 'admin@example.org' "$SEC_ENV"
-  local override_before env_before backups_before
-  override_before="$(stamp "$OVERRIDE")"
-  env_before="$(stamp "$SEC_ENV")"
+  local path before=() backups_before i=0
+  local paths=("$OVERRIDE" "${OVERRIDE%/*}" "$SEC_ENV" "${SEC_ENV%/*}")
+  for path in "${paths[@]}"; do
+    before+=("$(stamp "$path")")
+  done
   backups_before="$(sudo find "$BACKUPS" -type f | wc -l)"
+  : > "$CALLS"
   sleep 1
   run_harden
-  [ "$(stamp "$OVERRIDE")" != "$override_before" ]
-  [ "$(stamp "$SEC_ENV")" != "$env_before" ]
+  for path in "${paths[@]}"; do
+    echo "written again: $path"
+    [ "$(stamp "$path")" = "${before[$i]}" ]
+    i=$((i + 1))
+  done
   [ "$(sudo find "$BACKUPS" -type f | wc -l)" -eq "$backups_before" ]
+  # The timer is restarted only when the override changed.
+  [ "$(calls '^systemctl try-restart security-check\.timer$')" -eq 0 ]
 }
 
 @test "a harden with the weekly schedule writes an override of other content and security.env without the address, after a backup each" {

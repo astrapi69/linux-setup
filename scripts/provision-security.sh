@@ -750,15 +750,16 @@ OnCalendar=Sun *-*-* 03:00:00
 EOF
     if [[ "$(jq -r '.["timer.schedule"] // "daily-07:00"' "$SETTINGS_FILE")" == "weekly-sun-03:00" ]]; then
       log "System settings: weekly timer schedule (Sun 03:00)"
-      install -d -m 0755 /etc/systemd/system/security-check.timer.d
+      install_root_dir 0755 /etc/systemd/system/security-check.timer.d
+      # An override that holds the weekly schedule already is left as it is
+      # (issue #151). Any other is backed up first when it holds something
+      # (issue #70), then rewritten in place, so its owner and mode stay.
       if [[ ! -f /etc/systemd/system/security-check.timer.d/override.conf ]] \
         || ! cmp -s -- /etc/systemd/system/security-check.timer.d/override.conf "$TIMER_OVERRIDE_WEEKLY"; then
         TIMER_RESTART=1
+        backup_config_if_changed /etc/systemd/system/security-check.timer.d/override.conf "$TIMER_OVERRIDE_WEEKLY"
+        cat -- "$TIMER_OVERRIDE_WEEKLY" >/etc/systemd/system/security-check.timer.d/override.conf
       fi
-      # Backed up first when it holds something else (issue #70), then
-      # rewritten in place, so its owner and mode stay.
-      backup_config_if_changed /etc/systemd/system/security-check.timer.d/override.conf "$TIMER_OVERRIDE_WEEKLY"
-      cat -- "$TIMER_OVERRIDE_WEEKLY" >/etc/systemd/system/security-check.timer.d/override.conf
     elif [[ -f /etc/systemd/system/security-check.timer.d/override.conf ]] \
       && cmp -s -- /etc/systemd/system/security-check.timer.d/override.conf "$TIMER_OVERRIDE_WEEKLY"; then
       # The daily schedule is the timer's own: the override the weekly
@@ -783,7 +784,12 @@ EOF
     MAIL_RCPT_JSON="$(jq -c '.["mail.recipient"] // ""' "$SETTINGS_FILE")"
     if [[ "$MAIL_RCPT_JSON" != '""' ]]; then
       SEC_ENV="${LS_SECURITY_ENV:-/etc/linux-setup/security.env}"
-      install -d -m 0755 "$(dirname -- "$SEC_ENV")"
+      # The directory gets mode 0755 only when it is missing or has another
+      # mode; its owner stays as it is.
+      SEC_ENV_DIR="$(dirname -- "$SEC_ENV")"
+      if [[ ! -d "$SEC_ENV_DIR" || "$(stat -c '%a' -- "$SEC_ENV_DIR")" != "755" ]]; then
+        install -d -m 0755 "$SEC_ENV_DIR"
+      fi
       MAIL_RCPT="${MAIL_RCPT_JSON#\"}"
       MAIL_RCPT="${MAIL_RCPT%\"}"
       if [[ "$MAIL_RCPT_JSON" == "\"$MAIL_RCPT\"" ]] && is_mail_address "$MAIL_RCPT"; then
@@ -795,14 +801,17 @@ EOF
       fi
       # The line is set in a copy first, so that security.env is backed up
       # only when the line changes it (issue #70); the copy is
-      # then written into the file in place, so its owner and mode stay.
+      # then written into the file in place, so its owner and mode stay. A
+      # file that holds the line already is left as it is (issue #151).
       SEC_ENV_NEW="$(mktemp)"
       if [[ -f "$SEC_ENV" ]]; then
         cat -- "$SEC_ENV" >"$SEC_ENV_NEW"
       fi
       set_mail_recipient "$SEC_ENV_NEW" "$MAIL_RCPT"
-      backup_config_if_changed "$SEC_ENV" "$SEC_ENV_NEW"
-      cat -- "$SEC_ENV_NEW" >"$SEC_ENV"
+      if [[ ! -f "$SEC_ENV" ]] || ! cmp -s -- "$SEC_ENV" "$SEC_ENV_NEW"; then
+        backup_config_if_changed "$SEC_ENV" "$SEC_ENV_NEW"
+        cat -- "$SEC_ENV_NEW" >"$SEC_ENV"
+      fi
       rm -f -- "$SEC_ENV_NEW"
     fi
   fi

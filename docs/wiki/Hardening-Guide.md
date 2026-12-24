@@ -82,6 +82,7 @@ Setup steps that run only when needed:
 | `ufw --force enable` | UFW is not active (`ufw status`), or it does not start at boot (`ENABLED` in `/etc/ufw/ufw.conf` is not `yes`). ufw writes `user.rules` and `user6.rules` again whenever it starts the firewall | `LS_UFW_CONF` |
 | `ufw default <policy> <direction>` | UFW is not active, or `ufw status verbose` reports another default policy for that direction. ufw writes `/etc/default/ufw`, `after.rules` and `after6.rules` again on every call | |
 | Installing a file: config files, drop-ins, units, the timer scripts and the code trees below `/usr/local/lib/linux-setup/` | the file is missing, or its content, owner or mode differs from what harden installs | |
+| Writing a System setting that is set: the weekly schedule into the timer override, the mail recipient into `/etc/linux-setup/security.env` | the file is missing, or it holds something other than what the setting writes (for `security.env`: the file with the `CHKROOTKIT_MAIL_TO` line set) | `LS_SETTINGS_FILE`, `LS_SECURITY_ENV` |
 | The daemon's venv, and `pip install dbus-next` | the venv is missing; `dbus_next` cannot be imported from it | |
 
 A harden run says in its output whether `apt update` and
@@ -96,11 +97,9 @@ to see; the SSH baseline drop-in is the exception, installed with
 `install -C`, which leaves its content but sets owner and mode again.
 
 Still on every harden: `apt install` (it changes nothing for packages that
-are installed), the comparison of each file with what harden installs, the
-System settings that are set (the mail recipient in
-`/etc/linux-setup/security.env` and the weekly schedule in the timer
-override are written again), `sysctl --system`, the restart of the daemon
-and the renewal of the AIDE baseline at the end.
+are installed), the comparison of each file and of each System setting
+that is set with what harden writes, `sysctl --system`, the restart of the
+daemon and the renewal of the AIDE baseline at the end.
 
 Not run by harden: the scanners. Lynis and chkrootkit run in `audit`
 (`sudo bash scripts/provision-security.sh audit`, or `linux-setup audit`);
