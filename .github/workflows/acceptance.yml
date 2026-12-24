@@ -141,6 +141,7 @@ jobs:
         run: |
           bats --tap \
             tests/acceptance/18_gui.bats \
+            tests/acceptance/19_gui_authorized.bats \
             | tee "$RUNNER_TEMP/acceptance/tap/3-gui.tap"
       - name: Result table
         if: ${{ always() }}

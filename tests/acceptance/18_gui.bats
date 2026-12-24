@@ -12,7 +12,8 @@
 #   (Apply Fix, shown per finding, needs the authorized run of AC-4.14).
 # AC-4.13: the Settings dialog writes a value linux-setup config get reads.
 # AC-4.12 (consent) needs the read authorization for its preview since
-# #213, so it runs with authorization, as AC-4.14 does.
+# #213, so it runs with authorization in 19_gui_authorized.bats, as AC-4.14
+# does.
 
 setup_file() {
   load helpers
