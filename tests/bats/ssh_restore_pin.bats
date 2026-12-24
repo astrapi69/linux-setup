@@ -87,9 +87,11 @@ run_json() {
   [ "$status" -eq 0 ]
   local j
   j="$(run_json)"
-  run jq -r '.fix_applied' "$j"
+  run sudo jq -r '.fix_applied' "$j"
+  [ "$status" -eq 0 ]
   [ "$output" = "false" ]
-  run jq -r '.fix_error' "$j"
+  run sudo jq -r '.fix_error' "$j"
+  [ "$status" -eq 0 ]
   [ "$output" = "sshd validation failed" ]
 }
 

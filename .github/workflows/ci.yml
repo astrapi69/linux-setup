@@ -27,15 +27,74 @@ jobs:
           mapfile -t scripts < <(git ls-files '*.sh')
           for s in "${scripts[@]}"; do bash -n "$s"; done
 
-  bats:
-    name: bats smoke tests
+  # The bats suite takes about a quarter of an hour on one runner, and its
+  # root tests change the system they run on, so they cannot run side by
+  # side on one machine. It runs in parts instead, each on a runner of its
+  # own. The matrix only numbers the parts for their names: which files a
+  # part runs follows from its index and the number of jobs, so every file
+  # has a job whatever the list below holds.
+  bats-parts:
+    name: bats part ${{ matrix.part }} of ${{ strategy.job-total }}
     runs-on: ubuntu-latest
+    strategy:
+      # Every part reports: one red part does not cancel what the others find.
+      fail-fast: false
+      matrix:
+        part: [1, 2, 3, 4]
     steps:
       - uses: actions/checkout@v4
+        with:
+          # A pull request is checked out as its merge commit, whose first
+          # parent is the base branch: two commits are enough to list what
+          # the pull request changes.
+          fetch-depth: 2
       - name: Install bats
         run: sudo apt-get update && sudo apt-get install -y bats
+      - name: Select the bats files
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          PART_INDEX: ${{ strategy.job-index }}
+          PARTS: ${{ strategy.job-total }}
+        run: |
+          # A pull request that changes only Markdown files runs the bats
+          # files that read documentation. Every other pull request, every
+          # push to develop or main and every run started by hand runs them
+          # all, so the whole suite still runs on the merged result.
+          if [ "$EVENT_NAME" = "pull_request" ]; then
+            bash tests/select-bats-files.sh HEAD^1 HEAD > "$RUNNER_TEMP/bats-selection"
+          else
+            bash tests/select-bats-files.sh > "$RUNNER_TEMP/bats-selection"
+          fi
+          cat "$RUNNER_TEMP/bats-selection"
+          # This job's share of them.
+          bash tests/split-bats-files.sh "$((PART_INDEX + 1))" "$PARTS" \
+            < "$RUNNER_TEMP/bats-selection" > "$RUNNER_TEMP/bats-files"
+          cat "$RUNNER_TEMP/bats-files"
       - name: Run bats
-        run: bats tests/bats
+        run: |
+          mapfile -t files < "$RUNNER_TEMP/bats-files"
+          if [ "${#files[@]}" -eq 0 ]; then
+            echo "No bats file for this part: nothing to run."
+            exit 0
+          fi
+          bats "${files[@]}"
+
+  # The branch protection of develop and main requires the check of this
+  # name. It answers for all parts: it runs whatever became of them, and it
+  # is green only when every part succeeded. A part that failed, was
+  # cancelled or was skipped makes it red.
+  bats:
+    name: bats smoke tests
+    needs: bats-parts
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - name: Every part of the bats suite succeeded
+        env:
+          PARTS_RESULT: ${{ needs.bats-parts.result }}
+        run: |
+          echo "bats parts: $PARTS_RESULT"
+          [ "$PARTS_RESULT" = "success" ]
 
   python:
     name: python tests

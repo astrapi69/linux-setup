@@ -72,7 +72,11 @@ restore() {
     "/etc/ufw/user.rules|" \
     "/etc/ufw/user6.rules|" \
     "/etc/falco/falco_rules.local.yaml|" \
-    "/etc/aide/aide.conf|"; do
+    "/etc/aide/aide.conf|" \
+    "/etc/systemd/system/linux-setup-audit.timer|" \
+    "/etc/systemd/system/linux-setup-audit.service|" \
+    "/usr/bin/linux-setup-backend|" \
+    "/usr/bin/linux-setupd|"; do
     file="${entry%%|*}"
     apply="${entry#*|}"
     name="$(basename -- "$file")_2026-01-01_000000"
