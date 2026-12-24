@@ -28,7 +28,7 @@ repository root; `gui` and `backend` are packages and are imported from there.)
   summary.
 - **Output log** (monospace, read-only): shell-like output of every
   action, timestamped — the same text the commands print on a terminal.
-  For audit, harden and fix it appears while the script writes it, see
+  It appears while the script writes it, see
   [Output while a run goes on](#output-while-a-run-goes-on).
 - **Finding cards** (scrollable): severity-colored cards per finding,
   each with a **Details** toggle and, for fixable findings, **Apply Fix**.
@@ -279,8 +279,14 @@ its restart.
 
 While a call that starts a run is pending, the GUI asks the daemon once a
 second (`RunOutput`, with the byte offset up to which it has read) for
-what the run has written to its log since, and appends it to the output
-log. One answer holds at most 64 KiB, cut at the end of a line, so no
+what the run has written since, and appends it to the output log: of an
+audit, a harden or a fix what the run's log holds, of the process check,
+the AIDE check, the compliance scan, the preview and a restore what the
+script has written to its output and its error output, which the daemon
+keeps in memory for these runs (at most 256 KiB of the latest output per
+run; when a script writes more within one second the GUI misses the
+oldest lines of it, and the answer of the call carries the end of the
+output). One answer holds at most 64 KiB, cut at the end of a line, so no
 line and no character is split; when an answer is full, the GUI asks again
 at once. Terminal escape sequences (colors, cursor moves, window titles)
 are removed, and of a line that a carriage return rewrites (a progress
@@ -290,12 +296,12 @@ logged as a step (`== text` from `provision-security.sh`,
 `[YYYY-MM-DD HH:MM:SS] text` from the scripts that use `common.sh`).
 
 When the call has ended, the GUI fetches what is left, so every line of the
-run's log appears once and in order, also for a run shorter than a second.
-When the GUI could read nothing while the run went on (a daemon that does
-not know `RunOutput` yet, until it is restarted after an update, or a
-daemon that went away), it shows what the call's answer carries, as
-before: for audit, harden and fix the last 200 lines of the run's log,
-without the lines it has shown already. A harden restarts the daemon two
+run's output appears once and in order, also for a run shorter than a
+second. When the GUI could read nothing while the run went on (a daemon
+that does not know `RunOutput` yet, until it is restarted after an update,
+or a daemon that went away), it shows what the call's answer carries, as
+before: for audit, harden and fix the last 200 lines of the run's log, for
+a check or a restore its output, without the lines it has shown already. A harden restarts the daemon two
 seconds after its answer, which ends the record of the run; the GUI asks
 for the rest right after the answer, and what it cannot read any more it
 takes from the answer the same way.
@@ -311,10 +317,10 @@ gave for the action covers the action's output, which the answer of the
 action returns anyway, and a check on every poll would run into the end of
 polkit's retention time (`auth_admin_keep`) in the middle of a long run.
 
-Audit (quick and full), harden and fix, from a finding card and from
-Apply All Fixes, show their output while they run. The process check, the
-AIDE check, the compliance scan, the preview and the restore show theirs
-when they have ended.
+Every button that starts a run shows its output while it runs: audit
+(quick and full), harden, fix (from a finding card and from Apply All
+Fixes), the process check, the AIDE check, the compliance scan, the
+preview of Apply All Safe Fixes and a restore from the backup browser.
 
 > **PySide6** needs a working Qt platform plugin (xcb on X11/Wayland).
 

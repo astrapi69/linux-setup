@@ -8,7 +8,11 @@ tell whether somebody else's run is in progress. RunOutput asks polkit for
 nothing.
 
 backend/storage/runs.py reads the log (read_log_from); run_provision names
-the run's log to its caller as soon as the log exists (on_log). The
+the run's log to its caller as soon as the log exists (on_log). The process
+check, the AIDE check, the compliance scan, the preview and the restore
+write no log: their output is handed over as it arrives (services.feeding)
+into a bounded buffer in memory (runs.OutputBuffer), and the documents they
+return and their timeouts stay as they were. The
 daemon's methods are called as dbus-next calls them, without a bus, as in
 test_daemon_guards.py; the caller is set through auth.current_sender, which
 the bus sets from the message (backend/auth.py, AuthMessageBus). Every wait
@@ -17,7 +21,11 @@ has a timeout, so a wrong implementation fails instead of hanging.
 
 import asyncio
 import json
+import os
+import pathlib
+import subprocess
 import threading
+import time
 from types import SimpleNamespace
 
 import pytest
@@ -523,3 +531,284 @@ def test_run_output_answers_when_every_authorization_is_refused(monkeypatch):
 
 def test_a_call_without_a_sender_gets_no_run(svc):
     assert json.loads(svc.RunOutput.__wrapped__(svc, 0)) == NO_RUN
+
+
+# --- the output of a run without a log, kept in memory (runs.OutputBuffer) -----
+
+def _buffer(*pieces, limit=None):
+    buffer = run_files.OutputBuffer() if limit is None else run_files.OutputBuffer(limit)
+    for piece in pieces:
+        buffer.write(piece)
+    return buffer
+
+
+def _read_buffer(buffer, ended=True):
+    """Every piece read_from returns from offset 0 on, and the last offset."""
+    pieces, offset = [], 0
+    for _ in range(1000):
+        text, after = buffer.read_from(offset, ended=ended)
+        if not text:
+            return pieces, offset
+        assert after > offset
+        pieces.append(text)
+        offset = after
+    raise AssertionError("read_from did not reach the end of the output")
+
+
+def test_the_buffer_is_read_from_the_offset_on():
+    buffer = _buffer(b"one\n", b"tw")
+    assert buffer.read_from(0) == ("one\n", 4)
+    assert buffer.read_from(4) == ("", 4)
+    # Once the run has ended its output is complete: the last line comes too.
+    assert buffer.read_from(4, ended=True) == ("tw", 6)
+    buffer.write(b"o\n")
+    assert buffer.read_from(4) == ("two\n", 8)
+
+
+def test_one_read_of_the_buffer_returns_at_most_the_bound_and_ends_at_a_line_end():
+    data = b"".join(b"line %05d %s\n" % (i, b"x" * 80) for i in range(3000))
+    buffer = _buffer(*[data[i:i + 1000] for i in range(0, len(data), 1000)],
+                     limit=2 * len(data))
+    for ended in (False, True):
+        pieces, offset = _read_buffer(buffer, ended=ended)
+        assert len(pieces) > 3
+        assert all(len(p.encode("utf-8")) <= run_files.LOG_PIECE_BYTES for p in pieces)
+        assert all(p.endswith("\n") for p in pieces)
+        assert "".join(pieces).encode("utf-8") == data
+        assert offset == len(data)
+
+
+def test_the_buffer_keeps_at_most_its_bound_and_drops_whole_lines_first():
+    assert run_files.OUTPUT_KEPT_BYTES == 256 * 1024
+    line_length = 91
+    data = b"".join(b"line %05d %s\n" % (i, b"x" * 79) for i in range(4000))
+    assert len(data) == 4000 * line_length > run_files.OUTPUT_KEPT_BYTES
+    buffer = _buffer(*[data[i:i + 4096] for i in range(0, len(data), 4096)])
+    pieces, offset = _read_buffer(buffer)
+    kept = "".join(pieces).encode("utf-8")
+    # The offsets count every byte the run wrote, also those dropped.
+    assert offset == len(data)
+    assert data.endswith(kept)
+    assert run_files.OUTPUT_KEPT_BYTES - line_length < len(kept) <= run_files.OUTPUT_KEPT_BYTES
+    assert kept.startswith(b"line ")
+    # A caller that has read less than what was dropped goes on at the first line kept.
+    assert buffer.read_from(0)[0].startswith("line ")
+
+
+def test_a_line_longer_than_the_buffer_is_cut_between_two_characters():
+    buffer = _buffer("a".encode("utf-8"), ("ä" * 20).encode("utf-8"), limit=11)
+    pieces, offset = _read_buffer(buffer)
+    text = "".join(pieces)
+    assert offset == 41
+    assert text and set(text) == {"ä"}
+    assert len(text.encode("utf-8")) <= 11
+
+
+def test_bytes_in_the_buffer_that_are_no_utf8_are_replaced():
+    buffer = _buffer(b"ok \xff\xfe end\n")
+    assert buffer.read_from(0) == ("ok \ufffd\ufffd end\n", 12)
+
+
+def test_an_offset_beyond_the_end_of_the_buffer_gives_no_text():
+    buffer = _buffer(b"one\n")
+    assert buffer.read_from(100) == ("", 100)
+    assert buffer.read_from(2**64 - 1) == ("", 2**64 - 1)
+    assert run_files.OutputBuffer().read_from(0) == ("", 0)
+
+
+# --- the checks hand their output over while they run (backend/services.py) ----
+
+# What each function of the services runs: its script below scripts/ and how
+# it is called. The documents they return and their timeouts stay as they were.
+CHECKS = {
+    "plan": ("provision-security.sh", lambda: backend.run_plan("desktop"), 120),
+    "process-check": ("verify-processes.sh", lambda: backend.run_process_check(), 120),
+    "aide-check": ("check-aide.sh", lambda: backend.run_aide_check(), 600),
+    "compliance-scan": ("compliance-scan.sh", lambda: backend.run_compliance_scan("cis"), 600),
+    "restore": ("rollback.sh", lambda: backend.restore_backup("sshd_config.bak", "/etc/ssh/sshd_config"), 120),
+}
+
+REPORT_JSON = '{"mode": "plan", "profile": "desktop", "actions": [], "findings": []}'
+
+# A stand-in for each script: it writes its report where the services ask for
+# it (after --json-out, or LS_PLAN_OUT for the plan) and then runs BODY.
+CHECK_SCRIPT = """#!/bin/bash
+out="${LS_PLAN_OUT:-}"
+while [ $# -gt 0 ]; do
+  if [ "$1" = --json-out ]; then out="$2"; fi
+  shift
+done
+if [ -n "$out" ]; then printf '%s\\n' 'REPORT' > "$out"; fi
+BODY
+"""
+
+
+def _check_scripts(monkeypatch, tmp_path, body):
+    """Every script of CHECKS below tmp_path/scripts runs body; the services find them there."""
+    scripts = tmp_path / "scripts"
+    scripts.mkdir(exist_ok=True)
+    for script, _, _ in CHECKS.values():
+        (scripts / script).write_text(
+            CHECK_SCRIPT.replace("REPORT", REPORT_JSON).replace("BODY", body), encoding="utf-8")
+    monkeypatch.setattr(backend, "__file__", str(tmp_path / "backend" / "services.py"))
+
+
+def _fed(call):
+    """Call call() with the output handed to a list; return (its result, the bytes handed over)."""
+    got = []
+    return backend.feeding(got.append, call), got
+
+
+@pytest.mark.parametrize("name", sorted(CHECKS))
+@pytest.mark.parametrize("body", [
+    "printf 'one\\r\\n'\nprintf 'two\\rthree \\303\\244\\n'\nprintf 'warning\\n' >&2\nexit 0",
+    "printf 'one\\n'\nprintf 'failed\\n' >&2\nexit 3",
+    "printf 'bad \\377 byte\\n'\nexit 0",
+    "printf 'no newline at the end'\nexit 0",
+], ids=["newlines-and-stderr", "failure", "no-utf8", "unfinished-line"])
+def test_a_check_returns_the_same_document_when_its_output_is_handed_over(
+        monkeypatch, tmp_path, name, body):
+    _check_scripts(monkeypatch, tmp_path, body)
+    _, call, _ = CHECKS[name]
+    before = call()
+    after, got = _fed(call)
+    assert after == before
+
+
+def test_a_check_hands_over_stdout_and_stderr_as_they_are(monkeypatch, tmp_path):
+    _check_scripts(monkeypatch, tmp_path,
+                   "printf 'one\\r\\n'\nprintf 'warning\\n' >&2\nprintf 'two \\377\\n'")
+    _, got = _fed(CHECKS["process-check"][1])
+    handed = b"".join(got)
+    assert sorted(handed.split(b"\n")) == sorted(b"one\r\nwarning\ntwo \xff\n".split(b"\n"))
+
+
+@pytest.mark.parametrize("name", sorted(CHECKS))
+def test_a_check_hands_its_output_over_while_it_runs(monkeypatch, tmp_path, name):
+    gate = tmp_path / "gate"
+    _check_scripts(monkeypatch, tmp_path, (
+        "printf 'first\\n'\n"
+        f"i=0; while [ ! -e '{gate}' ] && [ \"$i\" -lt 200 ]; do sleep 0.05; i=$((i + 1)); done\n"
+        "printf 'second\\n'"))
+    _, call, _ = CHECKS[name]
+    got = []
+    first_seen = threading.Event()
+
+    def sink(data):
+        got.append(data)
+        if b"first\n" in b"".join(got):
+            first_seen.set()
+
+    result = {}
+    worker = threading.Thread(target=lambda: result.update(doc=backend.feeding(sink, call)))
+    worker.start()
+    try:
+        assert first_seen.wait(WAIT), "the first line did not arrive while the check ran"
+        assert worker.is_alive()
+        assert b"second" not in b"".join(got)
+    finally:
+        gate.touch()
+        worker.join(WAIT)
+    assert not worker.is_alive()
+    assert b"".join(got) == b"first\nsecond\n"
+    doc = result["doc"]
+    if name == "plan":
+        assert doc == json.loads(REPORT_JSON)
+    else:
+        assert doc["output"] == "first\nsecond\n"
+
+
+def test_without_a_sink_the_checks_call_subprocess_run_as_before(monkeypatch, tmp_path):
+    _check_scripts(monkeypatch, tmp_path, "exit 0")
+    seen = {}
+
+    def fake_run(cmd, **kwargs):
+        seen[pathlib.Path(cmd[1]).name] = kwargs
+        raise RuntimeError("stop")
+
+    monkeypatch.setattr(backend.subprocess, "run", fake_run)
+    for name, (script, call, timeout) in CHECKS.items():
+        call()
+        kwargs = dict(seen[script])
+        if name == "plan":
+            assert kwargs.pop("env")["LS_PLAN_OUT"]
+        assert kwargs == {"capture_output": True, "text": True, "timeout": timeout}, name
+
+
+def test_with_a_sink_the_checks_keep_their_timeouts(monkeypatch, tmp_path):
+    _check_scripts(monkeypatch, tmp_path, "exit 0")
+    seen = {}
+
+    def fake_feeding_run(cmd, timeout, sink, **kwargs):
+        seen[pathlib.Path(cmd[1]).name] = timeout
+        raise RuntimeError("stop")
+
+    monkeypatch.setattr(backend, "_run_feeding", fake_feeding_run)
+    for name, (script, call, timeout) in CHECKS.items():
+        backend.feeding(lambda data: None, call)
+        assert seen[script] == timeout, name
+
+
+def test_a_check_that_runs_out_of_time_is_ended_as_subprocess_run_ends_it():
+    cmd = ["bash", "-c", "echo $$; exec sleep 30"]
+    got = []
+    start = time.monotonic()
+    with pytest.raises(subprocess.TimeoutExpired) as raised:
+        backend.feeding(got.append, lambda: backend._capture(cmd, timeout=1.0))
+    assert time.monotonic() - start < WAIT
+    assert str(raised.value) == str(subprocess.TimeoutExpired(cmd, 1.0))
+    pid = int(b"".join(got).split()[0])
+    # Killed and reaped: no process of that id is left.
+    with pytest.raises(ProcessLookupError):
+        os.kill(pid, 0)
+
+
+# --- the daemon keeps a record of the checks, the preview and the restore -------
+
+DAEMON_CHECKS = [
+    pytest.param("ProcessCheck", (), "process-check", id="process-check"),
+    pytest.param("AideCheck", (), "aide-check", id="aide-check"),
+    pytest.param("ComplianceScan", ("cis",), "compliance-scan", id="compliance-scan"),
+    pytest.param("Preview", ("desktop",), "preview", id="preview"),
+    pytest.param("RestoreBackup", ("sshd_config.bak", "/etc/ssh/sshd_config"), "restore",
+                 id="restore"),
+]
+
+
+@pytest.mark.parametrize("method, args, action", DAEMON_CHECKS)
+def test_the_caller_reads_the_output_of_a_check_while_it_runs(
+        monkeypatch, tmp_path, asked, method, args, action):
+    gate = tmp_path / "gate"
+    _check_scripts(monkeypatch, tmp_path, (
+        "printf '== piece one\\n'\n"
+        f"i=0; while [ ! -e '{gate}' ] && [ \"$i\" -lt 200 ]; do sleep 0.05; i=$((i + 1)); done\n"
+        "printf '== piece two\\n'"))
+    svc = linux_setupd.LinuxSetupService(bus=None)
+
+    async def run():
+        call = asyncio.ensure_future(getattr(svc, method).__wrapped__(svc, *args))
+        try:
+            first = await _until(svc, lambda doc: "piece one" in doc["text"])
+            other = _output(svc, 0, caller=OTHER)
+        finally:
+            gate.touch()
+        reply = json.loads(await asyncio.wait_for(call, WAIT))
+        second = _output(svc, first["offset"])
+        return first, other, reply, second
+
+    first, other, reply, second = as_caller(run)
+    assert first["running"] is True
+    assert first["action"] == action
+    assert first["text"] == "== piece one\n"
+    assert other == NO_RUN
+    assert second["run"] == first["run"]
+    assert second["running"] is False
+    assert second["text"] == "== piece two\n"
+    assert second["offset"] == len(b"== piece one\n== piece two\n")
+    output = "== piece one\n== piece two\n"
+    if method == "Preview":
+        assert reply == json.loads(REPORT_JSON)
+    elif method == "RestoreBackup":
+        assert reply == {"ok": True, "returncode": 0, "output": output}
+    else:
+        assert reply["output"] == output
