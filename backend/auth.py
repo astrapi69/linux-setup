@@ -2,9 +2,11 @@
 """Polkit authorization for the linux-setup D-Bus daemon (issue #62).
 
 Two actions, declared in packaging/polkit/org.astrapi.linux-setup.policy
-(the decision of 2026-12-24). Every method of the daemon but Version asks
-for one of them before it does anything; which one is the table
-linux_setupd.AUTHORIZATION:
+(the decision of 2026-12-24). Every method of the daemon but Version and
+RunOutput asks for one of them before it does anything; which one is the
+table linux_setupd.AUTHORIZATION. RunOutput (issue #221) answers only the
+caller of a run with that run's output, which the caller's authorization
+for the run covers:
 
 - READ_ACTION, org.astrapi.linux-setup.read: the methods that read the
   state or run an audit or a check, Preview among them (it computes the plan

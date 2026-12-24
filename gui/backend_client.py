@@ -100,3 +100,23 @@ class BackendClient:
     async def set_settings(self, key: str, value):
         reply = await self.iface.call_set_settings(key, json.dumps(value), flags=CLICK)
         return json.loads(reply)
+
+    async def run_output(self, offset=0):
+        """What this connection's latest run has written from the byte offset
+        on (the daemon's RunOutput, issue #221). A poll nobody clicked: it
+        carries no flag, and the daemon asks polkit for nothing here."""
+        reply = await self.iface.call_run_output(offset, flags=NO_PROMPT)
+        return json.loads(reply)
+
+    def user_settings(self):
+        """The user settings as their file holds them now (issue #88).
+
+        Read anew at each call, so a change saved in Settings counts from
+        the next action on. No D-Bus call: the user settings are the user's
+        own file. None when they cannot be read; the callers then keep to
+        each setting's default.
+        """
+        try:
+            return user_store().as_dict()
+        except Exception:
+            return None

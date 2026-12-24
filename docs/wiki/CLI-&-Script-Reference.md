@@ -27,7 +27,7 @@ the D-Bus daemon, and need root.
 | `check-aide.sh` | AIDE check → findings JSON |
 | `compliance-scan.sh` | oscap eval → findings JSON (`--parse-only` for existing results) |
 | `rollback.sh` | `--list` / `--restore` (sshd validated before reload) |
-| `install-security.sh` / `install-security-timer.sh` | Stack / canonical timer installers |
+| `install-security-timer.sh` | The daily check alone (`make install-timer`); `harden` installs it too |
 | `install-falco.sh`, `install-aide.sh`, `install-openscap.sh`, `install-usbguard.sh` | Component installers (openscap/usbguard opt-in) |
 | `linux-setup-ui.sh` | TUI menu |
 
@@ -47,6 +47,9 @@ out. `harden` provisions and runs no scanner; a repeated harden skips the
 setup steps whose effect is still fresh, see
 [What harden skips, and what always runs fresh](Hardening-Guide.md#what-harden-skips-and-what-always-runs-fresh).
 `fix` applies only the targeted fix.
+
+`harden` is the one way linux-setup installs its security stack:
+`make harden`, `make install-stack` and the TUI's install entry run it.
 
 ## JSON outputs
 
@@ -94,9 +97,9 @@ Which interface reaches which capability (a dash: not offered there):
 
 | Capability | CLI (`linux-setup …`) | GUI | TUI |
 |------------|----------------------|-----|-----|
-| Audit | `audit [--quick]` | Run Full Audit, Run Quick Audit (`--quick`) | verify (the baseline verification only, no Lynis or chkrootkit) |
-| Preview / plan | `plan [--json]` | shown before Apply | — (read-only, CLI) |
-| Harden | `harden [--yes]` | Apply All Safe Fixes (consent) | install runs `install-security.sh`, a smaller stack (no sysctl or SSH baseline, no AIDE, no daemon) |
+| Audit | `audit [--quick]` | Run Full Audit, Run Quick Audit (`--quick`) | audit, audit-quick (`--quick`): after a yes/no, `provision-security.sh audit` as root through sudo with the profile picked under plan; output on the terminal while it runs, then a box with how it ended and one with where the report is. verify: the baseline verification only, no Lynis or chkrootkit |
+| Preview / plan | `plan [--json]` | shown before Apply | plan: the CLI's `plan` for the profile picked there (desktop, server or minimal), in a box that scrolls, without root |
+| Harden | `harden [--yes]` | Apply All Safe Fixes (consent) | install: the preview of the profile picked under plan (desktop until then), then a yes/no, then `provision-security.sh harden --profile P` as root through sudo; a preview that failed asks nothing and runs nothing; output on the terminal while it runs, then a box with how it ended |
 | Targeted fix | `fix <id> [--yes]` | Apply Fix per finding (consent) | none; apply installs the missing packages and enables and starts the stopped services that the verification JSON names |
 | Process check | `processes [--json]` | Check Processes | processes |
 | AIDE check | via `check-aide.sh` | AIDE Check | — (weekly timer) |

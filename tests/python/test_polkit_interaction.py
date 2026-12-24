@@ -198,8 +198,9 @@ def _client_calls():
             if not name.startswith("_") and name != "connect"}
 
 
-# The client's calls nobody clicked, with the daemon method each one calls.
-REFRESH_CALLS = {"refresh_latest": "call_get_latest"}
+# The client's calls nobody clicked, with the daemon method each one calls:
+# the refresh on a timer, and the poll for a run's output (issue #221).
+REFRESH_CALLS = {"refresh_latest": "call_get_latest", "run_output": "call_run_output"}
 
 
 def test_every_call_of_the_client_is_in_the_list():

@@ -55,6 +55,12 @@
         <arg direction="in" name="value_json" type="s"/>
         <arg direction="out" name="json" type="s"/>
     </method>
+    <!-- What the caller's latest run has written from the byte offset on
+         (issue #221); answers only the connection that started the run. -->
+    <method name="RunOutput">
+        <arg direction="in" name="offset" type="t"/>
+        <arg direction="out" name="json" type="s"/>
+    </method>
     <signal name="RunCompleted">
         <arg name="kind" type="s"/>
         <arg name="ts" type="s"/>

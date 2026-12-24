@@ -8,14 +8,102 @@ applies a system setting to the live system. The daemon and the CLI call
 these functions; the scripts do the work.
 """
 
-import datetime, json, os, pathlib, pwd, subprocess, tempfile
+import contextvars, datetime, json, os, pathlib, pwd, selectors, subprocess, tempfile, time
 
 from .core.texts import format_run_report
-from .storage import reports, runs, state
-from .validation.names import check_profile_name
+from .storage import files, reports, runs, state
+from .validation.names import backup_targets, check_profile_name, is_backup_name
 from .validation.settings import MAIL_ADDRESS_ERROR, is_mail_address
 
 FIX_NOT_REPORTED = "the script did not report the fix as applied"
+
+# Where the output of a script that a function below captures goes while the
+# script runs (issue #221): the daemon sets it through feeding, to the write
+# of the record its method RunOutput reads. Unset (the CLI and every other
+# caller) the output is only captured, with subprocess.run, as before.
+_output_sink = contextvars.ContextVar("output_sink", default=None)
+
+
+def feeding(sink, fn, *args, **kwargs):
+    """Call fn(*args, **kwargs) and hand the output of the scripts it runs to
+    sink, a piece of bytes at a time as it arrives (issue #221).
+
+    For the functions that capture a script's output: run_plan,
+    run_process_check, run_aide_check, run_compliance_scan and
+    restore_backup. What they return, and their timeouts, stay the same as
+    without it.
+    """
+    token = _output_sink.set(sink)
+    try:
+        return fn(*args, **kwargs)
+    finally:
+        _output_sink.reset(token)
+
+
+def _capture(cmd, timeout, **kwargs):
+    """subprocess.run(cmd, capture_output=True, text=True, timeout=timeout,
+    **kwargs); with a sink set by feeding, the output also goes to the sink
+    while the script runs."""
+    sink = _output_sink.get()
+    if sink is None:
+        return subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, **kwargs)
+    return _run_feeding(cmd, timeout, sink, **kwargs)
+
+
+def _run_feeding(cmd, timeout, sink, **kwargs):
+    """What subprocess.run(cmd, capture_output=True, text=True,
+    timeout=timeout, **kwargs) returns and raises, with each piece of stdout
+    and stderr also handed to sink as it arrives (issue #221).
+
+    The loop is the one subprocess.run runs on POSIX (Popen._communicate,
+    Python 3.12): both pipes are read through a selector, at most 32 KiB at
+    a time, until both are closed, then the script's end is waited for, all
+    within the timeout. The bytes are decoded with the encoding and the
+    errors of Popen's text mode, and their newlines translated, as
+    communicate does. When the time is up, the script is killed and waited
+    for, and TimeoutExpired raised, as subprocess.run does.
+    """
+    endtime = time.monotonic() + timeout
+    with subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                          text=True, **kwargs) as proc:
+        try:
+            out, err = _pump(proc, endtime, timeout, sink)
+            proc.wait(timeout=max(0.0, endtime - time.monotonic()))
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.wait()
+            raise
+        except BaseException:
+            proc.kill()
+            raise
+        stdout = _translated(out, proc.stdout)
+        stderr = _translated(err, proc.stderr)
+    return subprocess.CompletedProcess(proc.args, proc.returncode, stdout, stderr)
+
+
+def _pump(proc, endtime, timeout, sink):
+    """Read both pipes of proc until they are closed; return (stdout, stderr) as bytes."""
+    pieces = {proc.stdout: [], proc.stderr: []}
+    with selectors.DefaultSelector() as selector:
+        for stream in pieces:
+            selector.register(stream, selectors.EVENT_READ)
+        while selector.get_map():
+            left = endtime - time.monotonic()
+            if left <= 0:
+                raise subprocess.TimeoutExpired(proc.args, timeout)
+            for key, _ in selector.select(left):
+                data = os.read(key.fd, 32768)
+                if not data:
+                    selector.unregister(key.fileobj)
+                    continue
+                pieces[key.fileobj].append(data)
+                sink(data)
+    return b"".join(pieces[proc.stdout]), b"".join(pieces[proc.stderr])
+
+
+def _translated(data, stream):
+    """data as text, as Popen.communicate gives it for the text-mode stream."""
+    return data.decode(stream.encoding, stream.errors).replace("\r\n", "\n").replace("\r", "\n")
 
 
 def _ts():
@@ -56,10 +144,7 @@ def run_plan(profile: str = "desktop"):
     env = os.environ.copy()
     env["LS_PLAN_OUT"] = plan_path
     try:
-        proc = subprocess.run(
-            ["bash", str(script), "plan", "--profile", profile],
-            env=env, capture_output=True, text=True, timeout=120,
-        )
+        proc = _capture(["bash", str(script), "plan", "--profile", profile], 120, env=env)
         if proc.returncode != 0:
             return {
                 "error": f"plan failed (rc={proc.returncode})",
@@ -95,7 +180,7 @@ def run_process_check():
         cmd += ["--allowlist", str(allowlist)]
     proc = None
     try:
-        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=120)
+        proc = _capture(cmd, 120)
         with open(report_path, encoding="utf-8") as f:
             doc = json.load(f)
         doc["output"] = (proc.stdout or "")[-20000:]
@@ -130,7 +215,7 @@ def _run_report_script(script_name, extra_args=()):
     cmd = ["bash", str(script), "--json-out", report_path, *extra_args]
     proc = None
     try:
-        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=600)
+        proc = _capture(cmd, 600)
         with open(report_path, encoding="utf-8") as f:
             doc = json.load(f)
         doc["output"] = (proc.stdout or "")[-20000:]
@@ -164,16 +249,37 @@ def run_compliance_scan(profile="cis"):
     return _run_report_script("compliance-scan.sh", ["--profile", profile])
 
 
+def _backed_up_files():
+    """BACKED_UP_FILES of scripts/common.sh: the files rollback.sh
+    restores, read from the script, the one place that lists them."""
+    common = pathlib.Path(__file__).resolve().parents[1] / "scripts" / "common.sh"
+    proc = subprocess.run(
+        ["bash", "-c", 'source "$1" && printf "%s\\n" "${BACKED_UP_FILES[@]}"', "_", str(common)],
+        capture_output=True, text=True, timeout=60, check=True,
+    )
+    return [line for line in proc.stdout.splitlines() if line]
+
+
 def list_backups():
-    """List config backups (issue #78)."""
+    """List config backups (issue #78).
+
+    "backups": the names rollback.sh --list prints; a line that is no
+    backup name, such as the script's message when there is no backup
+    directory yet, is left out. "targets": for each backup of a file that
+    rollback.sh restores, that file (backup_targets over BACKED_UP_FILES);
+    a backup of no listed file has no entry. The GUI restores a backup onto
+    its target and holds no list of its own.
+    """
     repo = pathlib.Path(__file__).resolve().parents[1]
     script = repo / "scripts" / "rollback.sh"
     try:
+        restorable = _backed_up_files()
         proc = subprocess.run(
             ["bash", str(script), "--list"], capture_output=True, text=True, timeout=60
         )
-        lines = [l for l in proc.stdout.splitlines() if l.strip()]
-        return {"backups": lines, "ok": proc.returncode == 0}
+        names = [l for l in proc.stdout.splitlines() if l.strip() and is_backup_name(l)]
+        return {"backups": names, "ok": proc.returncode == 0,
+                "targets": backup_targets(names, restorable)}
     except Exception as e:
         return {"error": str(e), "backups": []}
 
@@ -188,10 +294,7 @@ def restore_backup(backup, target):
     repo = pathlib.Path(__file__).resolve().parents[1]
     script = repo / "scripts" / "rollback.sh"
     try:
-        proc = subprocess.run(
-            ["bash", str(script), "--restore", backup, target],
-            capture_output=True, text=True, timeout=120,
-        )
+        proc = _capture(["bash", str(script), "--restore", backup, target], 120)
         return {
             "ok": proc.returncode == 0,
             "returncode": proc.returncode,
@@ -201,20 +304,73 @@ def restore_backup(backup, target):
         return {"ok": False, "error": str(e)}
 
 
+def setting_file(key):
+    """The file apply_system_setting rewrites for the setting key, or None.
+
+    Each one is in BACKED_UP_FILES (scripts/common.sh), so that rollback.sh
+    restores the backup a change takes. Path seams (env):
+    LS_APT_PERIODIC_FILE, LS_SECURITY_ENV, LS_TIMER_OVERRIDE_DIR.
+    """
+    if key == "updates.auto":
+        return os.environ.get("LS_APT_PERIODIC_FILE", "/etc/apt/apt.conf.d/20auto-upgrades")
+    if key == "mail.recipient":
+        return os.environ.get("LS_SECURITY_ENV", "/etc/linux-setup/security.env")
+    if key == "timer.schedule":
+        directory = os.environ.get("LS_TIMER_OVERRIDE_DIR", "/etc/systemd/system/security-check.timer.d")
+        return os.path.join(directory, "override.conf")
+    return None
+
+
+def _back_up(path, new_text):
+    """Back up the file at path before a setting replaces it with new_text,
+    or removes it (new_text None), by the scripts' own rule.
+
+    The shell functions of scripts/common.sh run, so a backup gets the name,
+    place and mode of one the scripts take, and the rule is stated once:
+    backup_config_if_changed (a backup when the file exists and new_text
+    differs from it; its step without the hand-over to sudo, since this
+    process writes the file itself) and, before a removal, backup_config.
+    A backup that fails raises OSError, and the caller writes nothing.
+    """
+    if not os.path.isfile(path):
+        return
+    if new_text is None:
+        command = 'source "$1" && backup_config "$2" >/dev/null'
+        stdin = None
+    else:
+        command = 'source "$1" && backup_config_if_changed_as_root "$2" /dev/stdin'
+        stdin = new_text.encode("utf-8")
+    common = pathlib.Path(__file__).resolve().parents[1] / "scripts" / "common.sh"
+    proc = subprocess.run(["bash", "-c", command, "_", str(common), path],
+                          input=stdin, capture_output=True, timeout=60)
+    if proc.returncode != 0:
+        reason = proc.stderr.decode("utf-8", errors="replace").strip()[-300:]
+        raise OSError(f"no backup of {path} could be taken, so it is left as it was: {reason}")
+
+
+def _replace(path, text):
+    """Put text at path after a backup of the file there (_back_up): whole
+    (write_whole), with the owner and mode the file had; a new file gets
+    them as open() gave them before."""
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    _back_up(path, text)
+    files.write_whole(path, text, keep_owner_and_mode=True)
+
+
 def apply_system_setting(key, value):
     """Apply a system-level setting to the live system (issue #109).
 
-    Path seams (env): LS_APT_PERIODIC_FILE, LS_SECURITY_ENV,
-    LS_TIMER_OVERRIDE_DIR. process.allowlist / listeners.expected are
-    consumed directly by verify-processes.sh from the settings store.
+    The file a setting rewrites (setting_file) is backed up first when it
+    exists and its content changes, as the scripts back up a file
+    (decision E5), and is then replaced whole. process.allowlist /
+    listeners.expected are consumed directly by verify-processes.sh from
+    the settings store.
     """
+    path = setting_file(key)
     if key == "updates.auto":
-        path = os.environ.get("LS_APT_PERIODIC_FILE", "/etc/apt/apt.conf.d/20auto-upgrades")
         v = "1" if value else "0"
-        os.makedirs(os.path.dirname(path), exist_ok=True)
-        with open(path, "w", encoding="utf-8") as f:
-            f.write(f'APT::Periodic::Update-Package-Lists "{v}";\n')
-            f.write(f'APT::Periodic::Unattended-Upgrade "{v}";\n')
+        _replace(path, f'APT::Periodic::Update-Package-Lists "{v}";\n'
+                       f'APT::Periodic::Unattended-Upgrade "{v}";\n')
     elif key == "mail.recipient":
         # security.env is sourced by root shells (etc/cron.daily/chkrootkit.sh):
         # only an empty value or one address is written, so the line is plain
@@ -222,8 +378,6 @@ def apply_system_setting(key, value):
         # scripts/common.sh writes.
         if value != "" and not is_mail_address(value):
             raise ValueError(f"mail.recipient {MAIL_ADDRESS_ERROR}")
-        path = os.environ.get("LS_SECURITY_ENV", "/etc/linux-setup/security.env")
-        os.makedirs(os.path.dirname(path), exist_ok=True)
         lines = []
         if os.path.exists(path):
             with open(path, encoding="utf-8") as f:
@@ -237,18 +391,14 @@ def apply_system_setting(key, value):
                 out.append(line)
         if not found:
             out.append(f'CHKROOTKIT_MAIL_TO="{value}"')
-        with open(path, "w", encoding="utf-8") as f:
-            f.write("\n".join(out) + "\n")
+        _replace(path, "\n".join(out) + "\n")
     elif key == "timer.schedule":
-        d = os.environ.get("LS_TIMER_OVERRIDE_DIR", "/etc/systemd/system/security-check.timer.d")
-        override = os.path.join(d, "override.conf")
         if value == "weekly-sun-03:00":
-            os.makedirs(d, exist_ok=True)
-            with open(override, "w", encoding="utf-8") as f:
-                f.write("[Timer]\nOnCalendar=\nOnCalendar=Sun *-*-* 03:00:00\n")
+            _replace(path, "[Timer]\nOnCalendar=\nOnCalendar=Sun *-*-* 03:00:00\n")
         else:
+            _back_up(path, None)
             try:
-                os.unlink(override)
+                os.unlink(path)
             except OSError:
                 pass
         try:
@@ -259,7 +409,8 @@ def apply_system_setting(key, value):
     # process.allowlist / listeners.expected: read live by verify-processes.sh
 
 
-def run_provision(mode: str, profile: str = "", quick: bool=False, extra_env=None):
+def run_provision(mode: str, profile: str = "", quick: bool=False, extra_env=None,
+                  on_log=None):
     """
     Calls scripts/provision-security.sh with proper flags.
     Returns (ok, meta_dict)
@@ -267,6 +418,11 @@ def run_provision(mode: str, profile: str = "", quick: bool=False, extra_env=Non
     In fix mode `profile` is the fix id. In every other mode it is a
     profile name, or "" for the script's default; anything else raises
     ValueError before anything runs (check_profile_name).
+
+    on_log, when given, is called with the path of the run's log once the
+    log exists and before the script starts, so that the caller can read
+    the output while the script writes it (the daemon's RunOutput, issue
+    #221). It is called in the thread run_provision runs in.
     """
     if mode != "fix" and profile:
         check_profile_name(profile)
@@ -305,6 +461,8 @@ def run_provision(mode: str, profile: str = "", quick: bool=False, extra_env=Non
     log_file = lf.name
     env["LS_RUN_STAMP"] = stamp
     with lf:
+        if on_log is not None:
+            on_log(log_file)
         proc = subprocess.run(cmd, stdout=lf, stderr=subprocess.STDOUT, env=env,
                               timeout=int(os.environ.get("LS_PROVISION_TIMEOUT", "1800")))
 
