@@ -9,12 +9,14 @@ with an entry of the TUI's main menu, so that the criterion cannot slip
 again unseen.
 """
 
+import ast
 import re
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 PAGE = REPO_ROOT / "docs" / "wiki" / "CLI-&-Script-Reference.md"
 TUI = REPO_ROOT / "scripts" / "linux-setup-ui.sh"
+CLI = REPO_ROOT / "backend" / "linux_setup_cli.py"
 
 # The capabilities of the matrix (issue #78).
 CAPABILITIES = [
@@ -61,6 +63,33 @@ def main_menu_entries():
     block = re.search(r'--menu "Select an action:".*?3>&1 1>&2 2>&3', text, re.S)
     assert block, "no main menu in scripts/linux-setup-ui.sh"
     return set(re.findall(r'^\s+"([a-z][a-z-]*)"\s+"', block.group(0), re.M))
+
+
+def cli_subcommands():
+    """The subcommands of the CLI's parser: the names of its add_parser
+    calls, read from the source without importing it."""
+    tree = ast.parse(CLI.read_text(encoding="utf-8"))
+    return {
+        node.args[0].value
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Attribute)
+        and node.func.attr == "add_parser"
+        and node.args
+        and isinstance(node.args[0], ast.Constant)
+        and isinstance(node.args[0].value, str)
+    }
+
+
+def test_today_the_cli_cell_of_the_aide_check_names_the_script():
+    """Pin of today: the CLI's parser has no aide subcommand, and the matrix
+    names the script in the CLI cell of the AIDE check."""
+    subcommands = cli_subcommands()
+    assert {"audit", "harden", "fix", "plan", "processes", "compliance", "config"} <= subcommands
+    assert "aide" not in subcommands
+    row = matrix()["AIDE check"]
+    cells = [cell for column, cell in row.items() if column.startswith("CLI")]
+    assert cells == ["via `check-aide.sh`"]
 
 
 def test_the_matrix_has_every_capability_and_a_tui_column():
