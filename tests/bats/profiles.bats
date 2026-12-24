@@ -75,7 +75,9 @@ run_harden() {
 
 @test "unknown profile is rejected" {
   run_harden does-not-exist
-  [ "$status" -ne 0 ]
+  # die() in provision-security.sh: exit 1 with the reason
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"Unknown profile: does-not-exist"* ]]
 }
 
 @test "profile is recorded in /etc/default/linux-setup" {

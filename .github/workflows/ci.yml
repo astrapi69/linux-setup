@@ -32,10 +32,35 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          # A pull request is checked out as its merge commit, whose first
+          # parent is the base branch: two commits are enough to list what
+          # the pull request changes.
+          fetch-depth: 2
       - name: Install bats
         run: sudo apt-get update && sudo apt-get install -y bats
+      - name: Select the bats files
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+        run: |
+          # A pull request that changes only Markdown files runs the bats
+          # files that read documentation. Every other pull request, every
+          # push to develop or main and every run started by hand runs them
+          # all, so the whole suite still runs on the merged result.
+          if [ "$EVENT_NAME" = "pull_request" ]; then
+            bash tests/select-bats-files.sh HEAD^1 HEAD > "$RUNNER_TEMP/bats-files"
+          else
+            bash tests/select-bats-files.sh > "$RUNNER_TEMP/bats-files"
+          fi
+          cat "$RUNNER_TEMP/bats-files"
       - name: Run bats
-        run: bats tests/bats
+        run: |
+          mapfile -t files < "$RUNNER_TEMP/bats-files"
+          if [ "${#files[@]}" -eq 0 ]; then
+            echo "No bats file reads documentation: nothing to run."
+            exit 0
+          fi
+          bats "${files[@]}"
 
   python:
     name: python tests
