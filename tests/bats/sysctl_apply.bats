@@ -5,7 +5,8 @@
 # of procps-ng ends with 1 when it cannot write a value it read, an unknown
 # key aside (src/sysctl.c: --system sets IgnoreError, which passes over
 # ENOENT only), for example on a read-only /proc/sys or with a value the
-# kernel refuses. The kernel then does not run with the baseline.
+# kernel refuses. The kernel then does not run with the baseline, and the
+# run says so: a warning and the finding sysctl.baseline_not_applied.
 #
 # Runs as root on the disposable CI runner with a stubbed PATH; skipped
 # everywhere else, because harden writes below /etc. `sysctl --system`
@@ -92,24 +93,30 @@ plant_overriding_ufw_sysctl() {
   [ "$(finding sysctl.baseline_not_applied | jq 'length')" -eq 0 ]
 }
 
-# PIN: `sysctl --system || true` passes over the failure: no warning, no
-# finding, and the run looks as if the baseline were in effect.
-@test "a failed sysctl --system is passed over without a warning or a finding" {
+# A failure is a warning and the finding sysctl.baseline_not_applied, and
+# the run goes on, as a failed reload of Fail2ban is (jail_reload.bats).
+@test "a failed sysctl --system is a warning and a finding, not the end of the run" {
   touch "$STUB/sysctl.fails"
   run_harden
   [ "$(system_loads)" -eq 1 ]
-  [[ "$output" != *"sysctl --system failed"* ]]
-  [ "$(finding sysctl.baseline_not_applied | jq 'length')" -eq 0 ]
+  [[ "$output" == *"sysctl --system failed"* ]]
+  local found
+  found="$(finding sysctl.baseline_not_applied)"
+  [ "$(jq 'length' <<<"$found")" -eq 1 ]
+  [ "$(jq -r '.[0].severity' <<<"$found")" = "medium" ]
+  [ "$(jq -r '.[0].status' <<<"$found")" = "unfixed" ]
+  [ "$(jq -r '.[0].source' <<<"$found")" = "sysctl" ]
   # The run went on to its end.
   grep -q '^systemctl enable --now auditd fail2ban apparmor$' "$CALLS"
   [ "$(sudo jq -r '.finished // empty' "$RUN_JSON")" != "" ]
 }
 
-# PIN: the second load, after UFW's file was aligned, is passed over too.
-@test "both failed loads of a run that aligned UFW's sysctl file are passed over" {
+# The second load, after UFW's file was aligned, fails as well: one finding
+# for the run, not one per load.
+@test "a run whose two loads fail records the finding once" {
   touch "$STUB/sysctl.fails"
   plant_overriding_ufw_sysctl
   run_harden
   [ "$(system_loads)" -eq 2 ]
-  [ "$(finding sysctl.baseline_not_applied | jq 'length')" -eq 0 ]
+  [ "$(finding sysctl.baseline_not_applied | jq 'length')" -eq 1 ]
 }

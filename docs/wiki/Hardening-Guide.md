@@ -23,6 +23,7 @@ runs no scanner; see [What harden skips, and what always runs fresh](#what-harde
 
 ## 🧮 Kernel / sysctl baseline (dev-sec os-hardening)
 - `security/config/sysctl-hardening.conf` → `/etc/sysctl.d/99-linux-setup.conf`, applied with `sysctl --system`
+- A failed `sysctl --system` (sysctl could not write a value it read, for example on a read-only `/proc/sys`; an unknown key does not count) is a warning and the finding `sysctl.baseline_not_applied`, once per run, and the run goes on; the file stays installed, and `sudo sysctl --system` shows which value it cannot set
 - dmesg/kptr restrict, ASLR, ptrace scope, rp_filter, redirects, syncookies, protected links, …
 - UFW reads its own `/etc/ufw/sysctl.conf` when it starts and that file overrides `/etc/sysctl.d`, so harden first sets the values the baseline names in it (for example `log_martians`, which UFW ships as 0), after a backup, and applies the baseline again after the firewall step. Other lines of that file are left as they are.
 

@@ -1,9 +1,23 @@
 #!/usr/bin/env python3
 """Polkit authorization for the linux-setup D-Bus daemon (issue #62).
 
-State-changing methods (Audit, Harden, Fix) must be authorized via
-org.astrapi.linux-setup.manage before execution. Fails closed: no sender
-context, polkit refusal, or polkit unavailable all raise AccessDenied.
+Two actions, declared in packaging/polkit/org.astrapi.linux-setup.policy
+(the decision of 2026-12-24). Every method of the daemon but Version asks
+for one of them before it does anything; which one is the table
+linux_setupd.AUTHORIZATION:
+
+- READ_ACTION, org.astrapi.linux-setup.read: the methods that read the
+  state or run an audit or a check, Preview among them (it computes the plan
+  as root): Preview, GetLatest, GetSettings, ListBackups, ReadBackup, Audit,
+  ProcessCheck, AideCheck, ComplianceScan.
+- MANAGE_ACTION, org.astrapi.linux-setup.manage: the methods that change
+  the system: Harden, Fix, RestoreBackup, SetSettings. The policy gives
+  manage the annotation org.freedesktop.policykit.imply with read, so a
+  caller authorized for manage is authorized for read as well (polkit(8),
+  "Known annotations").
+
+Fails closed: no sender context, polkit refusal, or polkit unavailable all
+raise AccessDenied.
 
 Only one answer is a grant: a method return of polkit's result signature
 (bba{ss}) whose is_authorized field is True. dbus_next's MessageBus.call
@@ -26,7 +40,11 @@ POLKIT_PATH = "/org/freedesktop/PolicyKit1/Authority"
 POLKIT_IFACE = "org.freedesktop.PolicyKit1.Authority"
 # Out argument "result" of CheckAuthorization: is_authorized, is_challenge, details.
 POLKIT_RESULT_SIGNATURE = "(bba{ss})"
-ACTION_ID = "org.astrapi.linux-setup.manage"
+READ_ACTION = "org.astrapi.linux-setup.read"
+MANAGE_ACTION = "org.astrapi.linux-setup.manage"
+# What require_authorization asks for when its caller names no action: the
+# stronger of the two.
+ACTION_ID = MANAGE_ACTION
 ACCESS_DENIED = "org.freedesktop.DBus.Error.AccessDenied"
 
 current_sender = ContextVar("current_sender", default=None)

@@ -29,6 +29,28 @@ PLAN_CHANGED = "org.astrapi.LinuxSetup1.Error.PlanChanged"
 IN_PROGRESS = "org.astrapi.LinuxSetup1.Error.InProgress"
 INVALID_ARGS = "org.freedesktop.DBus.Error.InvalidArgs"
 
+# The polkit action each method asks for before it does anything, None for
+# none (the decision of 2026-12-24; backend/auth.py says what each action
+# stands for). Every method of LinuxSetupService has its entry here and
+# reads it through _authorize; test_daemon_method_authorization.py binds the
+# table to the exported methods, so a new method needs an entry.
+AUTHORIZATION = {
+    "Version": None,
+    "Preview": auth.READ_ACTION,
+    "GetLatest": auth.READ_ACTION,
+    "GetSettings": auth.READ_ACTION,
+    "ListBackups": auth.READ_ACTION,
+    "ReadBackup": auth.READ_ACTION,
+    "Audit": auth.READ_ACTION,
+    "ProcessCheck": auth.READ_ACTION,
+    "AideCheck": auth.READ_ACTION,
+    "ComplianceScan": auth.READ_ACTION,
+    "Harden": auth.MANAGE_ACTION,
+    "Fix": auth.MANAGE_ACTION,
+    "RestoreBackup": auth.MANAGE_ACTION,
+    "SetSettings": auth.MANAGE_ACTION,
+}
+
 UNIT = "linux-setupd.service"
 # Time for the reply of the method to leave before the restart is asked for.
 RESTART_DELAY_SEC = 2.0
@@ -103,12 +125,11 @@ def _restart_self():
 class LinuxSetupService(ServiceInterface):
     """The daemon's D-Bus interface.
 
-    Every method except Version and Preview asks for the caller's
-    authorization (auth.require_authorization) before it does anything.
-    Version tells only the version; Preview shows the plan before the
-    authentication of the consent flow (issue #86). A method that awaits
-    the authorization is a coroutine function; dbus-next runs it as a task
-    and turns a DBusError it raises into the error reply.
+    Every method except Version asks for the caller's authorization
+    (auth.require_authorization) before it does anything, for the polkit
+    action AUTHORIZATION names. Version tells only the version. A method
+    that awaits the authorization is a coroutine function; dbus-next runs it
+    as a task and turns a DBusError it raises into the error reply.
 
     A method that starts a script runs the backend function in a worker
     thread, so the event loop answers other calls meanwhile. It holds its
@@ -151,6 +172,13 @@ class LinuxSetupService(ServiceInterface):
         finally:
             self._release(guard)
 
+    async def _authorize(self, method_name):
+        """Ask polkit for the action AUTHORIZATION names for this method.
+
+        Raises DBusError(AccessDenied) unless the caller is authorized.
+        """
+        await auth.require_authorization(self.bus, AUTHORIZATION[method_name])
+
     async def _in_thread(self, fn, *args, **kwargs):
         """Run a backend function in a worker thread and return its result."""
         loop = asyncio.get_running_loop()
@@ -163,8 +191,10 @@ class LinuxSetupService(ServiceInterface):
 
     @method()
     async def Preview(self, profile: 's') -> 's':
-        # Read-only plan for the consent flow (issue #86): no polkit needed.
+        # The plan for the consent flow (issue #86). It changes nothing, but
+        # the plan mode runs as root, so it asks for the read action.
         profile = _profile_arg(profile)
+        await self._authorize("Preview")
         # One plan at a time: a Preview while another one runs is refused.
         with self._guard("preview"):
             plan = await self._in_thread(run_plan, profile)
@@ -184,48 +214,48 @@ class LinuxSetupService(ServiceInterface):
     @method()
     async def ProcessCheck(self) -> 's':
         # Process snapshot check, changes nothing (issues #58, #78).
-        await auth.require_authorization(self.bus)
+        await self._authorize("ProcessCheck")
         with self._guard("process-check"):
             return json.dumps(await self._in_thread(run_process_check))
 
     @method()
     async def AideCheck(self) -> 's':
         # AIDE integrity check, changes nothing (issues #75, #78).
-        await auth.require_authorization(self.bus)
+        await self._authorize("AideCheck")
         with self._guard("aide-check"):
             return json.dumps(await self._in_thread(run_aide_check))
 
     @method()
     async def ComplianceScan(self, profile: 's') -> 's':
         # OpenSCAP compliance scan, changes nothing (issues #76, #78).
-        await auth.require_authorization(self.bus)
+        await self._authorize("ComplianceScan")
         with self._guard("compliance-scan"):
             return json.dumps(await self._in_thread(run_compliance_scan, profile))
 
     @method()
     async def ListBackups(self) -> 's':
         # Backup listing (issue #78).
-        await auth.require_authorization(self.bus)
+        await self._authorize("ListBackups")
         with self._guard("backup-list"):
             return json.dumps(await self._in_thread(list_backups))
 
     @method()
     async def ReadBackup(self, name: 's') -> 's':
         # Backup content for inspection before restore (issue #128).
-        await auth.require_authorization(self.bus)
+        await self._authorize("ReadBackup")
         return json.dumps(read_backup(name))
 
     @method()
     async def RestoreBackup(self, backup: 's', target: 's') -> 's':
         # Root-level restore: polkit-guarded; GUI asks consent first (#86 flow).
-        await auth.require_authorization(self.bus)
+        await self._authorize("RestoreBackup")
         with self._guard(RUN):
             return json.dumps(await self._in_thread(restore_backup, backup, target))
 
     @method()
     async def Audit(self, profile: 's', quick: 'b') -> 's':
         profile = _profile_arg(profile)
-        await auth.require_authorization(self.bus)
+        await self._authorize("Audit")
         with self._guard(RUN):
             extra_env = await self._caller_env()
             ok, meta = await self._in_thread(run_provision, "audit", profile=profile,
@@ -235,7 +265,7 @@ class LinuxSetupService(ServiceInterface):
     @method()
     async def Harden(self, profile: 's') -> 's':
         profile = _profile_arg(profile)
-        await auth.require_authorization(self.bus)
+        await self._authorize("Harden")
         # The comparison with the previewed plan, the end of the binding and
         # the run are one unit under the run guard: of two calls after one
         # preview, one passes the comparison.
@@ -284,20 +314,20 @@ class LinuxSetupService(ServiceInterface):
     @method()
     async def GetLatest(self) -> 's':
         # The last finished run and its findings.
-        await auth.require_authorization(self.bus)
+        await self._authorize("GetLatest")
         return json.dumps(get_latest())
 
     @method()
     async def GetSettings(self) -> 's':
         # System-level settings, changes nothing (issue #88).
-        await auth.require_authorization(self.bus)
+        await self._authorize("GetSettings")
         return json.dumps(settings.system_store().as_dict())
 
     @method()
     async def SetSettings(self, key: 's', value_json: 's') -> 's':
         # System-level change: polkit-guarded; the GUI shows old -> new and
         # asks consent before calling (issue #86 flow).
-        await auth.require_authorization(self.bus)
+        await self._authorize("SetSettings")
         with self._guard(RUN):
             store = settings.system_store()
             try:
@@ -315,7 +345,7 @@ class LinuxSetupService(ServiceInterface):
 
     @method()
     async def Fix(self, fix_id: 's') -> 's':
-        await auth.require_authorization(self.bus)
+        await self._authorize("Fix")
         with self._guard(RUN):
             extra_env = await self._caller_env()
             ok, meta = await self._in_thread(run_provision, "fix", profile=fix_id,
