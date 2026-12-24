@@ -7,7 +7,7 @@ import os
 import pwd
 import subprocess
 from PySide6 import QtWidgets, QtCore, QtGui
-from . import audit_actions, consent, findings_logic
+from . import audit_actions, backups_logic, consent, findings_logic
 from .backend_client import BackendClient
 
 
@@ -357,10 +357,10 @@ class MainWindow(QtWidgets.QWidget):
             self.display_error(f"Could not list backups: {data['error']}")
             return
         # Hand over to sync context for the modal dialogs (issue #122).
-        QtCore.QTimer.singleShot(0, lambda: self._choose_backup(data.get("backups", [])))
+        QtCore.QTimer.singleShot(0, lambda: self._choose_backup(data))
 
-    def _choose_backup(self, backups):
-        if not backups:
+    def _choose_backup(self, listing):
+        if not listing.get("backups"):
             QtWidgets.QMessageBox.information(
                 self, "Backups",
                 "No config backups yet.\n\n"
@@ -371,31 +371,21 @@ class MainWindow(QtWidgets.QWidget):
             )
             return
         # Show the full location so the user knows where backups live.
-        items = [f"/var/backups/linux-setup/{b}" for b in backups]
         item, ok = QtWidgets.QInputDialog.getItem(
             self, "Backups",
             "Backups in /var/backups/linux-setup/ (created automatically\n"
             "before config changes). Select one to inspect and restore:",
-            items, 0, False,
+            backups_logic.items(listing), 0, False,
         )
         if not ok or not item:
             return
-        name = item.rsplit("/", 1)[-1]
-        # Derive the target from the backup name (<name>_<timestamp>). Each
-        # target is one of BACKED_UP_FILES in scripts/common.sh, the only
-        # files rollback.sh restores.
-        base = name.rsplit("_", 2)[0]
-        targets = {
-            "sshd_config": "/etc/ssh/sshd_config",
-            "00-linux-setup.conf": "/etc/ssh/sshd_config.d/00-linux-setup.conf",
-            "99-linux-setup.conf": "/etc/sysctl.d/99-linux-setup.conf",
-            "linux-setup.local": "/etc/fail2ban/jail.d/linux-setup.local",
-            "linux-setup.rules": "/etc/audit/rules.d/linux-setup.rules",
-        }
-        target = targets.get(base)
+        name = backups_logic.name_of(item)
+        # The target comes from the daemon's listing, which takes it from
+        # BACKED_UP_FILES in scripts/common.sh (backups_logic).
+        target = backups_logic.target_of(listing, name)
         if not target:
             QtWidgets.QMessageBox.warning(
-                self, "Backups", f"No known restore target for {name}; use the CLI."
+                self, "Backups", backups_logic.no_target_text(listing, name)
             )
             return
         asyncio.create_task(self._preview_backup(name, target))

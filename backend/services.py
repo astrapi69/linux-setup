@@ -12,7 +12,7 @@ import datetime, json, os, pathlib, pwd, subprocess, tempfile
 
 from .core.texts import format_run_report
 from .storage import reports, runs, state
-from .validation.names import check_profile_name
+from .validation.names import backup_targets, check_profile_name, is_backup_name
 from .validation.settings import MAIL_ADDRESS_ERROR, is_mail_address
 
 FIX_NOT_REPORTED = "the script did not report the fix as applied"
@@ -164,16 +164,37 @@ def run_compliance_scan(profile="cis"):
     return _run_report_script("compliance-scan.sh", ["--profile", profile])
 
 
+def _backed_up_files():
+    """BACKED_UP_FILES of scripts/common.sh: the files rollback.sh
+    restores, read from the script, the one place that lists them."""
+    common = pathlib.Path(__file__).resolve().parents[1] / "scripts" / "common.sh"
+    proc = subprocess.run(
+        ["bash", "-c", 'source "$1" && printf "%s\\n" "${BACKED_UP_FILES[@]}"', "_", str(common)],
+        capture_output=True, text=True, timeout=60, check=True,
+    )
+    return [line for line in proc.stdout.splitlines() if line]
+
+
 def list_backups():
-    """List config backups (issue #78)."""
+    """List config backups (issue #78, decision E5).
+
+    "backups": the names rollback.sh --list prints; a line that is no
+    backup name, such as the script's message when there is no backup
+    directory yet, is left out. "targets": for each backup of a file that
+    rollback.sh restores, that file (backup_targets over BACKED_UP_FILES);
+    a backup of no listed file has no entry. The GUI restores a backup onto
+    its target and holds no list of its own.
+    """
     repo = pathlib.Path(__file__).resolve().parents[1]
     script = repo / "scripts" / "rollback.sh"
     try:
+        files = _backed_up_files()
         proc = subprocess.run(
             ["bash", str(script), "--list"], capture_output=True, text=True, timeout=60
         )
-        lines = [l for l in proc.stdout.splitlines() if l.strip()]
-        return {"backups": lines, "ok": proc.returncode == 0}
+        names = [l for l in proc.stdout.splitlines() if l.strip() and is_backup_name(l)]
+        return {"backups": names, "ok": proc.returncode == 0,
+                "targets": backup_targets(names, files)}
     except Exception as e:
         return {"error": str(e), "backups": []}
 
