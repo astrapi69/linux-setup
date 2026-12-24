@@ -1,10 +1,12 @@
 """Every producer's findings fit the model (issue #146).
 
 Each test takes a producer's real output where it can: the findings
-provision-security.sh writes as literals, the jq programs it builds Lynis'
-and the AIDE renewal's findings with, and the python writers of the check
-scripts, run as the scripts have them (script_producers.py). The model is
-backend/core/findings.py, the check backend/validation/documents.py.
+provision-security.sh writes as literals, the jq programs it builds Lynis',
+the AIDE renewal's and its other findings with, and the python writers of
+the check scripts, run as the scripts have them (script_producers.py), on
+the AppArmor and USBGuard lines verify-security-json.sh hands to its writer
+among other inputs. The model is backend/core/findings.py, the check
+backend/validation/documents.py.
 """
 
 import json
@@ -15,7 +17,7 @@ import sys
 
 import pytest
 
-from backend import linux_setup_backend as backend
+from backend import services as backend
 from backend.core.findings import SEVERITIES, STATUSES
 from backend.validation.documents import (
     finding_problems, findings_problems, report_problems,
@@ -81,6 +83,41 @@ def test_the_aide_renewal_finding_of_provision_security(tmp_path):
     (finding,) = _jq("-c", "--arg", "report", str(report), program, str(report))
     assert finding["id"] == "aide.baseline_renewed"
     assert finding_problems(finding) == []
+
+
+# A finding built from values the run knows only then:
+# json_append "findings" "$(jq -n -c --arg <name> "<value>"... '<program>')".
+_JQ_N_FINDING = re.compile(
+    r'json_append "findings" "\$\(jq -n -c ((?:--arg \w+ "[^"]*"\s*(?:\\\n\s*)?)+)\'([^\']*)\'\)"')
+JQ_N_FINDINGS = [
+    pytest.param(re.findall(r"--arg (\w+)", args), program,
+                 id=re.search(r'\bid: "([^"]+)"', program).group(1))
+    for args, program in _JQ_N_FINDING.findall(PROVISION)
+]
+
+
+def test_provision_security_builds_these_findings_with_jq():
+    ids = {param.id for param in JQ_N_FINDINGS}
+    assert {"setup.earlier_units_present", "setup.earlier_tree_present",
+            "lynis.suggestions_not_listed", "report.copy_failed"} <= ids
+
+
+@pytest.mark.parametrize("names, program", JQ_N_FINDINGS)
+def test_the_findings_provision_security_builds_with_jq(names, program):
+    values = [arg for name in names for arg in ("--arg", name, f"<{name}>")]
+    (finding,) = _jq("-n", "-c", *values, program)
+    assert finding_problems(finding) == []
+
+
+def test_every_finding_provision_security_appends_is_run_above():
+    """A literal, a jq -n program, or "$finding": the AIDE renewal's, each of
+    Lynis' and each of the process check's (verify-processes.sh), whose
+    programs the tests above and below run."""
+    appends = re.findall(r'json_append "findings" ', PROVISION)
+    literals = re.findall(r"""json_append "findings" '(\{.*?\})'""", PROVISION)
+    variables = re.findall(r'json_append "findings" "\$finding"\n', PROVISION)
+    assert len(variables) == 3
+    assert len(appends) == len(literals) + len(JQ_N_FINDINGS) + len(variables)
 
 
 # --- the check scripts --------------------------------------------------------
@@ -220,6 +257,26 @@ def test_the_findings_verify_security_json_writes_on_this_machine(tmp_path):
     assert findings_problems(doc["findings"]) == []
 
 
+# verify-security-json.sh hands its AppArmor and USBGuard findings to its
+# writer as lines of id, severity and title, each made with printf:
+# apparmor_findings+=("$(printf '<id>\t<severity>\t<title>' ...)").
+_PRINTF_FINDING = re.compile(r"""(apparmor|usbguard)_findings\+=\("\$\(printf '([^']*)'""")
+
+
+def test_the_apparmor_and_usbguard_findings_of_verify_security_json(tmp_path):
+    lines = {"apparmor": [], "usbguard": []}
+    for kind, line in _PRINTF_FINDING.findall(script_text("verify-security-json.sh")):
+        lines[kind].append(line.replace("\\t", "\t").replace("%s", "3"))
+    for kind, written in lines.items():
+        (tmp_path / f"{kind}_findings.txt").write_text(
+            "".join(line + "\n" for line in written), encoding="utf-8")
+    expected = [line.split("\t")[0] for kind in ("apparmor", "usbguard") for line in lines[kind]]
+    assert {"apparmor.complain_profiles", "apparmor.disabled", "usbguard.not_running"} <= set(expected)
+    doc = run_writer("verify-security-json.sh", tmp_path / "out.json", tmp_path)
+    assert [f["id"] for f in doc["findings"]] == expected
+    assert findings_problems(doc["findings"]) == []
+
+
 # --- the backend's error documents --------------------------------------------
 
 def test_the_backend_error_report_of_a_check_that_left_none(monkeypatch):
@@ -233,7 +290,7 @@ def test_the_backend_error_report_of_a_check_that_left_none(monkeypatch):
 
 
 def test_the_backend_error_report_of_a_missing_check(monkeypatch, tmp_path):
-    monkeypatch.setattr(backend, "__file__", str(tmp_path / "backend" / "linux_setup_backend.py"))
+    monkeypatch.setattr(backend, "__file__", str(tmp_path / "backend" / "services.py"))
     doc = backend.run_process_check()
     assert doc == {"error": "verify-processes.sh not found", "findings": []}
     assert report_problems(doc) == []

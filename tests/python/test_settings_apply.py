@@ -5,9 +5,9 @@ import os
 
 import pytest
 
-from backend import linux_setup_backend as backend
+from backend import services as backend
 from backend import linux_setupd
-from backend import settings
+from backend.storage import settings
 
 
 def test_updates_auto_writes_periodic_config(tmp_path, monkeypatch):

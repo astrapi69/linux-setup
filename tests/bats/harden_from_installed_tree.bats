@@ -89,6 +89,35 @@ install_tree() {
   cmp "$REPO_ROOT/etc/logrotate.d/linux-setup" /etc/logrotate.d/linux-setup
 }
 
+@test "harden from a checkout over the installed tree leaves the gui tree the checkout has" {
+  install_tree
+  # A checkout with the byte-code cache a run of the GUI leaves there, and an
+  # installed tree with a file of the GUI the checkout no longer has.
+  local checkout="$STUB/checkout"
+  mkdir -p "$checkout"
+  cp -a "$REPO_ROOT/." "$checkout/"
+  mkdir -p "$checkout/gui/__pycache__"
+  : > "$checkout/gui/__pycache__/consent.cpython-312.pyc"
+  sudo touch "$LS_BASE/gui/retired_view.py"
+  harden "$checkout"
+  echo "$output" | tail -n 15
+  [ "$status" -eq 0 ]
+  cmp "$REPO_ROOT/gui/consent.py" "$LS_BASE/gui/consent.py"
+  # The installed gui tree is the checkout's without its byte-code cache:
+  # the cache is not copied, and the retired file is removed. Directories
+  # 0755, files 0644, everything owned by root.
+  local installed expected
+  installed="$(cd "$LS_BASE/gui" && find . -type f | sed 's|^\./||' | sort)"
+  expected="$(cd "$checkout/gui" && find . -name __pycache__ -prune -o -type f -print | sed 's|^\./||' | sort)"
+  [[ "$expected" == *"consent.py"* ]]
+  [ "$installed" = "$expected" ]
+  [ ! -e "$LS_BASE/gui/retired_view.py" ]
+  [ ! -e "$LS_BASE/gui/__pycache__" ]
+  run find "$LS_BASE/gui" \( -type d ! -perm 0755 \) -o \( -type f ! -perm 0644 \) -o ! -user root -o ! -group root
+  [ "$status" -eq 0 ]
+  [ -z "$output" ]
+}
+
 @test "the installed tree holds every source that harden installs from" {
   install_tree
   # What provision-security.sh reads below its repository root, apart from

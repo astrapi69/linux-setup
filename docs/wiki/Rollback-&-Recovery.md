@@ -53,7 +53,10 @@ Written without a backup:
   policy, the D-Bus configuration, `/etc/logrotate.d/linux-setup` and the
   `CHKROOTKIT_MAIL_TO` line in `/etc/linux-setup/security.env`; it also deletes
   `/etc/audit/rules.d/99-linux-setup.rules`, the name an older
-  `install-auditd.sh` gave the same rules;
+  `install-auditd.sh` gave the same rules. Started in a checkout, it installs
+  the code the daemon and the timers run below `/usr/local/lib/linux-setup/`
+  without a backup, and deletes from its `backend/` and `gui/` what the
+  checkout no longer has (see the Hardening Guide);
 - by `install-falco.sh`, when the Falco package is not installed yet: Falco's
   apt source list and keyring;
 - by `install-aide.sh`: the `aide-check` service and timer;

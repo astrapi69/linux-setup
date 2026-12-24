@@ -8,7 +8,8 @@ like the real one, so no real provisioning runs here.
 import json
 import os
 
-from backend import linux_setup_backend as backend
+from backend import services as backend
+from backend.storage import reports as report_store, runs as run_files, state as state_store
 
 FINDINGS_DOC = {
     "findings": [
@@ -24,13 +25,13 @@ FINDINGS_DOC = {
 
 
 def _isolate_dirs(tmp_path, monkeypatch):
-    monkeypatch.setattr(backend, "LOG_BASE", str(tmp_path / "log"))
-    monkeypatch.setattr(backend, "REPORT_DIR", str(tmp_path / "reports"))
-    monkeypatch.setattr(backend, "STATE_DIR", str(tmp_path / "state"))
+    monkeypatch.setattr(run_files, "LOG_BASE", str(tmp_path / "log"))
+    monkeypatch.setattr(report_store, "REPORT_DIR", str(tmp_path / "reports"))
+    monkeypatch.setattr(state_store, "STATE_DIR", str(tmp_path / "state"))
 
 
 def _stub_tree(tmp_path, monkeypatch):
-    fake_backend = tmp_path / "backend" / "linux_setup_backend.py"
+    fake_backend = tmp_path / "backend" / "services.py"
     fake_backend.parent.mkdir(parents=True, exist_ok=True)
     fake_backend.write_text("", encoding="utf-8")
     scripts = tmp_path / "scripts"

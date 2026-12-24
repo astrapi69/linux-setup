@@ -27,7 +27,7 @@ from dbus_next.service import ServiceInterface
 
 from backend import auth
 from backend import linux_setupd
-from backend import settings
+from backend.storage import settings
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 CONTRACT = REPO_ROOT / "backend" / "dbus-interfaces" / "org.astrapi.LinuxSetup1.xml"

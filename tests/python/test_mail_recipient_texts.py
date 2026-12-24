@@ -20,7 +20,7 @@ CRON_SCRIPT = "etc/cron.daily/chkrootkit.sh"
 # apply_system_setting, set_mail_recipient, and harden, which calls it). A
 # new file that names the variable fails the first test: decide whether it
 # reads it, and check the pages below.
-WRITERS = {"backend/linux_setup_backend.py", "scripts/common.sh", "scripts/provision-security.sh"}
+WRITERS = {"backend/services.py", "scripts/common.sh", "scripts/provision-security.sh"}
 # Shell reads the variable by expanding it.
 EXPANDS = re.compile(r"\$\{?CHKROOTKIT_MAIL_TO\b")
 # A command that sends mail: mail, mailx, sendmail or s-nail with an option,

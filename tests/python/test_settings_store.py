@@ -10,7 +10,7 @@ import json
 
 import pytest
 
-from backend import settings
+from backend.storage import settings
 
 
 @pytest.fixture
