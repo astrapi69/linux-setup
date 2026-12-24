@@ -158,8 +158,9 @@ not pass, from an earlier version or edited by hand, is read as empty;
 `settings.mail_recipient_invalid` until the recipient is set again.
 
 A recipient sends no mail by itself: only the cron script named in the
-table reads it and mails, and the daily check sends no mail. How to
-install it:
+table reads it and mails, and the daily check sends no mail. The field's
+placeholder says "No mail unless you install etc/cron.daily/chkrootkit.sh
+by hand"; how to install it:
 [I set a mail recipient and get no mail](FAQ-&-Troubleshooting.md#i-set-a-mail-recipient-and-get-no-mail).
 
 CLI equivalent: `linux-setup config list|get|set` (user-level).
