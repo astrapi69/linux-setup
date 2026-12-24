@@ -756,8 +756,8 @@ if [[ "$MODE" == "harden" ]]; then
   # restarts it.
   TIMER_RESTART=0
   if [[ -f "$SETTINGS_FILE" ]] && command -v jq >/dev/null 2>&1; then
-    TIMER_OVERRIDE=/etc/systemd/system/security-check.timer.d/override.conf
-    # What the weekly schedule writes into the override.
+    # What the weekly schedule writes into the override. The override's path
+    # is written out in each backup call, where the tests read it.
     TIMER_OVERRIDE_WEEKLY="$(mktemp)"
     cat >"$TIMER_OVERRIDE_WEEKLY" <<'EOF'
 [Timer]
@@ -767,19 +767,23 @@ EOF
     if [[ "$(jq -r '.["timer.schedule"] // "daily-07:00"' "$SETTINGS_FILE")" == "weekly-sun-03:00" ]]; then
       log "System settings: weekly timer schedule (Sun 03:00)"
       install -d -m 0755 /etc/systemd/system/security-check.timer.d
-      cmp -s -- "$TIMER_OVERRIDE" "$TIMER_OVERRIDE_WEEKLY" || TIMER_RESTART=1
+      if [[ ! -f /etc/systemd/system/security-check.timer.d/override.conf ]] \
+        || ! cmp -s -- /etc/systemd/system/security-check.timer.d/override.conf "$TIMER_OVERRIDE_WEEKLY"; then
+        TIMER_RESTART=1
+      fi
       # Backed up first when it holds something else (issue #70), then
       # rewritten in place, so its owner and mode stay.
-      backup_config_if_changed "$TIMER_OVERRIDE" "$TIMER_OVERRIDE_WEEKLY"
-      cat -- "$TIMER_OVERRIDE_WEEKLY" >"$TIMER_OVERRIDE"
-    elif [[ -f "$TIMER_OVERRIDE" ]] && cmp -s -- "$TIMER_OVERRIDE" "$TIMER_OVERRIDE_WEEKLY"; then
+      backup_config_if_changed /etc/systemd/system/security-check.timer.d/override.conf "$TIMER_OVERRIDE_WEEKLY"
+      cat -- "$TIMER_OVERRIDE_WEEKLY" >/etc/systemd/system/security-check.timer.d/override.conf
+    elif [[ -f /etc/systemd/system/security-check.timer.d/override.conf ]] \
+      && cmp -s -- /etc/systemd/system/security-check.timer.d/override.conf "$TIMER_OVERRIDE_WEEKLY"; then
       # The daily schedule is the timer's own: the override the weekly
       # schedule wrote goes, after a backup, as a change of the setting to
-      # daily removes it. An override with other content is not this
-      # setting's and stays.
+      # daily removes it. An override with other content, or none, is not
+      # this setting's and stays as it is.
       log "System settings: daily timer schedule, removing the weekly override"
-      backup_config "$TIMER_OVERRIDE" >/dev/null
-      rm -f -- "$TIMER_OVERRIDE"
+      backup_config /etc/systemd/system/security-check.timer.d/override.conf >/dev/null
+      rm -f -- /etc/systemd/system/security-check.timer.d/override.conf
       TIMER_RESTART=1
     fi
     rm -f -- "$TIMER_OVERRIDE_WEEKLY"
