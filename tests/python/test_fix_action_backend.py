@@ -88,6 +88,18 @@ def test_report_path_under_sudo_for_an_unknown_user(monkeypatch):
     assert backend._report_path() == "/root/linux-setup-report/latest.md"
 
 
+def test_a_run_does_not_compute_the_path_of_the_scripts_report(stand_in, monkeypatch):
+    # provision-security.sh writes the invoking user's report itself; the
+    # backend stores its own at REPORT_DIR/latest.md (issue #146).
+    # PIN: run_provision computes the path of the script's report into
+    # report_md and never uses it.
+    calls = []
+    monkeypatch.setattr(backend, "_report_path", lambda: calls.append("_report_path") or "unused")
+    ok, meta = backend.run_provision("audit")
+    assert ok is True
+    assert calls == ["_report_path"]  # PIN
+
+
 # --- which arguments reach the script ---------------------------------------
 
 def test_fix_arguments(stand_in):
