@@ -6,7 +6,8 @@
 # jail that harden changed is in effect in a running Fail2ban only after a
 # reload: the unit's ExecReload= is `fail2ban-client reload`, which reloads
 # the configuration without restarting the server (fail2ban-client(1)).
-# A run that leaves the jail as it is reloads nothing.
+# A run that leaves the jail as it is reloads nothing, and a reload that
+# fails is the finding fail2ban.jail_not_reloaded.
 # Runs as root on the disposable CI runner with a stubbed PATH; skipped
 # everywhere else, because the jail lives below /etc.
 
@@ -118,18 +119,22 @@ finding() {
   sudo jq -c --arg id "$1" '[.findings // [] | .[] | select(.id == $id)]' "$RUN_JSON"
 }
 
-@test "harden does not reload a running Fail2ban after it changed the jail" {
+@test "harden reloads a running Fail2ban once, after it changed the jail" {
   plant_other_jail
   run_harden
   sudo cmp "$JAIL_SOURCE" "$JAIL"
-  [ "$(reloads)" -eq 0 ]
+  [ "$(reloads)" -eq 1 ]
+  # The reload came after the install: Fail2ban read the new jail.
+  sudo cmp "$JAIL_SOURCE" "$STUB/jail-at-reload"
+  [ "$(finding fail2ban.jail_not_reloaded | jq 'length')" -eq 0 ]
 }
 
-@test "harden does not reload a running Fail2ban after it installed a jail that was not there" {
+@test "harden reloads a running Fail2ban once, after it installed a jail that was not there" {
   sudo rm -f "$JAIL"
   run_harden
   sudo cmp "$JAIL_SOURCE" "$JAIL"
-  [ "$(reloads)" -eq 0 ]
+  [ "$(reloads)" -eq 1 ]
+  sudo cmp "$JAIL_SOURCE" "$STUB/jail-at-reload"
 }
 
 @test "harden reloads nothing when the jail is already in place" {
@@ -147,9 +152,20 @@ finding() {
   grep -q '^systemctl enable --now auditd fail2ban apparmor$' "$CALLS"
 }
 
-@test "harden reports no reload problem while it reloads nothing" {
+@test "a failed reload of Fail2ban is a warning and a finding, not the end of the run" {
   touch "$STUB/fail2ban.reload.fails"
   plant_other_jail
   run_harden
-  [ "$(finding fail2ban.jail_not_reloaded | jq 'length')" -eq 0 ]
+  [ "$(reloads)" -eq 1 ]
+  [[ "$output" == *"Fail2ban could not reload its configuration"* ]]
+  local found
+  found="$(finding fail2ban.jail_not_reloaded)"
+  [ "$(jq 'length' <<<"$found")" -eq 1 ]
+  [ "$(jq -r '.[0].severity' <<<"$found")" = "medium" ]
+  [ "$(jq -r '.[0].status' <<<"$found")" = "unfixed" ]
+  [ "$(jq -r '.[0].source' <<<"$found")" = "fail2ban" ]
+  # The run went on to its end: the services were enabled and the run
+  # JSON is finished.
+  grep -q '^systemctl enable --now auditd fail2ban apparmor$' "$CALLS"
+  [ "$(sudo jq -r '.finished // empty' "$RUN_JSON")" != "" ]
 }

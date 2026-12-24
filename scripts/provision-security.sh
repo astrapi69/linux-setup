@@ -713,8 +713,22 @@ EOF
     # harden backs up: only when the content changes (issue #70), so a
     # repeated harden adds no copy. install -C leaves a file whose content,
     # mode and owner are already right untouched (install(1), --compare).
+    JAIL_CHANGED=false
+    cmp -s -- "${CFG_DIR}/fail2ban/jail.local" /etc/fail2ban/jail.d/linux-setup.local || JAIL_CHANGED=true
     backup_config_if_changed /etc/fail2ban/jail.d/linux-setup.local "${CFG_DIR}/fail2ban/jail.local"
     install -C -D -m 0644 -o root -g root "${CFG_DIR}/fail2ban/jail.local" /etc/fail2ban/jail.d/linux-setup.local
+    # A running Fail2ban keeps the jails it read at its start, and enable
+    # --now below only starts one that is not running. So a running one
+    # reloads its configuration when this run changed the jail: the unit's
+    # ExecReload= is fail2ban-client reload, which reloads it without
+    # restarting the server (fail2ban.service and fail2ban-client(1),
+    # fail2ban 1.1.0). A failed reload is a finding, not the end of the run.
+    if [[ "$JAIL_CHANGED" == "true" ]] && systemctl is-active --quiet fail2ban; then
+      if ! systemctl reload fail2ban; then
+        warn "Fail2ban could not reload its configuration; the changed jail takes effect when Fail2ban restarts"
+        json_append "findings" '{"id":"fail2ban.jail_not_reloaded","title":"The Fail2ban jail was changed, but Fail2ban could not reload it (systemctl reload fail2ban failed)","severity":"medium","status":"unfixed","source":"fail2ban"}'
+      fi
+    fi
   fi
 
   # auditd

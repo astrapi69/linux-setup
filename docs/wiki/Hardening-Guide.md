@@ -14,6 +14,7 @@ runs no scanner; see [What harden skips, and what always runs fresh](#what-harde
 
 ## 🧱 Fail2ban
 - Jail: `/etc/fail2ban/jail.d/linux-setup.local` (from `security/config/fail2ban/jail.local`)
+- Takes effect at once: a Fail2ban that is not running reads the jail when harden starts it; a running one is reloaded (`systemctl reload fail2ban`, which runs `fail2ban-client reload`) when the run changed the jail, and not otherwise. A failed reload is the finding `fail2ban.jail_not_reloaded`; the jail then takes effect when Fail2ban restarts
 - Ban policy: default bantime 1h / maxretry 5; sshd jail bantime 24h / maxretry 3
 
 ## 🔍 Auditd
