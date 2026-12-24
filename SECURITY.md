@@ -60,7 +60,9 @@ a security issue, please report it responsibly.
   configuration is validated with `sshd -t` before the reload.
 - D-Bus methods validate input and use timeouts to avoid blocking.
 - Audit rules are installed via `augenrules --load` (Debian/Ubuntu compatible).
-- Cron jobs that send mail use configurable recipients only (no hardcoded external addresses).
+- The only code that sends mail, the cron script `etc/cron.daily/chkrootkit.sh`,
+  mails only to the configured recipient (no hardcoded address);
+  linux-setup does not install it.
 - CI additionally runs CodeQL, gitleaks, GitGuardian and Socket security checks.
 
 ## Disclosure Policy

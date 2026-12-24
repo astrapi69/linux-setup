@@ -568,6 +568,30 @@ ufw_allow_ssh() {
   return 0
 }
 
+# ufw writes these itself (ufw/backend.py, backend_iptables.py), so what a
+# step that runs ufw changes in them cannot be compared beforehand. Before
+# the step, backup_config_ufw_files backs up each of them that is there and
+# keeps the backups' paths in UFW_BACKUPS (empty for a missing file); after
+# it, backup_drop_unchanged_ufw_files removes the backups of the files the
+# step left as they were. harden's firewall step and the fix
+# firewall.disabled both run ufw between the two.
+UFW_FILES=(/etc/ufw/ufw.conf /etc/default/ufw /etc/ufw/user.rules /etc/ufw/user6.rules)
+UFW_BACKUPS=()
+backup_config_ufw_files() {
+  local f
+  UFW_BACKUPS=()
+  for f in "${UFW_FILES[@]}"; do
+    UFW_BACKUPS+=("$(backup_config "$f")")
+  done
+}
+
+backup_drop_unchanged_ufw_files() {
+  local i
+  for i in "${!UFW_FILES[@]}"; do
+    backup_drop_unchanged "${UFW_BACKUPS[$i]}" "${UFW_FILES[$i]}"
+  done
+}
+
 # True when UFW is active. ufw status prints "Status: active" then;
 # LC_ALL=C keeps the line in English whatever the locale.
 ufw_is_active() {
@@ -709,15 +733,33 @@ EOF
   # Fail2ban
   if [[ -f "${CFG_DIR}/fail2ban/jail.local" ]]; then
     log "Installing Fail2ban jail.local"
-    backup_config /etc/fail2ban/jail.d/linux-setup.local >/dev/null
-    install -D -m 0644 "${CFG_DIR}/fail2ban/jail.local" /etc/fail2ban/jail.d/linux-setup.local
+    # This drop-in and the three below are backed up as the other files
+    # harden backs up: only when the content changes (issue #70), so a
+    # repeated harden adds no copy. install -C leaves a file whose content,
+    # mode and owner are already right untouched (install(1), --compare).
+    JAIL_CHANGED=false
+    cmp -s -- "${CFG_DIR}/fail2ban/jail.local" /etc/fail2ban/jail.d/linux-setup.local || JAIL_CHANGED=true
+    backup_config_if_changed /etc/fail2ban/jail.d/linux-setup.local "${CFG_DIR}/fail2ban/jail.local"
+    install -C -D -m 0644 -o root -g root "${CFG_DIR}/fail2ban/jail.local" /etc/fail2ban/jail.d/linux-setup.local
+    # A running Fail2ban keeps the jails it read at its start, and enable
+    # --now below only starts one that is not running. So a running one
+    # reloads its configuration when this run changed the jail: the unit's
+    # ExecReload= is fail2ban-client reload, which reloads it without
+    # restarting the server (fail2ban.service and fail2ban-client(1),
+    # fail2ban 1.1.0). A failed reload is a finding, not the end of the run.
+    if [[ "$JAIL_CHANGED" == "true" ]] && systemctl is-active --quiet fail2ban; then
+      if ! systemctl reload fail2ban; then
+        warn "Fail2ban could not reload its configuration; the changed jail takes effect when Fail2ban restarts"
+        json_append "findings" '{"id":"fail2ban.jail_not_reloaded","title":"The Fail2ban jail was changed, but Fail2ban could not reload it (systemctl reload fail2ban failed)","severity":"medium","status":"unfixed","source":"fail2ban"}'
+      fi
+    fi
   fi
 
   # auditd
   if [[ -f "${CFG_DIR}/audit.rules" ]]; then
     log "Installing audit rules"
-    backup_config /etc/audit/rules.d/linux-setup.rules >/dev/null
-    install -D -m 0640 "${CFG_DIR}/audit.rules" /etc/audit/rules.d/linux-setup.rules
+    backup_config_if_changed /etc/audit/rules.d/linux-setup.rules "${CFG_DIR}/audit.rules"
+    install -C -D -m 0640 -o root -g root "${CFG_DIR}/audit.rules" /etc/audit/rules.d/linux-setup.rules
     # An older install-auditd.sh wrote the same rules under this name; both
     # files would be merged by augenrules (augenrules(8)).
     rm -f /etc/audit/rules.d/99-linux-setup.rules
@@ -726,16 +768,16 @@ EOF
   # sysctl baseline (issue #65; values follow dev-sec os-hardening, see #74)
   if [[ -f "${CFG_DIR}/sysctl-hardening.conf" ]]; then
     log "Installing sysctl hardening baseline"
-    backup_config /etc/sysctl.d/99-linux-setup.conf >/dev/null
-    install -D -m 0644 "${CFG_DIR}/sysctl-hardening.conf" /etc/sysctl.d/99-linux-setup.conf
+    backup_config_if_changed /etc/sysctl.d/99-linux-setup.conf "${CFG_DIR}/sysctl-hardening.conf"
+    install -C -D -m 0644 -o root -g root "${CFG_DIR}/sysctl-hardening.conf" /etc/sysctl.d/99-linux-setup.conf
     sysctl --system || true
   fi
 
   # SSH baseline drop-in (issue #66; follows dev-sec ssh-hardening, see #74)
   if [[ -f "${CFG_DIR}/ssh/00-linux-setup.conf" ]]; then
     log "Installing SSH baseline drop-in"
-    backup_config /etc/ssh/sshd_config.d/00-linux-setup.conf >/dev/null
-    install -D -m 0644 "${CFG_DIR}/ssh/00-linux-setup.conf" /etc/ssh/sshd_config.d/00-linux-setup.conf
+    backup_config_if_changed /etc/ssh/sshd_config.d/00-linux-setup.conf "${CFG_DIR}/ssh/00-linux-setup.conf"
+    install -C -D -m 0644 -o root -g root "${CFG_DIR}/ssh/00-linux-setup.conf" /etc/ssh/sshd_config.d/00-linux-setup.conf
     if sshd -t; then
       systemctl reload sshd || true
     else
@@ -768,13 +810,9 @@ EOF
 
   # --- UFW
   log "Configuring UFW"
-  # ufw writes these itself (ufw/backend.py, backend_iptables.py): back them
-  # up first, and drop the backups of the files it left alone.
-  UFW_FILES=(/etc/ufw/ufw.conf /etc/default/ufw /etc/ufw/user.rules /etc/ufw/user6.rules)
-  UFW_BACKUPS=()
-  for f in "${UFW_FILES[@]}"; do
-    UFW_BACKUPS+=("$(backup_config "$f")")
-  done
+  # The files ufw writes: backed up first, and the backups of the files it
+  # left alone dropped after the step.
+  backup_config_ufw_files
   # The rule for SSH comes before everything else: enabling the firewall
   # or denying incoming connections without it locks a remote host out
   # (issue #9). When the rule cannot be added, UFW stays as it is.
@@ -807,9 +845,7 @@ EOF
     warn "The UFW rule for SSH could not be added; leaving the firewall as it is"
     json_append "findings" '{"id":"firewall.ssh_rule_missing","title":"UFW was left unchanged: the rule for SSH could not be added","severity":"high","status":"unfixed","source":"ufw"}'
   fi
-  for i in "${!UFW_FILES[@]}"; do
-    backup_drop_unchanged "${UFW_BACKUPS[$i]}" "${UFW_FILES[$i]}"
-  done
+  backup_drop_unchanged_ufw_files
   # ufw --force enable runs "ufw-init start", which returns at once with
   # "Firewall already started" when UFW was active before this run
   # (ufw-init-functions, ufw_start), so it does not read the aligned file
@@ -1253,6 +1289,9 @@ if [[ "$MODE" == "fix" && -n "$TARGET" ]]; then
       log "Fix: Enabling UFW"
       # Same order as harden: the rule for SSH first, the firewall only
       # when the rule is there, and applied only when UFW says it is active.
+      # The files ufw writes are backed up first, and the backups of those
+      # it left alone are dropped at the end, as in harden.
+      backup_config_ufw_files
       if ! command -v ufw >/dev/null 2>&1; then
         json_add "fix_applied" "false"
         json_add "fix_error" "ufw is not installed"
@@ -1270,6 +1309,7 @@ if [[ "$MODE" == "fix" && -n "$TARGET" ]]; then
           json_add "fix_error" "UFW is not active after ufw --force enable"
         fi
       fi
+      backup_drop_unchanged_ufw_files
       ;;
     *)
       warn "Unknown fix target: $TARGET"

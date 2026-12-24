@@ -64,7 +64,7 @@ setup steps whose effect is still fresh, see
 
 All findings share the schema `id`, `title`, `severity`, `status`, `source`
 (sources: lynis, processes, ufw, sysctl, ssh, updates, apparmor, usbguard, aide, openscap, scan,
-services, packages, auditd, baseline).
+services, packages, auditd, baseline, falco, settings).
 
 ## Fixable findings (issue #128)
 
@@ -72,7 +72,7 @@ Only these findings have an automatic fix (GUI "Apply Fix" / "Apply All
 Fixes", CLI `fix <id>`); all others are informational:
 
 - `ssh.password_auth_enabled`: the baseline check reports it when the effective sshd configuration (`sshd -T`) allows password login. The fix sets `PasswordAuthentication no` in `/etc/ssh/sshd_config` after a backup, validates with `sshd -t` and reloads sshd only when `sshd -T` then reports `passwordauthentication no`. When another file of the sshd configuration, such as a drop-in in `/etc/ssh/sshd_config.d`, keeps password login on (sshd takes the first value it reads, and the drop-ins come first), sshd_config is restored, sshd is not reloaded and the fix is reported as not applied, naming that drop-in.
-- `firewall.disabled`: adds the UFW rule for the SSH server's port, then enables UFW; not applied when the rule cannot be added or UFW is not active afterwards
+- `firewall.disabled`: adds the UFW rule for the SSH server's port, then enables UFW; not applied when the rule cannot be added or UFW is not active afterwards. Each UFW file the fix changes is backed up first, as in `harden`
 - `lynis.KRNL-5830` — notes that a reboot applies kernel patches
 
 ## Consent on the CLI (issue #86)

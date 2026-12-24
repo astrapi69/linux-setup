@@ -86,10 +86,12 @@ last_call() { grep -n -e "$1" "$CALLS" | tail -n 1 | cut -d: -f1; }
 # Line number of the last systemctl call that changes something. Harden ends
 # with the baseline check, which asks systemctl for the state of units after
 # the AIDE step (list-unit-files, is-enabled, is-active in
-# verify-security-json.sh); those calls write nothing below the watched trees.
+# verify-security-json.sh, and show, with which its Falco alerts check finds
+# the name of a running Falco unit; show prints properties, systemctl(1));
+# those calls write nothing below the watched trees.
 last_systemctl_change() {
   grep -n -e '^systemctl' "$CALLS" \
-    | grep -v -E '^[0-9]+:systemctl (list-unit-files|is-enabled|is-active)( |$)' \
+    | grep -v -E '^[0-9]+:systemctl (list-unit-files|is-enabled|is-active|show)( |$)' \
     | tail -n 1 | cut -d: -f1
 }
 
