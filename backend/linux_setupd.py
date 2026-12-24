@@ -1,10 +1,13 @@
 #!/usr/bin/env python3
 import asyncio
+import contextlib
+import functools
 import hashlib
 import json
 import os
 import pwd
 import subprocess
+from concurrent.futures import ThreadPoolExecutor
 from dbus_next import Message
 from dbus_next.errors import DBusError
 from dbus_next.service import ServiceInterface, method
@@ -23,11 +26,29 @@ OBJ_PATH = "/org/astrapi/LinuxSetup1"
 IFACE = "org.astrapi.LinuxSetup1"
 VERSION = "0.1.0"
 PLAN_CHANGED = "org.astrapi.LinuxSetup1.Error.PlanChanged"
+IN_PROGRESS = "org.astrapi.LinuxSetup1.Error.InProgress"
 INVALID_ARGS = "org.freedesktop.DBus.Error.InvalidArgs"
 
 UNIT = "linux-setupd.service"
 # Time for the reply of the method to leave before the restart is asked for.
 RESTART_DELAY_SEC = 2.0
+
+# The guards, with the text of the IN_PROGRESS error of each. A method that
+# starts a script takes its guard after the authorization and holds it until
+# it has ended; a call that finds its guard taken ends at once with
+# IN_PROGRESS and starts nothing. The runs that change the system or write a
+# run's files (Audit, Harden, Fix, RestoreBackup, SetSettings) share RUN;
+# each check, the backup listing and Preview have a guard of their own.
+RUN = "run"
+GUARDS = {
+    RUN: "Another audit, harden, fix, restore or settings change is in progress; "
+         "try again when it has finished",
+    "preview": "A preview is in progress; try again when it has finished",
+    "process-check": "A process check is in progress; try again when it has finished",
+    "aide-check": "An AIDE check is in progress; try again when it has finished",
+    "compliance-scan": "A compliance scan is in progress; try again when it has finished",
+    "backup-list": "A backup listing is in progress; try again when it has finished",
+}
 
 def _is_plan(doc):
     """True for a plan document, the only thing a consent binds to.
@@ -88,6 +109,11 @@ class LinuxSetupService(ServiceInterface):
     authentication of the consent flow (issue #86). A method that awaits
     the authorization is a coroutine function; dbus-next runs it as a task
     and turns a DBusError it raises into the error reply.
+
+    A method that starts a script runs the backend function in a worker
+    thread, so the event loop answers other calls meanwhile. It holds its
+    guard (GUARDS) from after the authorization until it has ended; a call
+    that finds its guard taken ends at once with IN_PROGRESS.
     """
 
     def __init__(self, bus=None):
@@ -95,6 +121,41 @@ class LinuxSetupService(ServiceInterface):
         self.bus = bus
         # Consent binding (issue #86): hash of the last previewed plan per caller.
         self._preview_hashes = {}
+        # The guards taken, by name. Looked at and changed on the event
+        # loop's thread only.
+        self._taken = set()
+        # One worker per guard: a call that took its guard always finds a
+        # free worker, and the daemon runs no more threads than that.
+        self._workers = ThreadPoolExecutor(max_workers=len(GUARDS),
+                                           thread_name_prefix="linux-setupd")
+
+    def _take(self, guard):
+        """Take a guard, or end the call with IN_PROGRESS.
+
+        Runs on the event loop's thread and does not await between the look
+        and the take, so no other call runs in between.
+        """
+        if guard in self._taken:
+            raise DBusError(IN_PROGRESS, GUARDS[guard])
+        self._taken.add(guard)
+
+    def _release(self, guard):
+        self._taken.discard(guard)
+
+    @contextlib.contextmanager
+    def _guard(self, guard):
+        """Hold a guard while the block runs, released however it ends."""
+        self._take(guard)
+        try:
+            yield
+        finally:
+            self._release(guard)
+
+    async def _in_thread(self, fn, *args, **kwargs):
+        """Run a backend function in a worker thread and return its result."""
+        loop = asyncio.get_running_loop()
+        return await loop.run_in_executor(self._workers,
+                                          functools.partial(fn, *args, **kwargs))
 
     @method()
     def Version(self) -> 's':
@@ -104,7 +165,9 @@ class LinuxSetupService(ServiceInterface):
     async def Preview(self, profile: 's') -> 's':
         # Read-only plan for the consent flow (issue #86): no polkit needed.
         profile = _profile_arg(profile)
-        plan = run_plan(profile)
+        # One plan at a time: a Preview while another one runs is refused.
+        with self._guard("preview"):
+            plan = await self._in_thread(run_plan, profile)
         sender = auth.current_sender.get()
         if sender is not None:
             if _is_plan(plan):
@@ -122,25 +185,29 @@ class LinuxSetupService(ServiceInterface):
     async def ProcessCheck(self) -> 's':
         # Process snapshot check, changes nothing (issues #58, #78).
         await auth.require_authorization(self.bus)
-        return json.dumps(run_process_check())
+        with self._guard("process-check"):
+            return json.dumps(await self._in_thread(run_process_check))
 
     @method()
     async def AideCheck(self) -> 's':
         # AIDE integrity check, changes nothing (issues #75, #78).
         await auth.require_authorization(self.bus)
-        return json.dumps(run_aide_check())
+        with self._guard("aide-check"):
+            return json.dumps(await self._in_thread(run_aide_check))
 
     @method()
     async def ComplianceScan(self, profile: 's') -> 's':
         # OpenSCAP compliance scan, changes nothing (issues #76, #78).
         await auth.require_authorization(self.bus)
-        return json.dumps(run_compliance_scan(profile))
+        with self._guard("compliance-scan"):
+            return json.dumps(await self._in_thread(run_compliance_scan, profile))
 
     @method()
     async def ListBackups(self) -> 's':
         # Backup listing (issue #78).
         await auth.require_authorization(self.bus)
-        return json.dumps(list_backups())
+        with self._guard("backup-list"):
+            return json.dumps(await self._in_thread(list_backups))
 
     @method()
     async def ReadBackup(self, name: 's') -> 's':
@@ -152,45 +219,67 @@ class LinuxSetupService(ServiceInterface):
     async def RestoreBackup(self, backup: 's', target: 's') -> 's':
         # Root-level restore: polkit-guarded; GUI asks consent first (#86 flow).
         await auth.require_authorization(self.bus)
-        return json.dumps(restore_backup(backup, target))
+        with self._guard(RUN):
+            return json.dumps(await self._in_thread(restore_backup, backup, target))
 
     @method()
     async def Audit(self, profile: 's', quick: 'b') -> 's':
         profile = _profile_arg(profile)
         await auth.require_authorization(self.bus)
-        ok, meta = run_provision("audit", profile=profile, quick=bool(quick),
-                                 extra_env=await self._caller_env())
+        with self._guard(RUN):
+            extra_env = await self._caller_env()
+            ok, meta = await self._in_thread(run_provision, "audit", profile=profile,
+                                             quick=bool(quick), extra_env=extra_env)
         return json.dumps(meta)
 
     @method()
     async def Harden(self, profile: 's') -> 's':
         profile = _profile_arg(profile)
         await auth.require_authorization(self.bus)
-        # Consent binding (issue #86): apply only the exact previewed plan.
-        sender = auth.current_sender.get()
-        expected = self._preview_hashes.get(sender) if sender else None
-        plan = run_plan(profile)
-        if not _is_plan(plan):
-            raise DBusError(
-                PLAN_CHANGED,
-                "No plan could be computed for this profile; request Preview and consent again",
-            )
-        current_hash = _plan_hash(plan)
-        if expected is None or expected != current_hash:
-            raise DBusError(
-                PLAN_CHANGED,
-                "No matching preview for this plan; request Preview and consent again",
-            )
-        self._preview_hashes.pop(sender, None)
-        # harden installs this daemon's code and unit anew. The script must
-        # not restart the service it runs in (that would end the script),
-        # so it is told who started it, and the daemon restarts itself
-        # once the caller has its answer.
-        env = await self._caller_env()
-        env["LS_DAEMON_RUN"] = "1"
-        ok, meta = run_provision("harden", profile=profile, extra_env=env)
-        asyncio.get_running_loop().call_later(RESTART_DELAY_SEC, _restart_self)
+        # The comparison with the previewed plan, the end of the binding and
+        # the run are one unit under the run guard: of two calls after one
+        # preview, one passes the comparison.
+        self._take(RUN)
+        try:
+            # Consent binding (issue #86): apply only the exact previewed plan.
+            sender = auth.current_sender.get()
+            expected = self._preview_hashes.get(sender) if sender else None
+            plan = await self._in_thread(run_plan, profile)
+            if not _is_plan(plan):
+                raise DBusError(
+                    PLAN_CHANGED,
+                    "No plan could be computed for this profile; request Preview and consent again",
+                )
+            current_hash = _plan_hash(plan)
+            if expected is None or expected != current_hash:
+                raise DBusError(
+                    PLAN_CHANGED,
+                    "No matching preview for this plan; request Preview and consent again",
+                )
+            self._preview_hashes.pop(sender, None)
+            # harden installs this daemon's code and unit anew. The script must
+            # not restart the service it runs in (that would end the script),
+            # so it is told who started it, and the daemon restarts itself
+            # once the caller has its answer.
+            env = await self._caller_env()
+            env["LS_DAEMON_RUN"] = "1"
+            ok, meta = await self._in_thread(run_provision, "harden", profile=profile,
+                                             extra_env=env)
+        except BaseException:
+            self._release(RUN)
+            raise
+        # The run guard stays taken until the restart has been asked for: the
+        # restart ends every process of the service (KillMode=control-group,
+        # systemd.kill(5)), a run started in between included.
+        asyncio.get_running_loop().call_later(RESTART_DELAY_SEC, self._restart_after_harden)
         return json.dumps(meta)
+
+    def _restart_after_harden(self):
+        """Ask systemd for the restart after a harden run, then free the run guard."""
+        try:
+            _restart_self()
+        finally:
+            self._release(RUN)
 
     @method()
     async def GetLatest(self) -> 's':
@@ -209,25 +298,28 @@ class LinuxSetupService(ServiceInterface):
         # System-level change: polkit-guarded; the GUI shows old -> new and
         # asks consent before calling (issue #86 flow).
         await auth.require_authorization(self.bus)
-        store = settings.system_store()
-        try:
-            value = json.loads(value_json)
-            store.set(key, value)
-        except (KeyError, ValueError) as e:
-            raise DBusError("org.freedesktop.DBus.Error.InvalidArgs", str(e))
-        store.save()
-        # Apply the setting to the live system (issue #109).
-        try:
-            apply_system_setting(key, value)
-        except Exception as e:
-            raise DBusError("org.astrapi.LinuxSetup1.Error.ApplyFailed", str(e))
-        return json.dumps(store.as_dict())
+        with self._guard(RUN):
+            store = settings.system_store()
+            try:
+                value = json.loads(value_json)
+                store.set(key, value)
+            except (KeyError, ValueError) as e:
+                raise DBusError("org.freedesktop.DBus.Error.InvalidArgs", str(e))
+            store.save()
+            # Apply the setting to the live system (issue #109).
+            try:
+                await self._in_thread(apply_system_setting, key, value)
+            except Exception as e:
+                raise DBusError("org.astrapi.LinuxSetup1.Error.ApplyFailed", str(e))
+            return json.dumps(store.as_dict())
 
     @method()
     async def Fix(self, fix_id: 's') -> 's':
         await auth.require_authorization(self.bus)
-        ok, meta = run_provision("fix", profile=fix_id,
-                                 extra_env=await self._caller_env())
+        with self._guard(RUN):
+            extra_env = await self._caller_env()
+            ok, meta = await self._in_thread(run_provision, "fix", profile=fix_id,
+                                             extra_env=extra_env)
         return json.dumps(meta)
 
     async def _caller_env(self):

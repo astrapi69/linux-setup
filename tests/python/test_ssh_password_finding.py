@@ -6,6 +6,14 @@ Apply Fix only for a finding whose id has a fix (gui/findings_logic.py), and
 the one SSH fix is ssh.password_auth_enabled. The check runs here with a
 stub sshd first in PATH that prints the effective configuration in the shape
 sshd -T writes it: a lowercase keyword, a space, the value (sshd(8)).
+
+Password login has a second way in: with UsePAM yes, keyboard-interactive
+authentication asks PAM, which usually asks for the password, so "you
+should disable either PasswordAuthentication or KbdInteractiveAuthentication"
+(sshd_config(5), OpenSSH 10.2p1). sshd -T prints kbdinteractiveauthentication
+always and usepam only when sshd was built with PAM (servconf.c, dump_config,
+OpenSSH 10.2p1). The check reports ssh.kbd_interactive_with_pam when both are
+yes; it has no fix.
 """
 
 import json
@@ -13,10 +21,32 @@ import os
 import subprocess
 from pathlib import Path
 
+import pytest
+
 from gui import findings_logic
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 CHECK = REPO_ROOT / "scripts" / "verify-security-json.sh"
+
+# The four keys of the baseline, as the baseline sets them.
+BASELINE = "permitrootlogin no\npasswordauthentication no\nmaxauthtries 3\nx11forwarding no\n"
+
+KBD_PAM_FINDING = {
+    "id": "ssh.kbd_interactive_with_pam",
+    "title": ("sshd allows password login through PAM: kbdinteractiveauthentication=yes "
+              "with usepam=yes (expected kbdinteractiveauthentication no)"),
+    "detail": ("With UsePAM yes, keyboard-interactive authentication asks PAM, and PAM "
+               "usually asks for the account's password, so a password login over SSH "
+               "stays possible even with PasswordAuthentication no (sshd_config(5)). "
+               "Set KbdInteractiveAuthentication no in the sshd configuration: sshd takes "
+               "the first value it reads, and on Debian and Ubuntu the files in "
+               "/etc/ssh/sshd_config.d/ are read before /etc/ssh/sshd_config. Then run "
+               "sudo sshd -t, reload sshd and confirm with sudo sshd -T. Ubuntu's shipped "
+               "/etc/ssh/sshd_config sets KbdInteractiveAuthentication no."),
+    "severity": "medium",
+    "status": "unfixed",
+    "source": "ssh",
+}
 
 
 def _ssh_findings(tmp_path, effective):
@@ -88,3 +118,33 @@ def test_no_password_login_finding_when_password_login_is_off(tmp_path):
         "permitrootlogin no\npasswordauthentication no\nmaxauthtries 3\nx11forwarding no\n",
     )
     assert found == {}
+
+
+# --- keyboard-interactive login through PAM -----------------------------------
+
+def test_keyboard_interactive_login_with_pam(tmp_path):
+    found = _ssh_findings(tmp_path, BASELINE + "usepam yes\nkbdinteractiveauthentication yes\n")
+    assert found == {"ssh.kbd_interactive_with_pam": KBD_PAM_FINDING}
+    # The decision is a finding only: the GUI offers Details, not Apply Fix.
+    assert not findings_logic.is_fixable("ssh.kbd_interactive_with_pam")
+
+
+def test_password_login_and_keyboard_interactive_login_with_pam(tmp_path):
+    found = _ssh_findings(
+        tmp_path,
+        "permitrootlogin no\npasswordauthentication yes\nmaxauthtries 3\nx11forwarding no\n"
+        "usepam yes\nkbdinteractiveauthentication yes\n",
+    )
+    assert sorted(found) == ["ssh.kbd_interactive_with_pam", "ssh.password_auth_enabled"]
+    assert found["ssh.kbd_interactive_with_pam"] == KBD_PAM_FINDING
+
+
+@pytest.mark.parametrize("effective", [
+    "usepam yes\nkbdinteractiveauthentication no\n",
+    "usepam no\nkbdinteractiveauthentication yes\n",
+    # An sshd built without PAM prints no usepam line.
+    "kbdinteractiveauthentication yes\n",
+    "usepam yes\n",
+], ids=["kbd-off", "pam-off", "no-pam-in-sshd", "kbd-not-reported"])
+def test_no_keyboard_interactive_finding_unless_both_are_on(tmp_path, effective):
+    assert _ssh_findings(tmp_path, BASELINE + effective) == {}

@@ -34,6 +34,9 @@ The GUI has a **Settings** dialog (issue #88) with two tabs:
   schedule, mail recipient, process allowlist, expected listeners.
   Stored in `/etc/linux-setup/settings.json`. Changes show **old → new**
   and require explicit confirmation, then polkit authentication.
+  The mail recipient alone sends no mail: only the cron script
+  `etc/cron.daily/chkrootkit.sh` reads it, and linux-setup does not install
+  that script ([I set a mail recipient and get no mail](FAQ-&-Troubleshooting.md#i-set-a-mail-recipient-and-get-no-mail)).
 
 Root-change consent (preview + confirm + polkit) is **not disableable**.
 

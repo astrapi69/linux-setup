@@ -162,7 +162,7 @@ require explicit confirmation, then polkit (`SetSettings`), and are
 |-------|------|---------|----------------|
 | Automatic security updates | bool | on | writes `/etc/apt/apt.conf.d/20auto-upgrades` (1/0) |
 | Timer schedule | daily-07:00 / weekly-sun-03:00 | daily-07:00 | systemd drop-in override for security-check.timer |
-| Mail recipient | empty or one e-mail address | empty | `CHKROOTKIT_MAIL_TO` in `/etc/linux-setup/security.env` |
+| Mail recipient | empty or one e-mail address | empty | `CHKROOTKIT_MAIL_TO` in `/etc/linux-setup/security.env`, read only by `etc/cron.daily/chkrootkit.sh`, which linux-setup does not install |
 | Process allowlist | list of paths/comms | [] | merged into verify-processes.sh allowlist; a comm holds only for the executable of that file name in a root-only directory |
 | Expected listeners | list of comms | [] | merged into the expected listener set; holds only for the executable of that file name in a root-only directory |
 
@@ -175,6 +175,12 @@ not pass, from an earlier version or edited by hand, is read as empty;
 `harden` does not write it into `security.env` but empties
 `CHKROOTKIT_MAIL_TO` there, so no mail goes out, and reports the finding
 `settings.mail_recipient_invalid` until the recipient is set again.
+
+A recipient sends no mail by itself: only the cron script named in the
+table reads it and mails, and the daily check sends no mail. The field's
+placeholder says "No mail unless you install etc/cron.daily/chkrootkit.sh
+by hand"; how to install it:
+[I set a mail recipient and get no mail](FAQ-&-Troubleshooting.md#i-set-a-mail-recipient-and-get-no-mail).
 
 CLI equivalent: `linux-setup config list|get|set` (user-level).
 
@@ -206,6 +212,17 @@ method does anything: `ProcessCheck`, `AideCheck`, `ComplianceScan`,
 (plan-bound), `Fix`, `RestoreBackup`, `SetSettings`. A refused or
 cancelled authentication ends the call with `AccessDenied`; the GUI shows
 it as an error card. Contract: `backend/dbus-interfaces/org.astrapi.LinuxSetup1.xml`.
+
+A method that starts a script runs it beside the daemon's event loop, so
+the daemon answers other calls while it runs. One run at a time changes
+the system or writes a run's files: `Audit`, `Harden`, `Fix`,
+`RestoreBackup` and `SetSettings` share one guard, and `ProcessCheck`,
+`AideCheck`, `ComplianceScan`, `ListBackups` and `Preview` each run once
+at a time. A call that finds its kind of run in progress ends at once,
+after its authorization, with `org.astrapi.LinuxSetup1.Error.InProgress`
+and starts nothing; the GUI shows its text as an error card. After a
+harden run the guard stays taken until the daemon has asked systemd for
+its restart.
 
 > **PySide6** needs a working Qt platform plugin (xcb on X11/Wayland).
 
