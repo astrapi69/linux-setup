@@ -119,7 +119,12 @@ EARLIER_LAYOUT_TREE=/opt/linux-setup
 # restore (rollback.sh) copies a backup back onto one of these only, and
 # only a backup of that file. backup_config names a backup by the file's
 # name and the time, so no two of these may share a file name. A test
-# compares this list with the scripts.
+# compares this list with the scripts. A change of a system setting
+# (apply_system_setting in backend/services.py) rewrites 20auto-upgrades,
+# security.env and the timer override, which harden writes as well, and
+# backs each up with these functions first. override.conf is a name any
+# unit's drop-in may have: it is the only entry of that name, and the test
+# keeps it so.
 BACKED_UP_FILES=(
   /etc/ssh/sshd_config
   /etc/ssh/sshd_config.d/00-linux-setup.conf
@@ -127,6 +132,8 @@ BACKED_UP_FILES=(
   /etc/fail2ban/jail.d/linux-setup.local
   /etc/audit/rules.d/linux-setup.rules
   /etc/apt/apt.conf.d/20auto-upgrades
+  /etc/linux-setup/security.env
+  /etc/systemd/system/security-check.timer.d/override.conf
   /etc/ufw/sysctl.conf
   /etc/ufw/ufw.conf
   /etc/default/ufw
