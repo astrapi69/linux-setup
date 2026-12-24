@@ -476,6 +476,10 @@ def cmd_quickstart_commands(args):
 
 # --- TUI (AC-4.15) -----------------------------------------------------------
 
+# Key presses that reach every entry of the TUI's menu (18 entries in
+# merge train 2), down and then up again.
+MENU_KEYS = 40
+
 ANSI = re.compile(r"\x1b(\[[0-9;?]*[ -/]*[@-~]|\][^\x07]*\x07|[()][0-9A-Za-z]|[=>78])")
 
 
@@ -527,7 +531,19 @@ def cmd_tui(args):
     result = {"menu": False, "entries": {}, "verify_confirm": False, "verify_done": False, "exit": None}
     result["menu"] = wait_for(r"Select an action", 30)
     read_for(1.0)
+    # The menu shows as many entries as its list height (15) and scrolls
+    # the others into view: move down past the last entry, reading what is
+    # drawn, then back up to the first. The keys are xterm's cursor keys in
+    # application mode (terminfo kcud1 and kcuu1 of xterm). That the list
+    # stops at either end instead of wrapping is assumed; the question
+    # verify asks next shows whether the first entry is selected.
+    for _ in range(MENU_KEYS):
+        os.write(master, b"\x1bOB")
+        read_for(0.2)
     menu = "".join(screen)
+    for _ in range(MENU_KEYS):
+        os.write(master, b"\x1bOA")
+        read_for(0.2)
     for entry in args.entry:
         result["entries"][entry] = bool(re.search(rf"(?<![\w-]){re.escape(entry)}(?![\w-])", menu))
     # verify is the first entry of the menu: Enter runs it.
