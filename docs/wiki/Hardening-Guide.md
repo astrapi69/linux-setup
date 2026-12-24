@@ -51,8 +51,10 @@ runs no scanner; see [What harden skips, and what always runs fresh](#what-harde
 ## 📁 AIDE file integrity (desktop/server profiles)
 - Tuned `security/config/aide.conf` → `/etc/aide/aide.conf`
 - Baseline: harden takes it at its very end, after the last step that writes below the watched trees (`/etc`, `/usr`, ...), so a fresh harden is not reported against itself
-- Every later harden renews the baseline at its end. First it records what the check says against the old baseline (the findings of `check-aide.sh`) in `/var/lib/linux-setup/reports/aide_pre_renew_report.json`, so a renewal never swallows a change unseen; look at that file before you trust the new baseline. When the check found changes, the harden run lists them among its findings as `aide.baseline_renewed`, with the numbers of added, removed and changed entries
-- Accept changes outside harden (for example after package updates you have looked at): `sudo bash scripts/install-aide.sh --renew`. It runs `aide --update` (aide(1): checks the database and writes a new one; the new database goes to `aide.db.new`), records the report as above, moves `aide.db.new` over `/var/lib/aide/aide.db` and clears the last check report. Without a baseline it takes one. It is not run automatically on package updates
+- A later harden renews the baseline at its end only when its own run changed something AIDE watches: a file or directory below the trees of the installed `aide.conf` (searched with `find -cnewer` against the start of the run), or a package (`/var/lib/dpkg/status` changed during the run). A search that fails counts as a change, and so does a file that harden writes on every run (see "Still on every harden" below), for example `security.env` when a mail recipient is set. Otherwise the baseline stays as it is, the run says so in its output and with the finding `aide.baseline_kept` (info), and a change made outside harden stays for the next check to report
+- When it renews, it first records what the check says against the old baseline (the findings of `check-aide.sh`) in `/var/lib/linux-setup/reports/aide_pre_renew_report.json`, so a renewal never swallows a change unseen; look at that file before you trust the new baseline. When the check found changes, the harden run lists them among its findings as `aide.baseline_renewed`, with the numbers of added, removed and changed entries
+- Accept changes outside harden (for example after package updates you have looked at): `sudo bash scripts/install-aide.sh --renew`. It always renews: it runs `aide --update` (aide(1): checks the database and writes a new one; the new database goes to `aide.db.new`), records the report as above, moves `aide.db.new` over `/var/lib/aide/aide.db` and clears the last check report. Without a baseline it takes one. It is not run automatically on package updates
+- A renewal and an AIDE check run as root exclude each other through the lock `/run/linux-setup-aide.lock` (`flock`, util-linux): a renewal waits for a running check, at most an hour; a check that finds a renewal running does not run and says so (exit 4), and the last report stays
 - Weekly check: `aide-check.timer` (Sun 04:00) runs the root-owned `check-aide.sh`
 
 ## 🧪 Malware / audit tooling
@@ -79,11 +81,13 @@ Setup steps that run only when needed:
 | `ufw default <policy> <direction>` | UFW is not active, or `ufw status verbose` reports another default policy for that direction. ufw writes `/etc/default/ufw`, `after.rules` and `after6.rules` again on every call | |
 | Installing a file: config files, drop-ins, units, the timer scripts and the code trees below `/usr/local/lib/linux-setup/` | the file is missing, or its content, owner or mode differs from what harden installs | |
 | The daemon's venv, and `pip install dbus-next` | the venv is missing; `dbus_next` cannot be imported from it | |
+| Renewal of the AIDE baseline at the end (desktop and server profiles) | there is no baseline yet; or this run changed a package, or a file or directory below the trees `aide.conf` watches; or the search for such a change failed | `LS_AIDE_WATCHED_TREES` (paths separated by spaces), `LS_AIDE_DB`, `LS_AIDE_CONF`, `LS_DPKG_STATUS`, `LS_AIDE_LOCK`, `LS_AIDE_LOCK_WAIT` (seconds, default 3600) |
 
-A harden run says in its output whether `apt update` and
-`rkhunter --propupd` ran or were skipped, and why. `rkhunter --propupd`
-takes every file as it is as genuine, so running it less often also
-accepts fewer changes unseen.
+A harden run says in its output whether `apt update`,
+`rkhunter --propupd` and the renewal of the AIDE baseline ran or were
+skipped, and why. `rkhunter --propupd` and the renewal take every file as
+it is as genuine, so running them less often also accepts fewer changes
+unseen.
 
 A file that is already as harden installs it is not written again, nor are
 its owner and mode set again, so it keeps its inode and its times and a
@@ -95,8 +99,8 @@ Still on every harden: `apt install` (it changes nothing for packages that
 are installed), the comparison of each file with what harden installs, the
 System settings that are set (the mail recipient in
 `/etc/linux-setup/security.env` and the weekly schedule in the timer
-override are written again), `sysctl --system`, the restart of the daemon
-and the renewal of the AIDE baseline at the end.
+override are written again), `sysctl --system` and the restart of the
+daemon.
 
 Not run by harden: the scanners. Lynis and chkrootkit run in `audit`
 (`sudo bash scripts/provision-security.sh audit`, or `linux-setup audit`);
@@ -109,7 +113,7 @@ Always fresh, never cached:
 
 - At the end of every harden and every audit: the firewall state (`ufw status`), the baseline check (`verify-security-json.sh`) and the process check (`verify-processes.sh`).
 - In every audit: Lynis, and chkrootkit unless the audit is quick.
-- Whenever they are started (weekly timer, GUI button, script): the AIDE check (`check-aide.sh`) and the compliance scan (`compliance-scan.sh`). The baseline check shows the findings of their last run.
+- Whenever they are started (weekly timer, GUI button, script): the AIDE check (`check-aide.sh`) and the compliance scan (`compliance-scan.sh`). The baseline check shows the findings of their last run. An AIDE check started while harden renews the baseline does not run, and says so.
 
 ## 🗂️ Profiles
 See [Configuration & Profiles](Configuration-&-Profiles.md). `minimal` skips Falco/AIDE.

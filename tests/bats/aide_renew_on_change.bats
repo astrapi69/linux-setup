@@ -1,11 +1,11 @@
 #!/usr/bin/env bats
 # When the end of harden renews the AIDE baseline, and how a renewal and an
-# AIDE check meet (issue #151). The cases marked PIN hold today's
-# behaviour: every harden that finds a baseline renews it, whatever its run
-# changed, and a renewal and an AIDE check run whether or not the other one
-# runs (the lock file LS_AIDE_LOCK is held by the test only). A watched file
-# (below LS_AIDE_WATCHED_TREES) or a package (LS_DPKG_STATUS) that the run
-# changes lives in the temp directory.
+# AIDE check keep apart (issue #151). A renewal accepts every change since
+# the last baseline, so harden renews only when its own run changed
+# something AIDE watches: a file or directory below the watched trees
+# (LS_AIDE_WATCHED_TREES puts them into the temp directory), or a package
+# (LS_DPKG_STATUS), or when there is no baseline yet. A renewal holds a lock
+# (LS_AIDE_LOCK) that an AIDE check does not wait for.
 # Runs as root on the disposable CI runner with a stubbed PATH; skipped
 # everywhere else, because harden installs below /etc and /usr/local/lib.
 
@@ -152,12 +152,15 @@ hold_lock() {
   return 1
 }
 
-@test "PIN: a harden that changed nothing AIDE watches and no package renews the baseline all the same" {
+@test "a harden that changed nothing AIDE watches and no package keeps the baseline and says so" {
   echo old-baseline > "$DB"
   harden
-  [ "$(calls '^aide .*--update')" -eq 1 ]
-  [ "$(calls '^aide .*--init')" -eq 0 ]
-  [ "$(cat "$DB")" = "updated-baseline" ]
+  [ "$(calls '^aide .*--(update|init)')" -eq 0 ]
+  [ "$(cat "$DB")" = "old-baseline" ]
+  [[ "$output" == *"AIDE baseline renewal skipped: this run changed nothing below the trees AIDE watches and no package"* ]]
+  [ "$(finding aide.baseline_kept | jq 'length')" -eq 1 ]
+  [ "$(finding aide.baseline_kept | jq -r '.[0].severity + " " + .[0].status')" = "info ok" ]
+  [ "$(finding aide.baseline_renewed | jq 'length')" -eq 0 ]
 }
 
 @test "a harden that changed a watched file renews the baseline once" {
@@ -167,6 +170,8 @@ hold_lock() {
   [ "$(calls '^aide .*--update')" -eq 1 ]
   [ "$(calls '^aide .*--init')" -eq 0 ]
   [ "$(cat "$DB")" = "updated-baseline" ]
+  [[ "$output" == *"Taking the AIDE baseline: $WATCHED"*" changed in this run"* ]]
+  [ "$(finding aide.baseline_kept | jq 'length')" -eq 0 ]
 }
 
 @test "a harden that changed a package renews the baseline once" {
@@ -175,6 +180,7 @@ hold_lock() {
   harden
   [ "$(calls '^aide .*--update')" -eq 1 ]
   [ "$(cat "$DB")" = "updated-baseline" ]
+  [[ "$output" == *"Taking the AIDE baseline: a package changed in this run"* ]]
 }
 
 @test "a harden without a baseline takes one" {
@@ -182,6 +188,7 @@ hold_lock() {
   [ "$(calls '^aide .*--init')" -eq 1 ]
   [ "$(calls '^aide .*--update')" -eq 0 ]
   [ "$(cat "$DB")" = "new-baseline" ]
+  [[ "$output" == *"Taking the AIDE baseline: there is no baseline yet"* ]]
 }
 
 @test "a harden whose search for changes fails renews the baseline" {
@@ -190,34 +197,38 @@ hold_lock() {
   harden
   [ "$(calls '^aide .*--update')" -eq 1 ]
   [ "$(cat "$DB")" = "updated-baseline" ]
+  [[ "$output" == *"the search for changes below $WATCHED failed"* ]]
 }
 
-@test "PIN: an AIDE check as root runs while the lock is held and writes its report" {
+@test "an AIDE check as root while the baseline is renewed does not run, says so and does not wait" {
   hold_lock 60
   run run_env timeout 30 bash "$REPO_ROOT/scripts/check-aide.sh" --json-out "$STUB/check.json"
   echo "$output"
-  [ "$status" -eq 1 ]
-  [ "$(calls '^aide .*--check')" -eq 1 ]
-  [ -e "$STUB/check.json" ]
+  [ "$status" -eq 4 ]
+  [[ "$output" == *"harden is renewing the AIDE baseline right now"* ]]
+  [ "$(calls '^aide ')" -eq 0 ]
+  [ ! -e "$STUB/check.json" ]
 }
 
-@test "PIN: a renewal renews at once while the lock is held for a short time" {
+@test "a renewal waits for a running AIDE check, then renews" {
   echo old-baseline > "$DB"
   hold_lock 3
   run run_env bash "$REPO_ROOT/scripts/install-aide.sh" --renew
   echo "$output"
   [ "$status" -eq 0 ]
+  [[ "$output" == *"An AIDE check runs right now; the renewal waits for it to end"* ]]
   [ "$(calls '^aide .*--update')" -eq 1 ]
   [ "$(cat "$DB")" = "updated-baseline" ]
 }
 
-@test "PIN: a renewal renews while the lock is held longer than it would wait" {
+@test "a renewal that does not get the lock in time keeps the old baseline" {
   echo old-baseline > "$DB"
   hold_lock 60
   LOCK_WAIT=1
   run run_env bash "$REPO_ROOT/scripts/install-aide.sh" --renew
   echo "$output"
-  [ "$status" -eq 0 ]
-  [ "$(calls '^aide .*--update')" -eq 1 ]
-  [ "$(cat "$DB")" = "updated-baseline" ]
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"the AIDE check did not end within 1 seconds; the old baseline stays"* ]]
+  [ "$(calls '^aide ')" -eq 0 ]
+  [ "$(cat "$DB")" = "old-baseline" ]
 }
