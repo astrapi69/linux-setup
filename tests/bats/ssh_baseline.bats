@@ -71,7 +71,7 @@ EOF
   run sudo env PATH="$STUB:$PATH" bash "$REPO_ROOT/scripts/provision-security.sh" harden
   [ "$status" -eq 0 ]
   [ ! -f /etc/ssh/sshd_config.d/00-linux-setup.conf ]
-  ! grep -q "^systemctl reload sshd" "$CALLS"
+  ! grep -qE "^systemctl reload (ssh|sshd)(\.service)?$" "$CALLS"
 }
 
 @test "verify-security-json emits findings for deviating SSH settings" {
