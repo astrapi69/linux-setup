@@ -83,8 +83,9 @@ error card with the fix hint.
 ### Backups
 Opens the backup browser:
 1. Lists backups **with their full path** in `/var/backups/linux-setup/`.
-   Backups are created **automatically** before harden, the SSH fix,
-   `install-aide.sh` or `install-falco.sh` changes one of the files listed in
+   Backups are created **automatically** before harden, the SSH fix, the
+   firewall fix, `install-aide.sh`, `install-auditd.sh` or `install-falco.sh`
+   changes one of the files listed in
    [Rollback & Recovery](Rollback-&-Recovery.md); you never need to
    create them yourself.
 2. Select one → the content is fetched (`ReadBackup`) and shown in the
@@ -106,7 +107,8 @@ scanner: Lynis and chkrootkit belong to the audit, see
 ### Apply All Fixes
 Applies every **fixable** finding currently shown, sequentially:
 consent dialog lists them → polkit → each fix runs in turn and is
-reported as applied or not applied; the firewall fix makes no backup.
+reported as applied or not applied; the firewall fix backs up the UFW
+files it changes, as harden does.
 If none are fixable, an info dialog explains that
 informational findings have no automatic fix.
 
@@ -162,7 +164,7 @@ require explicit confirmation, then polkit (`SetSettings`), and are
 |-------|------|---------|----------------|
 | Automatic security updates | bool | on | writes `/etc/apt/apt.conf.d/20auto-upgrades` (1/0) |
 | Timer schedule | daily-07:00 / weekly-sun-03:00 | daily-07:00 | systemd drop-in override for security-check.timer |
-| Mail recipient | empty or one e-mail address | empty | `CHKROOTKIT_MAIL_TO` in `/etc/linux-setup/security.env` |
+| Mail recipient | empty or one e-mail address | empty | `CHKROOTKIT_MAIL_TO` in `/etc/linux-setup/security.env`, read only by `etc/cron.daily/chkrootkit.sh`, which linux-setup does not install |
 | Process allowlist | list of paths/comms | [] | merged into verify-processes.sh allowlist; a comm holds only for the executable of that file name in a root-only directory |
 | Expected listeners | list of comms | [] | merged into the expected listener set; holds only for the executable of that file name in a root-only directory |
 
@@ -175,6 +177,12 @@ not pass, from an earlier version or edited by hand, is read as empty;
 `harden` does not write it into `security.env` but empties
 `CHKROOTKIT_MAIL_TO` there, so no mail goes out, and reports the finding
 `settings.mail_recipient_invalid` until the recipient is set again.
+
+A recipient sends no mail by itself: only the cron script named in the
+table reads it and mails, and the daily check sends no mail. The field's
+placeholder says "No mail unless you install etc/cron.daily/chkrootkit.sh
+by hand"; how to install it:
+[I set a mail recipient and get no mail](FAQ-&-Troubleshooting.md#i-set-a-mail-recipient-and-get-no-mail).
 
 CLI equivalent: `linux-setup config list|get|set` (user-level).
 

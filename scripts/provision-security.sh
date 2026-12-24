@@ -568,6 +568,30 @@ ufw_allow_ssh() {
   return 0
 }
 
+# ufw writes these itself (ufw/backend.py, backend_iptables.py), so what a
+# step that runs ufw changes in them cannot be compared beforehand. Before
+# the step, backup_config_ufw_files backs up each of them that is there and
+# keeps the backups' paths in UFW_BACKUPS (empty for a missing file); after
+# it, backup_drop_unchanged_ufw_files removes the backups of the files the
+# step left as they were. harden's firewall step and the fix
+# firewall.disabled both run ufw between the two.
+UFW_FILES=(/etc/ufw/ufw.conf /etc/default/ufw /etc/ufw/user.rules /etc/ufw/user6.rules)
+UFW_BACKUPS=()
+backup_config_ufw_files() {
+  local f
+  UFW_BACKUPS=()
+  for f in "${UFW_FILES[@]}"; do
+    UFW_BACKUPS+=("$(backup_config "$f")")
+  done
+}
+
+backup_drop_unchanged_ufw_files() {
+  local i
+  for i in "${!UFW_FILES[@]}"; do
+    backup_drop_unchanged "${UFW_BACKUPS[$i]}" "${UFW_FILES[$i]}"
+  done
+}
+
 # True when UFW is active. ufw status prints "Status: active" then;
 # LC_ALL=C keeps the line in English whatever the locale.
 ufw_is_active() {
@@ -786,13 +810,9 @@ EOF
 
   # --- UFW
   log "Configuring UFW"
-  # ufw writes these itself (ufw/backend.py, backend_iptables.py): back them
-  # up first, and drop the backups of the files it left alone.
-  UFW_FILES=(/etc/ufw/ufw.conf /etc/default/ufw /etc/ufw/user.rules /etc/ufw/user6.rules)
-  UFW_BACKUPS=()
-  for f in "${UFW_FILES[@]}"; do
-    UFW_BACKUPS+=("$(backup_config "$f")")
-  done
+  # The files ufw writes: backed up first, and the backups of the files it
+  # left alone dropped after the step.
+  backup_config_ufw_files
   # The rule for SSH comes before everything else: enabling the firewall
   # or denying incoming connections without it locks a remote host out
   # (issue #9). When the rule cannot be added, UFW stays as it is.
@@ -825,9 +845,7 @@ EOF
     warn "The UFW rule for SSH could not be added; leaving the firewall as it is"
     json_append "findings" '{"id":"firewall.ssh_rule_missing","title":"UFW was left unchanged: the rule for SSH could not be added","severity":"high","status":"unfixed","source":"ufw"}'
   fi
-  for i in "${!UFW_FILES[@]}"; do
-    backup_drop_unchanged "${UFW_BACKUPS[$i]}" "${UFW_FILES[$i]}"
-  done
+  backup_drop_unchanged_ufw_files
   # ufw --force enable runs "ufw-init start", which returns at once with
   # "Firewall already started" when UFW was active before this run
   # (ufw-init-functions, ufw_start), so it does not read the aligned file
@@ -1271,6 +1289,9 @@ if [[ "$MODE" == "fix" && -n "$TARGET" ]]; then
       log "Fix: Enabling UFW"
       # Same order as harden: the rule for SSH first, the firewall only
       # when the rule is there, and applied only when UFW says it is active.
+      # The files ufw writes are backed up first, and the backups of those
+      # it left alone are dropped at the end, as in harden.
+      backup_config_ufw_files
       if ! command -v ufw >/dev/null 2>&1; then
         json_add "fix_applied" "false"
         json_add "fix_error" "ufw is not installed"
@@ -1288,6 +1309,7 @@ if [[ "$MODE" == "fix" && -n "$TARGET" ]]; then
           json_add "fix_error" "UFW is not active after ufw --force enable"
         fi
       fi
+      backup_drop_unchanged_ufw_files
       ;;
     *)
       warn "Unknown fix target: $TARGET"
