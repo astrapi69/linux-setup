@@ -212,7 +212,8 @@ def run_process_check():
 
 
 def _run_report_script(script_name, extra_args=()):
-    """Run a read-only check script that writes a JSON report; return it."""
+    """Run a read-only check script that writes a JSON report; return it,
+    with the script's output (output) and exit code (returncode) added."""
     repo = pathlib.Path(__file__).resolve().parents[1]
     script = repo / "scripts" / script_name
     if not script.exists():
@@ -226,6 +227,8 @@ def _run_report_script(script_name, extra_args=()):
         with open(report_path, encoding="utf-8") as f:
             doc = json.load(f)
         doc["output"] = (proc.stdout or "")[-20000:]
+        # The CLI's aide ends with it (check-aide.sh: 1 = differences).
+        doc["returncode"] = proc.returncode
         return doc
     except Exception as e:
         # Prefer the script's own stderr message over a JSON parse error

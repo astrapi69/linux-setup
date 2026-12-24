@@ -37,8 +37,9 @@ STATUSES = ("ok", "unfixed")
 
 # A check report as the backend returns it: the script's document
 # (verify-processes.sh, check-aide.sh, compliance-scan.sh), with the
-# script's output added, or the backend's error document when the script
-# left none. Only the findings list is always there.
+# script's output added (and, for check-aide.sh and compliance-scan.sh,
+# its exit code), or the backend's error document when the script left
+# none. Only the findings list is always there.
 REPORT_FIELDS = {
     "findings": list,
 }

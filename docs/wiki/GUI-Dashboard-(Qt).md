@@ -185,7 +185,7 @@ Stored in `~/.config/linux-setup/settings.json`, applied immediately.
 | Field | Type | Default | Effect |
 |-------|------|---------|--------|
 | Default profile | desktop/server/minimal | desktop | profile used by Audit and Apply All Safe Fixes |
-| Refresh interval (s) | 5–3600 | 60 | GUI refresh cadence |
+| Refresh interval (s) | 5–3600 | 60 | every this many seconds the window asks the daemon for the last run, without a password prompt, and shows it when it has changed |
 | Open report after a run | bool | off | on: after an audit, Apply All Safe Fixes, a fix or Apply All Fixes, opens `~/linux-setup-report/latest.md` with your system handler, when that run wrote it |
 | Enable notifications | bool | on | on: when a run the GUI started has ended, the desktop shows a notification with its outcome in one line |
 | Preview before read-only actions | bool | on | on: Run Quick Audit, Run Full Audit, Check Processes, AIDE Check and Compliance Scan first say what will run and ask; off: they start at once |
@@ -222,6 +222,22 @@ ends no run.
   the run's start, nothing opens and the output log says why. The daemon's
   copy under `/var/lib/linux-setup/reports/` is never opened by this
   setting; **Open Full Report** still falls back to it.
+
+**Refresh interval (s)** is read each time a refresh is due and when the
+Settings dialog closes, so a change counts without a restart. At each refresh the
+window asks the daemon for the last run (`GetLatest`) with a call nobody
+clicked, which never puts a password prompt on the screen (see
+[Password prompts](#password-prompts)). When the last run has changed since
+the window showed one, for example after a run from the CLI, the TUI or a
+timer, the window shows it as when it opens: the finding cards and the
+status line. It refreshes nothing while a run goes on, while a dialog
+waits for your answer, or while the refresh before is still pending, and it
+does not show the last run of its own audit, harden or fix again over that
+run's result. When polkit no longer keeps your authorization, the daemon
+refuses the refresh: the window stays as it is, and a refused or failed
+refresh writes one line in the output log, and no other until a refresh
+succeeds. A click that asks for the password again lets the refresh go on.
+The timer stops when the window closes.
 
 Root-change consent (preview + confirm + polkit) is **not disableable**:
 Apply Fix, Apply All Fixes, Apply All Safe Fixes, a restore from Backups

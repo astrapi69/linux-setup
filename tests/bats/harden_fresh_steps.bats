@@ -7,6 +7,8 @@
 #   when it exists (touched by APT::Update::Post-Invoke-Success in
 #   /etc/apt/apt.conf.d/15update-stamp of update-notifier-common), else as
 #   the newest file in the lists directory; no lists at all are not fresh.
+#   The AIDE installer, which harden calls for a profile with AIDE, follows
+#   the same rule.
 # - rkhunter --propupd: dpkg rewrites its status file on every package
 #   change; the property database rkhunter.dat is renewed when it is older,
 #   or when there is none.
@@ -201,6 +203,42 @@ finding() {
     [ "$(apt_sequence)" = "$expected" ]
     [[ "$output" == *"$said"* ]]
   done
+}
+
+# The AIDE installer, with the seams of the package lists in its
+# environment as harden passes them on, and its aide.conf and backups in the
+# temp directory.
+aide_installer() {
+  run sudo env PATH="$STUB:$PATH" \
+    LS_APT_UPDATE_STAMP="$STAMP" LS_APT_LISTS_DIR="$LISTS" \
+    LS_AIDE_CONF="$STUB/aide.conf" LS_AIDE_DB="$STUB/aide.db" LS_BACKUP_DIR="$STUB/backups" \
+    bash "$REPO_ROOT/scripts/install-aide.sh" --no-baseline
+  if [ "$status" -ne 0 ]; then
+    printf '%s\n' "$output" >&2
+  fi
+}
+
+# The calls of apt-get update and apt-get install, in their order, as one
+# line.
+apt_get_sequence() {
+  { grep -E '^apt-get (update|install)( |$)' "$CALLS" || true; } | cut -d' ' -f2 | paste -sd' ' -
+}
+
+@test "the AIDE installer with an update stamp one hour old runs no apt-get update" {
+  touch -d '1 hour ago' "$STAMP"
+  aide_installer
+  [ "$status" -eq 0 ]
+  cat "$CALLS"
+  [ "$(apt_get_sequence)" = "install" ]
+  [ "$(calls '^apt-get install -y aide aide-common$')" -eq 1 ]
+}
+
+@test "the AIDE installer with an update stamp seven hours old runs apt-get update first" {
+  touch -d '7 hours ago' "$STAMP"
+  aide_installer
+  [ "$status" -eq 0 ]
+  cat "$CALLS"
+  [ "$(apt_get_sequence)" = "update install" ]
 }
 
 @test "harden with a fresh update stamp whose install fails once" {
