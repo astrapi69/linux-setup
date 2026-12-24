@@ -3,7 +3,9 @@
 # /etc/apt/apt.conf.d/20auto-upgrades, the files UFW changes
 # (/etc/ufw/ufw.conf, /etc/default/ufw, /etc/ufw/user.rules, user6.rules;
 # ufw/backend.py files{} and backend_iptables.py _write_rules) and the Falco
-# local rules. A file that the step leaves as it is gets no backup, so a
+# local rules, and the files the system settings harden applies are written
+# into (security.env and the timer override). A file that the step leaves as
+# it is gets no backup, so a
 # repeated harden does not add copies of the same content. The same holds
 # for the firewall fix (firewall.disabled), which writes the UFW files as
 # harden does, and for install-auditd.sh, which writes the audit rules.
@@ -71,6 +73,7 @@ EOF
     /etc/ufw/user.rules
     /etc/ufw/user6.rules
     /etc/audit/rules.d/linux-setup.rules
+    /etc/systemd/system/security-check.timer.d/override.conf
   )
   local i=0 f
   for f in "${MANAGED[@]}"; do
@@ -79,7 +82,8 @@ EOF
     fi
     i=$((i + 1))
   done
-  sudo mkdir -p /etc/apt/apt.conf.d /etc/falco /etc/ufw /etc/default /etc/audit/rules.d
+  sudo mkdir -p /etc/apt/apt.conf.d /etc/falco /etc/ufw /etc/default /etc/audit/rules.d \
+    /etc/systemd/system/security-check.timer.d
   AUDIT_DIR_MODE=""
   unplant_all
 }
@@ -116,7 +120,7 @@ plant() {
 
 run_harden() {
   run sudo env PATH="$STUB:$PATH" LS_BACKUP_DIR="$BACKUPS" \
-    LS_SETTINGS_FILE="$STUB/settings.json" \
+    LS_SETTINGS_FILE="$STUB/settings.json" LS_SECURITY_ENV="$STUB/security.env" \
     bash "$REPO_ROOT/scripts/provision-security.sh" harden
   if [ "$status" -ne 0 ]; then
     printf '%s\n' "$output" >&2
@@ -240,6 +244,58 @@ plant_ufw_files() {
   [ "$(backup_count 20auto-upgrades)" -eq 1 ]
   [ "$(backup_content 20auto-upgrades)" = 'before-the-run' ]
   grep -q 'Unattended-Upgrade "0"' /etc/apt/apt.conf.d/20auto-upgrades
+}
+
+# --- security.env and the timer override -----------------------------------
+# harden writes the system settings mail.recipient into security.env
+# (LS_SECURITY_ENV puts it into the stub directory) and timer.schedule into
+# the timer override.
+
+WEEKLY_OVERRIDE='[Timer]
+OnCalendar=
+OnCalendar=Sun *-*-* 03:00:00'
+OTHER_OVERRIDE='[Timer]
+OnCalendar=
+OnCalendar=Mon *-*-* 01:00:00'
+
+settings_weekly_with_recipient() {
+  printf '{"mail.recipient": "new@example.org", "timer.schedule": "weekly-sun-03:00"}' > "$STUB/settings.json"
+}
+
+@test "harden backs up security.env and the timer override that it changes, once" {
+  settings_weekly_with_recipient
+  printf '# own line\nCHKROOTKIT_MAIL_TO="old@example.org"\n' > "$STUB/security.env"
+  plant /etc/systemd/system/security-check.timer.d/override.conf "$OTHER_OVERRIDE"
+  run_harden
+  [ "$(cat "$STUB/security.env")" = "$(printf '# own line\nCHKROOTKIT_MAIL_TO="new@example.org"')" ]
+  [ "$(sudo cat /etc/systemd/system/security-check.timer.d/override.conf)" = "$WEEKLY_OVERRIDE" ]
+  [ "$(backup_count security.env)" -eq 1 ]
+  [ "$(backup_content security.env)" = "$(printf '# own line\nCHKROOTKIT_MAIL_TO="old@example.org"')" ]
+  [ "$(backup_count override.conf)" -eq 1 ]
+  [ "$(backup_content override.conf)" = "$OTHER_OVERRIDE" ]
+  # A second harden finds both as the first one left them.
+  run_harden
+  [ "$(backup_count security.env)" -eq 1 ]
+  [ "$(backup_count override.conf)" -eq 1 ]
+}
+
+@test "harden takes no backup of security.env and the timer override that already have the content" {
+  settings_weekly_with_recipient
+  printf '# own line\nCHKROOTKIT_MAIL_TO="new@example.org"\n' > "$STUB/security.env"
+  plant /etc/systemd/system/security-check.timer.d/override.conf "$WEEKLY_OVERRIDE"
+  run_harden
+  [ "$(backup_count security.env)" -eq 0 ]
+  [ "$(backup_count override.conf)" -eq 0 ]
+}
+
+@test "harden takes no backup and no error when security.env and the timer override do not exist" {
+  settings_weekly_with_recipient
+  rm -f "$STUB/security.env"
+  run_harden
+  [ "$(cat "$STUB/security.env")" = 'CHKROOTKIT_MAIL_TO="new@example.org"' ]
+  [ "$(sudo cat /etc/systemd/system/security-check.timer.d/override.conf)" = "$WEEKLY_OVERRIDE" ]
+  [ "$(backup_count security.env)" -eq 0 ]
+  [ "$(backup_count override.conf)" -eq 0 ]
 }
 
 # --- UFW ------------------------------------------------------------------
