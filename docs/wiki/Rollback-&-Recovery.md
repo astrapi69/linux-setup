@@ -23,7 +23,7 @@ the GUI overwrites or removes it, a copy is made of:
 | `/etc/audit/rules.d/linux-setup.rules` | the audit rules, by `harden` and by `install-auditd.sh` |
 | `/etc/apt/apt.conf.d/20auto-upgrades` | the automatic updates step, and a change of the System setting Automatic security updates |
 | `/etc/linux-setup/security.env` | the mail recipient (`CHKROOTKIT_MAIL_TO`), by `harden` and by a change of the System setting Mail recipient |
-| `/etc/systemd/system/security-check.timer.d/override.conf` | the timer schedule of `security-check.timer`, by `harden` (weekly schedule) and by a change of the System setting Timer schedule, which writes it for the weekly schedule and removes it for the daily one; its backups are named `override.conf_...` |
+| `/etc/systemd/system/security-check.timer.d/override.conf` | the timer schedule of `security-check.timer`, by `harden` and by a change of the System setting Timer schedule: both write it for the weekly schedule and remove it for the daily one (`harden` only when it holds what the weekly schedule writes); its backups are named `override.conf_...` |
 | `/etc/ufw/ufw.conf`, `/etc/default/ufw`, `/etc/ufw/user.rules`, `/etc/ufw/user6.rules` | enabling UFW, its default policies and its rules, by `harden` and by the firewall fix (`firewall.disabled`; only the files UFW really changed) |
 | `/etc/falco/falco_rules.local.yaml` | `install-falco.sh` |
 | `/etc/systemd/system/linux-setup-audit.timer`, `/etc/systemd/system/linux-setup-audit.service`, `/usr/bin/linux-setup-backend`, `/usr/bin/linux-setupd` | `harden`, which removes the units and launchers of an earlier layout (see Scheduling & Automation); a restore only puts the file back, it does not enable or start a unit, and the next `audit` reports the file again |
@@ -32,8 +32,8 @@ A file gets no backup when the step leaves its content as it is, so a
 repeated run adds no copy of content that is already in place. Three
 exceptions: the SSH fix backs up `/etc/ssh/sshd_config` every time it runs,
 `harden` backs up each file of an earlier layout before it removes it, and
-a change of the Timer schedule to the daily one backs up the override
-before it removes it.
+the daily Timer schedule, in `harden` and in a change of the setting, backs
+up the override before it removes it.
 
 This table is the list `BACKED_UP_FILES` in `scripts/common.sh`: the files
 a restore writes. A backup is named after its file:
@@ -160,12 +160,16 @@ writes the stored value again:
 |---|---|---|
 | `20auto-upgrades` | writes it from Automatic security updates, always | writes it |
 | `security.env` | writes the `CHKROOTKIT_MAIL_TO` line from Mail recipient when one is stored (empties it when the stored value is not an address); leaves the file as restored when the setting is empty; every other line stays as restored | writes the `CHKROOTKIT_MAIL_TO` line |
-| timer override | writes it when Timer schedule is weekly-sun-03:00; leaves it as restored when the schedule is daily-07:00 | writes it for the weekly schedule, removes it for the daily one |
+| timer override | writes it when Timer schedule is weekly-sun-03:00; when the schedule is daily-07:00, removes it if it holds what the weekly schedule writes and leaves any other content as restored | writes it for the weekly schedule, removes it for the daily one |
 
 Each of these writes backs up the restored file first when it changes its
 content. To keep what a restored file says, set the stored setting to the
-same value. A restored override of your own, which no setting writes, stays
-while the schedule is daily-07:00 and the setting is not changed.
+same value. `harden` removes only the override it wrote itself; a change of
+the setting removes or rewrites the file whatever it holds, after a backup.
+So a restored override of your own, which no setting writes, stays while the
+schedule is daily-07:00 and the setting is not changed. When either of them
+writes, changes or removes the override, it runs `systemctl daemon-reload`
+and `systemctl try-restart security-check.timer`.
 
 ➡️ Verify integrity after a restore:
 

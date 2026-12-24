@@ -751,22 +751,38 @@ if [[ "$MODE" == "harden" ]]; then
 
   # Apply system settings (issue #109): updates.auto (above), timer.schedule,
   # mail.recipient from /etc/linux-setup/settings.json (LS_SETTINGS_FILE seam).
+  # The timer is restarted after the units are installed below when this
+  # writes, changes or removes the override, as a change of the setting
+  # restarts it.
+  TIMER_RESTART=0
   if [[ -f "$SETTINGS_FILE" ]] && command -v jq >/dev/null 2>&1; then
-    if [[ "$(jq -r '.["timer.schedule"] // "daily-07:00"' "$SETTINGS_FILE")" == "weekly-sun-03:00" ]]; then
-      log "System settings: weekly timer schedule (Sun 03:00)"
-      install -d -m 0755 /etc/systemd/system/security-check.timer.d
-      # Backed up first when it holds something else (issue #70, decision
-      # E5), then rewritten in place, so its owner and mode stay.
-      TIMER_OVERRIDE_NEW="$(mktemp)"
-      cat >"$TIMER_OVERRIDE_NEW" <<'EOF'
+    TIMER_OVERRIDE=/etc/systemd/system/security-check.timer.d/override.conf
+    # What the weekly schedule writes into the override.
+    TIMER_OVERRIDE_WEEKLY="$(mktemp)"
+    cat >"$TIMER_OVERRIDE_WEEKLY" <<'EOF'
 [Timer]
 OnCalendar=
 OnCalendar=Sun *-*-* 03:00:00
 EOF
-      backup_config_if_changed /etc/systemd/system/security-check.timer.d/override.conf "$TIMER_OVERRIDE_NEW"
-      cat -- "$TIMER_OVERRIDE_NEW" >/etc/systemd/system/security-check.timer.d/override.conf
-      rm -f -- "$TIMER_OVERRIDE_NEW"
+    if [[ "$(jq -r '.["timer.schedule"] // "daily-07:00"' "$SETTINGS_FILE")" == "weekly-sun-03:00" ]]; then
+      log "System settings: weekly timer schedule (Sun 03:00)"
+      install -d -m 0755 /etc/systemd/system/security-check.timer.d
+      cmp -s -- "$TIMER_OVERRIDE" "$TIMER_OVERRIDE_WEEKLY" || TIMER_RESTART=1
+      # Backed up first when it holds something else (issue #70), then
+      # rewritten in place, so its owner and mode stay.
+      backup_config_if_changed "$TIMER_OVERRIDE" "$TIMER_OVERRIDE_WEEKLY"
+      cat -- "$TIMER_OVERRIDE_WEEKLY" >"$TIMER_OVERRIDE"
+    elif [[ -f "$TIMER_OVERRIDE" ]] && cmp -s -- "$TIMER_OVERRIDE" "$TIMER_OVERRIDE_WEEKLY"; then
+      # The daily schedule is the timer's own: the override the weekly
+      # schedule wrote goes, after a backup, as a change of the setting to
+      # daily removes it. An override with other content is not this
+      # setting's and stays.
+      log "System settings: daily timer schedule, removing the weekly override"
+      backup_config "$TIMER_OVERRIDE" >/dev/null
+      rm -f -- "$TIMER_OVERRIDE"
+      TIMER_RESTART=1
     fi
+    rm -f -- "$TIMER_OVERRIDE_WEEKLY"
     # mail.recipient goes into security.env, which root shells source, only
     # as one e-mail address (is_mail_address, common.sh). jq prints the
     # stored value as JSON text: a string in quotes, with any character
@@ -790,7 +806,7 @@ EOF
         json_append "findings" '{"id":"settings.mail_recipient_invalid","title":"The stored mail recipient is not an e-mail address; chkrootkit mails nothing until it is set again","severity":"medium","status":"unfixed","source":"settings"}'
       fi
       # The line is set in a copy first, so that security.env is backed up
-      # only when the line changes it (issue #70, decision E5); the copy is
+      # only when the line changes it (issue #70); the copy is
       # then written into the file in place, so its owner and mode stay.
       SEC_ENV_NEW="$(mktemp)"
       if [[ -f "$SEC_ENV" ]]; then
@@ -1040,6 +1056,9 @@ EOF
 
   systemctl daemon-reload
   systemctl enable --now security-check.timer
+  if [[ "${TIMER_RESTART:-0}" == 1 ]]; then
+    systemctl try-restart security-check.timer
+  fi
 
   # The units and launchers of an earlier layout (common.sh) go; the
   # baseline below is taken after this.

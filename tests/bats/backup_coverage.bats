@@ -294,25 +294,62 @@ settings_weekly_with_recipient() {
   [ "$(backup_count override.conf)" -eq 0 ]
 }
 
-@test "PIN: harden with the daily schedule leaves the override a weekly schedule wrote" {
-  # A change of the setting to daily removes the override; harden does not,
-  # so the timer keeps the weekly schedule that settings.json no longer has.
+@test "harden with the daily schedule removes the override a weekly schedule wrote, after a backup, and restarts the timer" {
+  # As a change of the setting to daily does, so that the timer runs on the
+  # schedule settings.json has.
   printf '{"timer.schedule": "daily-07:00"}' > "$STUB/settings.json"
   plant /etc/systemd/system/security-check.timer.d/override.conf "$WEEKLY_OVERRIDE"
   run_harden
-  [ "$(sudo cat /etc/systemd/system/security-check.timer.d/override.conf)" = "$WEEKLY_OVERRIDE" ]
-  [ "$(backup_count override.conf)" -eq 0 ]
+  [ ! -e /etc/systemd/system/security-check.timer.d/override.conf ]
+  [ "$(backup_count override.conf)" -eq 1 ]
+  [ "$(backup_content override.conf)" = "$WEEKLY_OVERRIDE" ]
+  # The restart comes once, after the reload that drops the override.
+  [ "$(grep -x -B2 'systemctl try-restart security-check.timer' "$CALLS")" = "$(printf '%s\n' \
+    'systemctl daemon-reload' \
+    'systemctl enable --now security-check.timer' \
+    'systemctl try-restart security-check.timer')" ]
+  # A second harden finds nothing to remove.
+  : > "$CALLS"
+  run_harden
+  [ "$(backup_count override.conf)" -eq 1 ]
+  run grep -c -x 'systemctl try-restart security-check.timer' "$CALLS"
+  [ "$output" = 0 ]
 }
 
-@test "PIN: harden writes a changed weekly override without restarting the timer" {
-  # A change of the setting restarts the timer after it writes the
-  # override; harden only reloads systemd.
+@test "harden with the daily schedule leaves an override of other content, without a backup" {
+  # Not what the weekly schedule writes: an override of the user's own.
+  printf '{"timer.schedule": "daily-07:00"}' > "$STUB/settings.json"
+  plant /etc/systemd/system/security-check.timer.d/override.conf "$OTHER_OVERRIDE"
+  run_harden
+  [ "$(sudo cat /etc/systemd/system/security-check.timer.d/override.conf)" = "$OTHER_OVERRIDE" ]
+  [ "$(backup_count override.conf)" -eq 0 ]
+  run grep -c -x 'systemctl try-restart security-check.timer' "$CALLS"
+  [ "$output" = 0 ]
+}
+
+@test "harden restarts the timer after it writes a changed weekly override, and not when nothing changed" {
+  # As a change of the setting restarts it after writing the override.
   printf '{"timer.schedule": "weekly-sun-03:00"}' > "$STUB/settings.json"
   plant /etc/systemd/system/security-check.timer.d/override.conf "$OTHER_OVERRIDE"
   run_harden
   [ "$(sudo cat /etc/systemd/system/security-check.timer.d/override.conf)" = "$WEEKLY_OVERRIDE" ]
+  [ "$(grep -x -B2 'systemctl try-restart security-check.timer' "$CALLS")" = "$(printf '%s\n' \
+    'systemctl daemon-reload' \
+    'systemctl enable --now security-check.timer' \
+    'systemctl try-restart security-check.timer')" ]
+  # A second harden finds the override as the first one wrote it.
+  : > "$CALLS"
+  run_harden
   run grep -c -x 'systemctl try-restart security-check.timer' "$CALLS"
   [ "$output" = 0 ]
+}
+
+@test "harden restarts the timer after it writes the weekly override where there was none" {
+  printf '{"timer.schedule": "weekly-sun-03:00"}' > "$STUB/settings.json"
+  run_harden
+  [ "$(sudo cat /etc/systemd/system/security-check.timer.d/override.conf)" = "$WEEKLY_OVERRIDE" ]
+  run grep -c -x 'systemctl try-restart security-check.timer' "$CALLS"
+  [ "$output" = 1 ]
 }
 
 # --- UFW ------------------------------------------------------------------

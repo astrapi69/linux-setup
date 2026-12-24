@@ -88,10 +88,11 @@ def test_set_settings_applies_the_value(tmp_path, monkeypatch):
     assert store.get("mail.recipient") == "a@b.c"
 
 
-def test_pin_a_value_that_could_not_be_applied_is_stored_all_the_same(tmp_path, monkeypatch):
-    # PIN: SetSettings saves the value before it applies it, so a value
-    # whose apply fails (a failed backup included) stays in settings.json,
-    # and the next harden applies it.
+def test_a_value_that_could_not_be_applied_is_not_stored(tmp_path, monkeypatch):
+    # SetSettings stores a value only once it is applied: when the apply
+    # fails (a failed backup included), settings.json keeps the value it
+    # held, so the next harden does not apply the other one, and the caller
+    # gets the error as before.
     import asyncio
 
     from dbus_next.errors import DBusError
@@ -125,17 +126,57 @@ def test_pin_a_value_that_could_not_be_applied_is_stored_all_the_same(tmp_path, 
     assert exc.value.type == "org.astrapi.LinuxSetup1.Error.ApplyFailed"
     assert "no backup of mail.recipient could be taken" in exc.value.text
     stored = settings.SettingsStore(path, settings.SYSTEM_SCHEMA)
-    assert stored.get("mail.recipient") == "new@example.org"
+    assert stored.get("mail.recipient") == "old@example.org"
 
 
-def test_pin_a_store_that_cannot_be_saved_stops_before_the_apply(tmp_path, monkeypatch):
-    # PIN: the save comes first, so a save that fails raises its own error
-    # and nothing is applied.
+def test_a_value_is_stored_once_it_is_applied(tmp_path, monkeypatch):
     import asyncio
 
     from backend import auth
 
-    store = settings.SettingsStore(tmp_path / "sys.json", settings.SYSTEM_SCHEMA)
+    path = tmp_path / "sys.json"
+    monkeypatch.setattr(settings, "system_store",
+                        lambda: settings.SettingsStore(path, settings.SYSTEM_SCHEMA))
+    seen = []
+
+    def apply(key, value):
+        # What settings.json holds while the value is applied.
+        seen.append(settings.SettingsStore(path, settings.SYSTEM_SCHEMA).get(key))
+
+    monkeypatch.setattr(linux_setupd, "apply_system_setting", apply)
+
+    async def allow(bus, action_id=None):
+        return True
+
+    monkeypatch.setattr(auth, "require_authorization", allow)
+    svc = linux_setupd.LinuxSetupService(bus=None)
+
+    async def run():
+        return await svc.SetSettings.__wrapped__(svc, "mail.recipient", '"new@example.org"')
+
+    reply = asyncio.run(run())
+    assert seen == [""]
+    assert json.loads(reply)["mail.recipient"] == "new@example.org"
+    assert settings.SettingsStore(path, settings.SYSTEM_SCHEMA).get("mail.recipient") == "new@example.org"
+
+
+@pytest.mark.parametrize("put_back_fails", [False, True], ids=["put-back", "put-back-fails"])
+def test_a_value_applied_but_not_stored_is_put_back_and_the_error_says_where_the_system_is(
+        tmp_path, monkeypatch, put_back_fails):
+    # settings.json cannot be written after the value was applied: the
+    # stored value is applied again, so that system and store agree, and the
+    # error says which value the system holds.
+    import asyncio
+
+    from dbus_next.errors import DBusError
+
+    from backend import auth
+
+    path = tmp_path / "sys.json"
+    before = settings.SettingsStore(path, settings.SYSTEM_SCHEMA)
+    before.set("mail.recipient", "old@example.org")
+    before.save()
+    store = settings.SettingsStore(path, settings.SYSTEM_SCHEMA)
 
     def save():
         raise OSError("settings.json cannot be written")
@@ -143,7 +184,13 @@ def test_pin_a_store_that_cannot_be_saved_stops_before_the_apply(tmp_path, monke
     monkeypatch.setattr(store, "save", save)
     monkeypatch.setattr(settings, "system_store", lambda: store)
     applied = []
-    monkeypatch.setattr(linux_setupd, "apply_system_setting", lambda k, v: applied.append((k, v)))
+
+    def apply(key, value):
+        applied.append((key, value))
+        if put_back_fails and len(applied) == 2:
+            raise OSError("the second apply failed")
+
+    monkeypatch.setattr(linux_setupd, "apply_system_setting", apply)
 
     async def allow(bus, action_id=None):
         return True
@@ -154,6 +201,15 @@ def test_pin_a_store_that_cannot_be_saved_stops_before_the_apply(tmp_path, monke
     async def run():
         await svc.SetSettings.__wrapped__(svc, "mail.recipient", '"new@example.org"')
 
-    with pytest.raises(OSError, match="settings.json cannot be written"):
+    with pytest.raises(DBusError) as exc:
         asyncio.run(run())
-    assert applied == []
+    assert exc.value.type == "org.astrapi.LinuxSetup1.Error.ApplyFailed"
+    assert applied == [("mail.recipient", "new@example.org"),
+                       ("mail.recipient", "old@example.org")]
+    assert "settings.json could not be written (settings.json cannot be written)" in exc.value.text
+    if put_back_fails:
+        assert "the second apply failed" in exc.value.text
+        assert "the system holds the new value and settings.json the old one" in exc.value.text
+    else:
+        assert "the system holds it as before" in exc.value.text
+    assert settings.SettingsStore(path, settings.SYSTEM_SCHEMA).get("mail.recipient") == "old@example.org"
