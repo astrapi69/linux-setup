@@ -46,8 +46,9 @@
 #   lines only on User, Group or All. sshd -T -C user= leaves out every
 #   block on Address, LocalAddress, LocalPort, Host or RDomain (servconf.c
 #   match_cfg_line), so any other criterion is "cannot tell", and so are a
-#   Match or Include line with a quote, an Include starting with ~, nesting
-#   deeper than 16 levels and a configuration file this check cannot read.
+#   Match, Include or AuthorizedKeysFile line with a quote (in the keyword
+#   too) or a backslash, an Include starting with ~, nesting deeper than 16
+#   levels and a configuration file this check cannot read.
 # - The service: options on sshd's command line apply on top of sshd_config,
 #   and sshd -T above does not see them (sshd(8), -f and -o). So a yes needs
 #   ssh.service, else sshd.service, as systemd runs it (systemctl show,
@@ -82,7 +83,10 @@
 #   network file system makes the answer "cannot tell" unless another file
 #   holds a key that counts.
 # - A line counts when it reads "TYPE KEY" or "OPTIONS TYPE KEY", each
-#   followed by an optional comment, and:
+#   followed by an optional comment, after spaces and tabs only (sshd skips
+#   no other blank, misc.c skip_space), with OPTIONS cut as sshd cuts them
+#   (up to the first space or tab outside double quotes) and not ending in
+#   a comma (sshd refuses such a line), and:
 #   - TYPE is one of ssh-ed25519, ssh-rsa, ecdsa-sha2-nistp256,
 #     ecdsa-sha2-nistp384, ecdsa-sha2-nistp521, sk-ssh-ed25519@openssh.com
 #     and sk-ecdsa-sha2-nistp256@openssh.com (a certificate never counts),
@@ -265,9 +269,14 @@ config_unsure=""
 
 # scan_config <file> <depth>: sets config_unsure when the file, or a file
 # it includes, holds a Match line on another criterion than User, Group or
-# All, or a Match or Include line this check cannot follow.
+# All, or a Match, Include or AuthorizedKeysFile line this check cannot
+# follow. sshd takes the keyword without its quotes (misc.c strdelim) and
+# the arguments with quotes and backslash escapes resolved (misc.c
+# argv_split); sshd -T prints an AuthorizedKeysFile entry without them
+# (servconf.c dump_cfg_strarray_oneline), so an entry with a space cannot
+# be told apart from two.
 scan_config() {
-  local file="$1" depth="$2" line keyword rest token pattern included i
+  local file="$1" depth="$2" line keyword name rest token pattern included i
   local -a tokens matches
   if ((depth > 16)); then
     config_unsure="${config_unsure:-Include lines nest deeper than 16 levels}"
@@ -281,19 +290,25 @@ scan_config() {
     line="${line#"${line%%[![:space:]]*}"}"
     [[ -n "$line" && "$line" != \#* ]] || continue
     keyword="${line%%[[:space:]=]*}"
-    case "${keyword,,}" in
-      match | include) ;;
+    name="${keyword//\"/}"
+    case "${name,,}" in
+      match | include | authorizedkeysfile) ;;
       *) continue ;;
     esac
     rest="${line:${#keyword}}"
     rest="${rest#"${rest%%[![:space:]]*}"}"
     rest="${rest#=}"
-    if [[ "$rest" == *\"* || "$rest" == *\'* ]]; then
-      config_unsure="${config_unsure:-$file holds a quoted $keyword line, which this check does not parse}"
+    if [[ "$keyword$rest" == *\"* || "$rest" == *\'* ]]; then
+      config_unsure="${config_unsure:-$file holds a quoted $name line, which this check does not parse}"
       continue
     fi
+    if [[ "$rest" == *\\* ]]; then
+      config_unsure="${config_unsure:-$file holds $name with a backslash, which this check does not parse}"
+      continue
+    fi
+    [[ "${name,,}" != "authorizedkeysfile" ]] || continue
     read -ra tokens <<<"$rest"
-    if [[ "${keyword,,}" == "match" ]]; then
+    if [[ "${name,,}" == "match" ]]; then
       i=0
       while ((i < ${#tokens[@]})); do
         token="${tokens[i]}"
@@ -668,6 +683,13 @@ line_verdict() {
   key_id="${fingerprint#* }"
   key_id="${key_id%% *}"
   if [[ -n "$options" ]]; then
+    # sshd refuses a line whose options end in a comma (auth-options.c
+    # sshauthopt_parse: "unexpected end-of-options"), before it compares the
+    # key: such a line holds no key for it.
+    if [[ "$options" == *, ]]; then
+      key_id=""
+      return 0
+    fi
     # An option with a value is quoted (command="...", from="..."): none of
     # those counts.
     if [[ "$options" == *\"* ]]; then
@@ -735,7 +757,9 @@ key_side() {
       return 0
     fi
     for line in "${lines[@]}"; do
-      line="${line#"${line%%[![:space:]]*}"}"
+      # sshd skips only spaces and tabs before a key (misc.c skip_space);
+      # a line that starts with another blank holds no key for it.
+      line="${line#"${line%%[![:blank:]]*}"}"
       [[ -n "$line" && "$line" != \#* ]] || continue
       line_verdict "$line"
       case "$verdict" in

@@ -552,6 +552,27 @@ def test_an_include_it_cannot_follow_is_cannot_tell(tmp_path, keys):
     assert (rc, out) == (1, "cannot tell: Include lines nest deeper than 16 levels\n")
 
 
+@pytest.mark.parametrize("text, why", [
+    ('"Match" Address 192.0.2.1\n  PubkeyAuthentication no\n', "holds a quoted Match line"),
+    ('AuthorizedKeysFile ".ssh/my keys"\n', "holds a quoted AuthorizedKeysFile line"),
+    ("AuthorizedKeysFile '.ssh/my keys'\n", "holds a quoted AuthorizedKeysFile line"),
+    ("AuthorizedKeysFile .ssh/my\\ keys\n", "holds AuthorizedKeysFile with a backslash"),
+    ("Include sshd_config.d/my\\ file.conf\n", "holds Include with a backslash"),
+], ids=["quoted-match-keyword", "authorized-keys-file-in-double-quotes",
+        "authorized-keys-file-in-single-quotes", "authorized-keys-file-with-a-backslash",
+        "include-with-a-backslash"])
+def test_quotes_and_backslashes_sshd_resolves_are_cannot_tell(tmp_path, keys, text, why):
+    """sshd takes a keyword without its quotes (misc.c strdelim) and its
+    arguments with quotes and backslash escapes resolved (misc.c
+    argv_split), and sshd -T prints an AuthorizedKeysFile entry with a
+    space as two (servconf.c dump_cfg_strarray_oneline)."""
+    m = Machine(tmp_path)
+    m.add_key(keys["ed25519"])
+    m.sshd_config.write_text(text, encoding="utf-8")
+    rc, out, _ = m.run(USER)
+    assert (rc, out) == (1, f"cannot tell: {m.sshd_config} {why}, which this check does not parse\n")
+
+
 def test_a_configuration_file_it_cannot_read_is_cannot_tell(tmp_path, keys):
     m = Machine(tmp_path)
     m.add_key(keys["ed25519"])
@@ -918,6 +939,35 @@ def test_the_same_key_on_a_later_line_with_options_leaves_the_first(tmp_path, ke
     path = m.add_key(keys["ed25519"])
     m.add_key('command="/usr/bin/rrsync /backup" ' + keys["ed25519"])
     rc, out, _ = m.run(USER)
+    assert (rc, out) == (0, f"yes: {USER} can log in over SSH with a key from {path}\n")
+
+
+@pytest.mark.parametrize("blank", ["\f", "\v", "\r"],
+                         ids=["form-feed", "vertical-tab", "carriage-return"])
+def test_a_line_that_starts_with_another_blank_than_space_or_tab_holds_no_key(tmp_path, keys, blank):
+    """sshd skips only spaces and tabs before a key (misc.c skip_space) and
+    then reads the first field as options."""
+    m = Machine(tmp_path)
+    m.add_key(blank + keys["ed25519"])
+    rc, out, _ = m.run(USER)
+    assert (rc, out) == (1, _no_key(m))
+
+
+def test_options_that_end_in_a_comma_make_sshd_refuse_the_line(tmp_path, keys):
+    """sshauthopt_parse in auth-options.c fails with "unexpected
+    end-of-options" on a comma at the end, and sshd skips the line before it
+    compares the key (auth2-pubkeyfile.c, auth_check_authkey_line)."""
+    m = Machine(tmp_path)
+    m.add_key("no-port-forwarding, " + keys["ed25519"])
+    rc, out, _ = m.run(USER)
+    assert (rc, out) == (1, _no_key(m))
+    # Such a line holds no key for sshd, so it decides nothing about a later
+    # line with the same key.
+    (tmp_path / "later").mkdir()
+    m2 = Machine(tmp_path / "later")
+    m2.add_key("restrict, " + keys["ed25519"])
+    path = m2.add_key(keys["ed25519"])
+    rc, out, _ = m2.run(USER)
     assert (rc, out) == (0, f"yes: {USER} can log in over SSH with a key from {path}\n")
 
 
