@@ -373,6 +373,16 @@ buttons that start a run, so it does not start a second one itself. After a
 harden run the guard stays taken until the daemon has asked systemd for
 its restart.
 
+The daemon checks what a script wrote against the model before it hands
+it on ([Development](Development.md#architecture)). A plan or a check
+report that does not match comes back as an error document whose `error`
+says where it is wrong, and the GUI shows it as an error card; such a plan
+cannot be applied. A run whose findings do not match comes back without
+its findings and with `findings_error`, and the dashboard says the findings
+are unknown. The profile of `ComplianceScan` must have the form of an
+XCCDF profile id or its short name, else the call ends with `InvalidArgs`
+before anything runs.
+
 ## Output while a run goes on
 
 While a call that starts a run is pending, the GUI asks the daemon once a

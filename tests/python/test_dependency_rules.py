@@ -68,12 +68,10 @@ ALLOWED = {
 
 QT = ("PySide6", "qasync")
 
-# PIN: the main window and the settings dialog read the settings store
-# directly (issue #146 moves that behind gui/backend_client.py).
-VIOLATIONS_TODAY = {
-    "gui/main_window.py imports backend.storage (gui-widgets -> storage)",
-    "gui/settings_dialog.py imports backend.storage (gui-widgets -> storage)",
-}
+# None is left: the main window and the settings dialog read the user's
+# settings store through gui/backend_client.py (issue #146). A new entry
+# here is a new break of the rules, not a way around them.
+VIOLATIONS_TODAY = set()
 
 
 def _layer_of(name):
