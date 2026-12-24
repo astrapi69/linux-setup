@@ -21,10 +21,9 @@ NOT_READERS = {"backend/core/settings_schema.py", "gui/settings_dialog.py"}
 
 # PIN: these settings are in the schema, the dialog and the wiki, and
 # nothing reads them (issue #88). consent.preview_readonly left the set
-# when gui/consent_logic.py began to read it.
+# when gui/consent_logic.py began to read it, report.auto_open and
+# notifications.enabled when gui/run_end_logic.py did.
 UNREAD_TODAY = {
-    "report.auto_open",
-    "notifications.enabled",
     "gui.refresh_interval_sec",
 }
 

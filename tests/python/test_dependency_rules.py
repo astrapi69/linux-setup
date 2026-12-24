@@ -13,8 +13,8 @@ layer, and a layer imports only the layers below it:
 - interfaces (the daemon, the CLI) and auth: services, core, storage,
   validation, auth; never gui.
 - gui-logic (the Qt-free GUI modules): core and each other, and no Qt.
-- gui-adapter (gui/backend_client.py): core and gui-logic, and from
-  storage only the user settings store.
+- gui-adapter (gui/backend_client.py, gui/desktop_notify.py): core and
+  gui-logic, and from storage only the user settings store.
 - gui-widgets: the GUI modules only, nothing from backend.
 
 The checker reads the sources with ast, nested imports included, and
@@ -44,9 +44,11 @@ LAYERS = {
     "gui.consent": "gui-logic",
     "gui.consent_logic": "gui-logic",
     "gui.findings_logic": "gui-logic",
+    "gui.run_end_logic": "gui-logic",
     "gui.run_progress": "gui-logic",
     "gui.settings_logic": "gui-logic",
     "gui.backend_client": "gui-adapter",
+    "gui.desktop_notify": "gui-adapter",
     "gui.app": "gui-widgets",
     "gui.main_window": "gui-widgets",
     "gui.settings_dialog": "gui-widgets",
@@ -66,12 +68,10 @@ ALLOWED = {
 
 QT = ("PySide6", "qasync")
 
-# PIN: the main window and the settings dialog read the settings store
-# directly (issue #146 moves that behind gui/backend_client.py).
-VIOLATIONS_TODAY = {
-    "gui/main_window.py imports backend.storage (gui-widgets -> storage)",
-    "gui/settings_dialog.py imports backend.storage (gui-widgets -> storage)",
-}
+# None is left: the main window and the settings dialog read the user's
+# settings store through gui/backend_client.py (issue #146). A new entry
+# here is a new break of the rules, not a way around them.
+VIOLATIONS_TODAY = set()
 
 
 def _layer_of(name):

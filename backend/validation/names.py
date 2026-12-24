@@ -1,4 +1,5 @@
-"""Names a caller passes: a profile and a backup (issues #128, #146).
+"""Names a caller passes: a profile, a compliance profile and a backup
+(issues #128, #146).
 
 A profile and a backup are names, never paths. The daemon, the CLI and
 the services check them before anything runs or is read. A backup's name
@@ -23,6 +24,36 @@ def check_profile_name(profile):
     """
     if not isinstance(profile, str) or PROFILE_NAME_RE.fullmatch(profile) is None:
         raise ValueError(PROFILE_NAME_ERROR)
+    return profile
+
+
+# A compliance profile is an XCCDF profile of the datastream, named as
+# compliance-scan.sh's resolve_profile takes it: the full id, the part of
+# one after xccdf_org.ssgproject.content_profile_, or "cis". A full id is an
+# xsd:NCName (XCCDF 1.2.1 schema, profileIdType), and the part after the
+# prefix consists of the characters an NCName may hold after its first. So
+# each is one or more NameChar of XML 1.0 (Fifth Edition) production [4a]
+# without ":" (Namespaces in XML 1.0, Third Edition, production [4] NCName).
+# The script refuses an id its datastream does not list.
+_NCNAME_CHARS = (
+    "A-Za-z0-9_.\\-"
+    "\u00b7\u00c0-\u00d6\u00d8-\u00f6\u00f8-\u037d\u037f-\u1fff\u200c-\u200d"
+    "\u203f-\u2040\u2070-\u218f\u2c00-\u2fef\u3001-\ud7ff\uf900-\ufdcf"
+    "\ufdf0-\ufffd\U00010000-\U000effff"
+)
+COMPLIANCE_PROFILE_RE = re.compile("[" + _NCNAME_CHARS + "]+")
+COMPLIANCE_PROFILE_ERROR = ("not a compliance profile; a compliance profile is the id "
+                            "of an XCCDF profile of the datastream or its short name")
+
+
+def check_compliance_profile(profile):
+    """Return profile when it has the form of a compliance profile; raise
+    ValueError otherwise.
+
+    The message does not repeat the value.
+    """
+    if not isinstance(profile, str) or COMPLIANCE_PROFILE_RE.fullmatch(profile) is None:
+        raise ValueError(COMPLIANCE_PROFILE_ERROR)
     return profile
 
 

@@ -21,6 +21,99 @@ make deps                   # tooling deps where applicable
 | `tests/bats/`, `tests/python/` | Shell and Python tests |
 | `docs/wiki/` | This documentation (kept in sync with the code) |
 
+## Architecture
+
+The work is done by the shell scripts and the tools they call; the Python
+code runs them, keeps what they report and offers it to the user (issue
+#146). `backend/` and `gui/` are layered, and a layer imports only the layers
+below it. `tests/python/test_dependency_rules.py` reads every module of the
+two packages with `ast`, nested imports included, and fails on any import
+the table does not allow. No break of the rules is left; a new one fails the
+test.
+
+| Layer | Modules | May import |
+|-------|---------|------------|
+| core | `backend/core/`: findings and check reports (`findings.py`), the plan (`plan.py`), the fix catalog (`fixes.py`), the settings and their defaults (`settings_schema.py`), the texts (`texts.py`) | the standard library and core; no `open()`, no `subprocess`, no `os.environ` |
+| validation | `backend/validation/`: checks of a document, a setting or a name against the model | core and the standard library |
+| storage | `backend/storage/`: settings, run state, report, run files, backups | core, validation |
+| services | `backend/services.py`: runs the scripts | core, validation, storage |
+| interfaces and auth | `backend/linux_setupd.py` (the daemon), `backend/linux_setup_cli.py` (the CLI), `backend/auth.py` (polkit) | services, core, validation, storage, auth; never `gui` |
+| gui-logic | the Qt-free modules of `gui/` (`audit_actions.py`, `findings_logic.py`, `settings_logic.py` and the others; the test's `LAYERS` names each) | core and each other; no Qt |
+| gui-adapter | `gui/backend_client.py` | core, gui-logic, and from storage only the user's settings store (`user_store`) |
+| gui-widgets | `gui/app.py`, `gui/main_window.py`, `gui/settings_dialog.py` | the GUI modules only; nothing from `backend` |
+
+So the GUI reaches the system only through the daemon's D-Bus interface,
+and its own settings only through `gui/backend_client.py`: the settings
+as a dict through `BackendClient.user_settings()`, read anew at each call,
+and the store the settings dialog writes through `user_settings_store()`. The logic it shows is in the Qt-free modules, which the
+tests import without PySide6. A module below `backend/core/`,
+`backend/validation/` or `backend/storage/` has the layer of its package; any
+other new module of `backend/` or `gui/` needs a line in the test's table
+(`LAYERS`), or the test names it as a module without a layer.
+
+**The daemon's boundary.** What a script wrote is checked against the model
+before the daemon hands it on (`backend/linux_setupd.py`, `_checked_plan`,
+`_checked_report`, `_checked_run`):
+
+- A plan (Preview, Harden) that the model refuses becomes the error document
+  `run_plan` builds when no plan could be made, `{"error": ..., "actions": []}`.
+  Preview binds no consent to it, and Harden refuses with `PlanChanged`.
+- A check report (ProcessCheck, AideCheck, ComplianceScan) that the model
+  refuses becomes the error document of a check that left no report,
+  `{"error": ..., "findings": []}`, with the script's `output`.
+- A run (Audit, Harden, Fix) or the stored last run (GetLatest) whose findings
+  the model refuses goes back without its `findings` list and with
+  `findings_error`. The GUI then says the findings are unknown, never that
+  there are none.
+
+The error text names each problem by its place in the document and the
+model's words (`findings[2].severity is not one of info, low, medium, high`),
+at most three and then how many more, and never repeats a value of the
+document. An error document the backend built itself passes as it is. The
+arguments are checked before polkit is asked: a profile by
+`check_profile_name`, the profile of ComplianceScan by
+`check_compliance_profile` (the form of an XCCDF profile id or its short
+name; the script refuses an id its datastream does not list), each in
+`backend/validation/names.py`.
+
+**Where a change goes:**
+
+- A new finding: the script that finds it writes it with the five fields of
+  `backend/core/findings.py` (`id`, `title`, `severity`, `status`, `source`).
+  `tests/python/test_validation_findings.py` checks every producer against
+  that model. A finding that can be fixed also gets its entry in
+  `backend/core/fixes.py` and its case in the fix handler of
+  `scripts/provision-security.sh`; `tests/python/test_core_fixes.py` binds the
+  two to each other and to the wiki's list of fixable findings.
+- A new setting: its schema and default in `backend/core/settings_schema.py`
+  (user or system), its rule in `backend/validation/settings.py` if the
+  schema's types and choices are not enough, and for a system setting what
+  applies it in `services.apply_system_setting`. The settings store checks
+  every value against the schema; the GUI's settings dialog
+  (`gui/settings_dialog.py`) needs a field for it.
+- A new daemon method: the method in `backend/dbus-interfaces/org.astrapi.LinuxSetup1.xml`
+  and in `LinuxSetupService`, its polkit action in `AUTHORIZATION`
+  (`tests/python/test_daemon_method_authorization.py` fails without it), a
+  guard in `GUARDS` when it starts a script, the check of what it hands back
+  when a script wrote it, and its call in `gui/backend_client.py`: with
+  `flags=CLICK` for a call a person starts, so polkit may ask for a password,
+  or `flags=NO_PROMPT` for one nobody started, such as a refresh or a poll
+  (`tests/python/test_polkit_interaction.py` lists every call). The work itself goes into `backend/services.py` or a
+  script.
+
+**The one `sys.path` change.** `backend/linux_setup_cli.py` can be started as a
+file, `python3 backend/linux_setup_cli.py`, from a checkout or the installed
+tree (issue #110). Python then puts `backend/` first on `sys.path`, not the
+tree root, and the CLI's relative imports need the package. Started that way,
+the file puts the tree root on the path and runs the module
+`backend.linux_setup_cli` instead (PEP 366); started as the entry point
+`linux-setup` or as the module, it does nothing of the kind. The daemon runs as
+the module `backend.linux_setupd` of the installed tree
+(`security/systemd/linux-setupd.service`). The file start is covered on the CI
+runner by `tests/python/test_cli_entrypoint.py` and the bats files
+`fix_through_backend.bats`, `run_reads_its_own_json.bats` and
+`fresh_system_deps.bats`; dropping the bootstrap would drop that start.
+
 ## Workflow (working agreement)
 
 1. **Issues first** — every change starts from an issue (English).

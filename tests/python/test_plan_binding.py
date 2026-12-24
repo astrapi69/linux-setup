@@ -159,8 +159,15 @@ def test_harden_after_a_preview_without_a_plan_is_refused(svc, monkeypatch, doc)
             auth.current_sender.reset(token)
 
     preview, (error, text) = asyncio.run(run())
-    # The caller gets the document as run_plan returned it, so it can show why.
-    assert json.loads(preview) == doc
+    # The caller gets an error document, so it can show why: run_plan's own
+    # as it is, and for anything else the model refuses the daemon's, which
+    # names the problem (issue #146, test_daemon_boundary.py).
+    if isinstance(doc, dict) and "error" in doc:
+        assert json.loads(preview) == doc
+    else:
+        reply = json.loads(preview)
+        assert reply["actions"] == []
+        assert reply["error"].startswith("The plan does not match the model: plan")
     assert error == linux_setupd.PLAN_CHANGED
     assert "no plan could be computed" in text.lower()
     assert calls == []

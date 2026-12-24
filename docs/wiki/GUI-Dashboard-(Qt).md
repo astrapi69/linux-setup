@@ -105,7 +105,9 @@ Opens the backup browser:
    changes one of the files listed in
    [Rollback & Recovery](Rollback-&-Recovery.md); you never need to
    create them yourself. With no backup yet, the browser names harden,
-   each fix that makes a backup and each of these installers.
+   each fix that makes a backup, each of these installers and each System
+   setting whose change rewrites a file (Automatic security updates, Timer
+   schedule, Mail recipient).
 2. Select one → the content is fetched (`ReadBackup`) and shown in the
    restore confirmation via **Show Details** — inspect before restoring.
 3. **Restore** (consent) → `RestoreBackup` as root; `sshd_config`
@@ -172,8 +174,8 @@ Stored in `~/.config/linux-setup/settings.json`, applied immediately.
 |-------|------|---------|--------|
 | Default profile | desktop/server/minimal | desktop | profile used by Audit and Apply All Safe Fixes |
 | Refresh interval (s) | 5–3600 | 60 | GUI refresh cadence |
-| Open report after a run | bool | off | auto-open latest.md after runs |
-| Enable notifications | bool | on | desktop notifications |
+| Open report after a run | bool | off | on: after an audit, Apply All Safe Fixes, a fix or Apply All Fixes, opens `~/linux-setup-report/latest.md` with your system handler, when that run wrote it |
+| Enable notifications | bool | on | on: when a run the GUI started has ended, the desktop shows a notification with its outcome in one line |
 | Preview before read-only actions | bool | on | on: Run Quick Audit, Run Full Audit, Check Processes, AIDE Check and Compliance Scan first say what will run and ask; off: they start at once |
 
 **Preview before read-only actions** is read at each click, so a change
@@ -181,6 +183,33 @@ saved here counts from the next click, without a restart. The dialog
 names the script the daemon runs as root, the profile of an audit and
 what the run writes (an audit writes the run's log, JSON and reports, and
 installs `jq` if it is missing); *Yes* starts it, *No* starts nothing.
+
+**Open report after a run** and **Enable notifications** are read when a
+run has ended, so a change saved here counts from the next end of a run,
+without a restart. A run is each audit (quick and full), Apply All Safe
+Fixes, a fix from a finding card, Apply All Fixes (one run: it ends after
+its last fix), Check Processes, AIDE Check, Compliance Scan and a restore
+from Backups. The preview that Apply All Safe Fixes shows before it asks
+ends no run.
+
+- The notification says what ran and how it ended: the number of findings
+  and the highest severity among them, how many fixes of Apply All Fixes
+  were applied, or that the run failed and why. The GUI sends it as your
+  user on the session bus to the desktop's notification service
+  (`org.freedesktop.Notifications`); it needs no authentication. A desktop
+  shows it when such a service runs in the session, as it does in GNOME,
+  KDE Plasma and Cinnamon, and in Xfce, MATE and LXQt with their
+  notification daemons. A window manager without a notification daemon
+  shows nothing; the output log then says that the notification was not
+  shown, and why. Switched off, no notification is sent.
+- The report opened is only your own copy, `~/linux-setup-report/latest.md`
+  in the home of the user the GUI runs as, and only when this run wrote it:
+  an audit, Apply All Safe Fixes, a fix and Apply All Fixes write it; the
+  checks and a restore write none and open nothing. When the file is
+  missing, is not a regular file (a link, for example) or is older than
+  the run's start, nothing opens and the output log says why. The daemon's
+  copy under `/var/lib/linux-setup/reports/` is never opened by this
+  setting; **Open Full Report** still falls back to it.
 
 Root-change consent (preview + confirm + polkit) is **not disableable**:
 Apply Fix, Apply All Fixes, Apply All Safe Fixes, a restore from Backups
@@ -347,6 +376,16 @@ that fails. While one of its calls is pending, the GUI disables the
 buttons that start a run, so it does not start a second one itself. After a
 harden run the guard stays taken until the daemon has asked systemd for
 its restart.
+
+The daemon checks what a script wrote against the model before it hands
+it on ([Development](Development.md#architecture)). A plan or a check
+report that does not match comes back as an error document whose `error`
+says where it is wrong, and the GUI shows it as an error card; such a plan
+cannot be applied. A run whose findings do not match comes back without
+its findings and with `findings_error`, and the dashboard says the findings
+are unknown. The profile of `ComplianceScan` must have the form of an
+XCCDF profile id or its short name, else the call ends with `InvalidArgs`
+before anything runs.
 
 ## Output while a run goes on
 
