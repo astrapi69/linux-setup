@@ -83,8 +83,9 @@ error card with the fix hint.
 ### Backups
 Opens the backup browser:
 1. Lists backups **with their full path** in `/var/backups/linux-setup/`.
-   Backups are created **automatically** before harden, the SSH fix,
-   `install-aide.sh` or `install-falco.sh` changes one of the files listed in
+   Backups are created **automatically** before harden, the SSH fix, the
+   firewall fix, `install-aide.sh`, `install-auditd.sh` or `install-falco.sh`
+   changes one of the files listed in
    [Rollback & Recovery](Rollback-&-Recovery.md); you never need to
    create them yourself.
 2. Select one → the content is fetched (`ReadBackup`) and shown in the
@@ -106,7 +107,8 @@ scanner: Lynis and chkrootkit belong to the audit, see
 ### Apply All Fixes
 Applies every **fixable** finding currently shown, sequentially:
 consent dialog lists them → polkit → each fix runs in turn and is
-reported as applied or not applied; the firewall fix makes no backup.
+reported as applied or not applied; the firewall fix backs up the UFW
+files it changes, as harden does.
 If none are fixable, an info dialog explains that
 informational findings have no automatic fix.
 

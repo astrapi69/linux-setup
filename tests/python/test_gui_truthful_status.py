@@ -239,7 +239,17 @@ def test_consent_promises_a_backup_only_where_the_handler_makes_one(fix_id):
 def test_firewall_consent_says_what_it_does():
     text = consent.format_fix_plan("firewall.disabled")
     assert "ufw --force enable" in text
-    assert "no backup" in text.lower()
+    # The fix backs up the UFW files it changes, as harden does.
+    assert "no backup" not in text.lower()
+    assert "backup of each UFW file" in text
+
+
+def test_firewall_fix_backs_up_before_ufw_runs_and_drops_unchanged_backups_after():
+    """The UFW files are backed up before ufw writes them, and the backups of
+    the files ufw left alone are dropped after its last call."""
+    block = _handler_block("firewall.disabled")
+    assert block.index("backup_config_ufw_files") < block.index("ufw_allow_ssh")
+    assert block.rindex("ufw --force enable") < block.index("backup_drop_unchanged_ufw_files")
 
 
 def test_firewall_consent_names_the_ssh_rule_the_handler_adds():
