@@ -12,7 +12,7 @@ make deps                   # tooling deps where applicable
 | Path | Purpose |
 |------|---------|
 | `scripts/` | Shell: provisioning, verification, checks, installers, TUI |
-| `backend/` | Python: D-Bus daemon, backend library, unified CLI, auth, settings |
+| `backend/` | Python: D-Bus daemon and unified CLI, auth, services (`services.py`, runs the scripts), storage (`storage/`: settings, run state, report, run files, backups), model (`core/`), checks (`validation/`) |
 | `gui/` | Qt GUI (app, main window, settings dialog, consent formatting) |
 | `security/config/` | Baselines: fail2ban, auditd, sysctl, SSH, Falco, AIDE, allowlist |
 | `security/profiles/` | desktop / server / minimal profile definitions |

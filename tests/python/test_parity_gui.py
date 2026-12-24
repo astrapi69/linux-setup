@@ -10,7 +10,7 @@ import xml.etree.ElementTree as ET
 from pathlib import Path
 
 from backend import auth
-from backend import linux_setup_backend
+from backend import services
 from backend import linux_setupd
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -35,8 +35,8 @@ def test_run_process_check_invokes_script_and_returns_report(monkeypatch):
 
         return P()
 
-    monkeypatch.setattr(linux_setup_backend.subprocess, "run", fake_run)
-    result = linux_setup_backend.run_process_check()
+    monkeypatch.setattr(services.subprocess, "run", fake_run)
+    result = services.run_process_check()
     assert result["findings"] == REPORT["findings"]
     assert any("verify-processes.sh" in str(c) for c in captured["cmd"])
 

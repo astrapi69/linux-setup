@@ -21,9 +21,10 @@ if __name__ == "__main__" and not __package__:
 import argparse, json, os, subprocess, sys
 from pathlib import Path
 
-from . import settings
+from .storage import settings
 from .core.texts import format_plan, format_applied, format_fix_plan
-from .linux_setup_backend import run_provision, get_latest, run_plan, check_profile_name
+from .services import run_provision, get_latest, run_plan
+from .validation.names import check_profile_name
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 SCRIPTS_DIR = REPO_ROOT / "scripts"

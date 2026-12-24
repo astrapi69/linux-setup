@@ -15,7 +15,8 @@ import pwd
 
 import pytest
 
-from backend import linux_setup_backend as backend
+from backend import services as backend
+from backend.storage import reports as report_store, runs as run_files, state as state_store
 
 STAND_IN = """#!/usr/bin/env bash
 printf '%s\\n' "$@" > "$LS_TEST_ARGV_FILE"
@@ -42,11 +43,11 @@ class StandIn:
 def stand_in(tmp_path, monkeypatch):
     """Point the backend at a stand-in script and at directories of its own."""
     log_dir = tmp_path / "log"
-    monkeypatch.setattr(backend, "LOG_BASE", str(log_dir))
-    monkeypatch.setattr(backend, "REPORT_DIR", str(tmp_path / "reports"))
-    monkeypatch.setattr(backend, "STATE_DIR", str(tmp_path / "state"))
+    monkeypatch.setattr(run_files, "LOG_BASE", str(log_dir))
+    monkeypatch.setattr(report_store, "REPORT_DIR", str(tmp_path / "reports"))
+    monkeypatch.setattr(state_store, "STATE_DIR", str(tmp_path / "state"))
 
-    fake_backend = tmp_path / "backend" / "linux_setup_backend.py"
+    fake_backend = tmp_path / "backend" / "services.py"
     fake_backend.parent.mkdir(parents=True)
     fake_backend.write_text("", encoding="utf-8")
     script = tmp_path / "scripts" / "provision-security.sh"

@@ -15,7 +15,7 @@ import sys
 
 import pytest
 
-from backend import linux_setup_backend as backend
+from backend import services as backend
 from backend.core.findings import SEVERITIES, STATUSES
 from backend.validation.documents import (
     finding_problems, findings_problems, report_problems,
@@ -201,7 +201,7 @@ def test_the_backend_error_report_of_a_check_that_left_none(monkeypatch):
 
 
 def test_the_backend_error_report_of_a_missing_check(monkeypatch, tmp_path):
-    monkeypatch.setattr(backend, "__file__", str(tmp_path / "backend" / "linux_setup_backend.py"))
+    monkeypatch.setattr(backend, "__file__", str(tmp_path / "backend" / "services.py"))
     doc = backend.run_process_check()
     assert doc == {"error": "verify-processes.sh not found", "findings": []}
     assert report_problems(doc) == []

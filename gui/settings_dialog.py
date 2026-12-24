@@ -11,7 +11,7 @@ import json
 
 from PySide6 import QtWidgets, QtCore
 
-from backend import settings as settings_store
+from backend.storage import settings as settings_store
 from . import settings_logic
 
 

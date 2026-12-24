@@ -17,7 +17,8 @@ import os
 
 import pytest
 
-from backend import linux_setup_backend as backend
+from backend import services as backend
+from backend.storage import reports as report_store, runs as run_files, state as state_store
 from gui import findings_logic
 
 STORED_TS = "2026-01-01T10:00:00+00:00"
@@ -29,9 +30,9 @@ OTHER_FINDING = {"id": "ssh.password_auth_enabled", "title": "SSH password login
 
 @pytest.fixture
 def dirs(tmp_path, monkeypatch):
-    monkeypatch.setattr(backend, "LOG_BASE", str(tmp_path / "log"))
-    monkeypatch.setattr(backend, "REPORT_DIR", str(tmp_path / "reports"))
-    monkeypatch.setattr(backend, "STATE_DIR", str(tmp_path / "state"))
+    monkeypatch.setattr(run_files, "LOG_BASE", str(tmp_path / "log"))
+    monkeypatch.setattr(report_store, "REPORT_DIR", str(tmp_path / "reports"))
+    monkeypatch.setattr(state_store, "STATE_DIR", str(tmp_path / "state"))
     (tmp_path / "log").mkdir()
     (tmp_path / "state").mkdir()
     return tmp_path

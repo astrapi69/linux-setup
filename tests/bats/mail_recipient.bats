@@ -1,6 +1,7 @@
 #!/usr/bin/env bats
 # The shell side of mail.recipient (scripts/common.sh): is_mail_address
-# takes one e-mail address in the form backend/settings.py takes, and
+# takes one e-mail address in the form the settings store takes
+# (backend/validation/settings.py), and
 # set_mail_recipient writes CHKROOTKIT_MAIL_TO into a file root shells
 # source (etc/cron.daily/chkrootkit.sh) only as an empty value or such an
 # address, so that sh reads the line back as the same text. Any other value

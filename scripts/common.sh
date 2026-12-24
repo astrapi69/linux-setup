@@ -126,7 +126,7 @@ BACKED_UP_FILES=(
 # the caller's check. The characters are listed, not given as ranges: a
 # range in a bracket expression follows the locale's collating sequence
 # (bash(1), Pattern Matching). The same rule for Python:
-# check_profile_name in backend/linux_setup_backend.py.
+# check_profile_name in backend/validation/names.py.
 is_profile_name() {
   local name="${1-}"
   case "$name" in
@@ -162,7 +162,7 @@ is_mail_address() {
 # <address> is empty (no mail) or passes is_mail_address, so the line is
 # plain data for the shell; any other value is refused (return 1) before
 # the file is touched. The file is rewritten in place with cat, so its owner
-# and mode stay. apply_system_setting in backend/linux_setup_backend.py
+# and mode stay. apply_system_setting in backend/services.py
 # writes the same line.
 set_mail_recipient() {
   local file="$1" address="$2" line found=false tmp

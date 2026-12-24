@@ -19,8 +19,9 @@ import os
 
 import pytest
 
-from backend import linux_setup_backend as backend
-from backend import settings
+from backend import services as backend
+from backend.storage import reports as report_store, runs as run_files, settings
+from backend.storage import state as state_store
 
 STAND_IN = "#!/usr/bin/env bash\nexit 0\n"
 
@@ -34,10 +35,10 @@ RUN_DOCUMENTS = {
 @pytest.fixture
 def run_tree(tmp_path, monkeypatch):
     """The backend's directories and a provision-security.sh that does nothing."""
-    monkeypatch.setattr(backend, "LOG_BASE", str(tmp_path / "log"))
-    monkeypatch.setattr(backend, "REPORT_DIR", str(tmp_path / "reports"))
-    monkeypatch.setattr(backend, "STATE_DIR", str(tmp_path / "state"))
-    fake_module = tmp_path / "backend" / "linux_setup_backend.py"
+    monkeypatch.setattr(run_files, "LOG_BASE", str(tmp_path / "log"))
+    monkeypatch.setattr(report_store, "REPORT_DIR", str(tmp_path / "reports"))
+    monkeypatch.setattr(state_store, "STATE_DIR", str(tmp_path / "state"))
+    fake_module = tmp_path / "backend" / "services.py"
     fake_module.parent.mkdir(parents=True)
     fake_module.write_text("", encoding="utf-8")
     script = tmp_path / "scripts" / "provision-security.sh"

@@ -8,13 +8,15 @@ import subprocess
 from dbus_next import Message
 from dbus_next.errors import DBusError
 from dbus_next.service import ServiceInterface, method
-from .linux_setup_backend import (
+from .services import (
     run_provision, get_latest, run_plan, run_process_check,
     run_aide_check, run_compliance_scan, list_backups, restore_backup,
-    apply_system_setting, read_backup, check_profile_name,
+    apply_system_setting,
 )
+from .storage.backups import read_backup
+from .validation.names import check_profile_name
 from . import auth
-from . import settings
+from .storage import settings
 
 SERVICE = "org.astrapi.LinuxSetup1"
 OBJ_PATH = "/org/astrapi/LinuxSetup1"
