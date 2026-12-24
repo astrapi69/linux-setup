@@ -12,6 +12,7 @@ runs no scanner; see [What harden skips, and what always runs fresh](#what-harde
 - The rule is for the ports the SSH server listens on, read from its effective configuration (`sshd -T`, or `sshd -G` where `sshd -T` prints nothing); port 22 when that configuration names none. When sshd prints no configuration at all, the ports are unknown: no port is guessed, UFW is left as it is and the run records `firewall.ssh_rule_missing`. The firewall fix (`firewall.disabled`) then does not enable UFW either.
 - Outgoing per profile: `desktop`/`minimal` allow; `server` **deny** + allowlist (DNS, HTTP/HTTPS, NTP)
 - Logs: `/var/log/ufw.log`
+- A repeated harden leaves an active UFW as it is: `ufw --force enable` runs only when UFW is not active or does not start at boot, and `ufw default` only for a direction whose policy `ufw status verbose` does not report. Both commands make ufw write its rules files again (see the table below)
 
 ## 🧱 Fail2ban
 - Jail: `/etc/fail2ban/jail.d/linux-setup.local` (from `security/config/fail2ban/jail.local`)
@@ -35,10 +36,11 @@ runs no scanner; see [What harden skips, and what always runs fresh](#what-harde
 - Drop-in: `security/config/ssh/00-linux-setup.conf` → `/etc/ssh/sshd_config.d/00-linux-setup.conf`
 - PermitRootLogin no, PasswordAuthentication no, MaxAuthTries 3, modern Ciphers/MACs/Kex
 - Validated with `sshd -t` before reload; removed again on validation failure
-- `sshd -t` and `sshd -T` accept the configuration only when the directory `/run/sshd` exists, which the SSH service creates when it starts; on a machine where the service has not run yet they fail with `Missing privilege separation directory: /run/sshd`. So harden, and the fixes `ssh.password_auth_enabled` and `firewall.disabled`, create it first when it is missing (owner root, mode 0755, as the service does) and never remove it. `/run` is emptied at every boot, so it lasts until the next reboot.
+- Reloaded through the SSH unit the host has: `ssh.service` on Debian and Ubuntu, `sshd.service` on Fedora, Arch and others, whichever runs (`systemctl reload`, which makes sshd reread its configuration; open sessions keep running). Where neither runs, for example on Ubuntu with socket activation before the first connection, nothing is reloaded: sshd reads the drop-in when it starts. harden never starts, stops or restarts sshd. A reload that fails is a warning and the finding `ssh.baseline_not_reloaded` (high), and the run goes on; reload the unit by hand once the cause is fixed (`sudo systemctl reload ssh.service`, or `sshd.service`).
+- `sshd -t` and `sshd -T` accept the configuration only when the directory `/run/sshd` exists, which the SSH service creates when it starts; on a machine where the service has not run yet they fail with `Missing privilege separation directory: /run/sshd`. So harden, the fixes `ssh.password_auth_enabled` and `firewall.disabled`, and a restore of an SSH file (`rollback.sh`) create it first when it is missing (owner root, mode 0755, as the service does) and never remove it. `/run` is emptied at every boot, so it lasts until the next reboot.
 - The check reads the effective configuration with `sshd -T`, and with `sshd -G` where `sshd -T` prints nothing (`sshd -G` needs neither `/run/sshd` nor the host keys; OpenSSH 9.3 and later have it, Ubuntu 22.04's 8.9 does not). When neither prints a configuration, the check reports `ssh.config_unreadable` (high) with the first line `sshd -T` wrote, and the SSH baseline is not checked. It has no automatic fix: run `sudo sshd -t` to see the reason. When it is the missing `/run/sshd`, the check can read the configuration after the SSH service has started once, or after a harden run.
 - Password login and root login over SSH end with it (`PermitRootLogin no` keeps root out with a key too, sshd_config(5)): key login as a user other than root must work before harden runs. The preview (`plan`) says so in a note on the drop-in's entry.
-- Keyboard-interactive login is a second way to log in with a password: with `UsePAM yes`, sshd asks PAM, and PAM usually asks for the account's password, even with `PasswordAuthentication no` (sshd_config(5) says to disable one of the two). The drop-in leaves `KbdInteractiveAuthentication` as it is. When `sshd -T` shows `kbdinteractiveauthentication yes` together with `usepam yes`, the check reports `ssh.kbd_interactive_with_pam` (medium). It has no automatic fix: set `KbdInteractiveAuthentication no` where sshd reads it first (the files in `/etc/ssh/sshd_config.d/` come before `/etc/ssh/sshd_config` on Debian and Ubuntu, and sshd takes the first value it reads), run `sudo sshd -t`, reload sshd and confirm with `sudo sshd -T`. Ubuntu's shipped `/etc/ssh/sshd_config` sets it to no.
+- Keyboard-interactive login is a second way to log in with a password: with `UsePAM yes`, sshd asks PAM, and PAM usually asks for the account's password, even with `PasswordAuthentication no` (sshd_config(5) says to disable one of the two). The drop-in leaves `KbdInteractiveAuthentication` as it is. When `sshd -T` shows `kbdinteractiveauthentication yes` together with `usepam yes`, the check reports `ssh.kbd_interactive_with_pam` (medium). It has no automatic fix: set `KbdInteractiveAuthentication no` where sshd reads it first (the files in `/etc/ssh/sshd_config.d/` come before `/etc/ssh/sshd_config` on Debian and Ubuntu, and sshd takes the first value it reads), run `sudo sshd -t`, reload the SSH unit (the finding names the command for the host's unit, `sudo systemctl reload ssh.service` or `sudo systemctl reload sshd.service`) and confirm with `sudo sshd -T`. Ubuntu's shipped `/etc/ssh/sshd_config` sets it to no.
 
 ## 📦 Automatic security updates
 - `unattended-upgrades` + `apt-listchanges` installed and enabled via `/etc/apt/apt.conf.d/20auto-upgrades`
@@ -49,6 +51,7 @@ runs no scanner; see [What harden skips, and what always runs fresh](#what-harde
 ## 🦅 Falco Runtime Security (desktop/server profiles)
 - Installed via `install-falco.sh` (official repo / AUR), unit auto-selected (prefers `falco-modern-bpf`)
 - Local rules: `security/config/falco_rules_local.yaml` → `/etc/falco/falco_rules.local.yaml`
+- Takes effect at once: a Falco that is not running reads the rules when harden starts the selected unit; a running one is restarted when the run installed the package or changed the rules, and left alone otherwise. Another driver unit that runs is stopped, since the driver units are alternatives
 
 ## 📁 AIDE file integrity (desktop/server profiles)
 - Tuned `security/config/aide.conf` → `/etc/aide/aide.conf`
@@ -73,9 +76,14 @@ Setup steps that run only when needed:
 
 | Step | Runs only when | Limit and seams |
 |------|----------------|-----------------|
-| `apt update` | the package lists are 6 hours old or older, or there are none. Their age is that of `/var/lib/apt/periodic/update-success-stamp`, which apt touches after every successful update (the hook `APT::Update::Post-Invoke-Success` in `/etc/apt/apt.conf.d/15update-stamp`, package `update-notifier-common`); without that file, that of the newest list in `/var/lib/apt/lists`. When the install fails after a skipped update, harden runs `apt update` once and installs again; a second failure ends the run | `LS_APT_LISTS_MAX_AGE` (seconds, default 21600; 0 updates every time), `LS_APT_UPDATE_STAMP`, `LS_APT_LISTS_DIR` |
+| `apt update` (harden, and `apt-get update` in the AIDE installer) | the package lists are 6 hours old or older, or there are none. Their age is that of `/var/lib/apt/periodic/update-success-stamp`, which apt touches after every successful update (the hook `APT::Update::Post-Invoke-Success` in `/etc/apt/apt.conf.d/15update-stamp`, package `update-notifier-common`); without that file, that of the newest list in `/var/lib/apt/lists`. When the install fails after a skipped update, harden and the AIDE installer update once and install again; a second failure ends the run | `LS_APT_LISTS_MAX_AGE` (seconds, default 21600; 0 updates every time), `LS_APT_UPDATE_STAMP`, `LS_APT_LISTS_DIR` |
 | `rkhunter --propupd` | `/var/lib/dpkg/status`, which dpkg rewrites when a package changes, is newer than rkhunter's property database `/var/lib/rkhunter/db/rkhunter.dat`, or that database is missing or empty | `LS_RKHUNTER_DAT`, `LS_DPKG_STATUS` |
 | Falco package (`install-falco.sh`) | the `falco` package is not installed | |
+| Falco restart (`install-falco.sh`) | Falco runs, and the run installed the package or changed its local rules; a selected unit that does not run is started instead | |
+| `ufw --force enable` | UFW is not active (`ufw status`), or it does not start at boot (`ENABLED` in `/etc/ufw/ufw.conf` is not `yes`). ufw writes `user.rules` and `user6.rules` again whenever it starts the firewall | `LS_UFW_CONF` |
+| `ufw default <policy> <direction>` | UFW is not active, or `ufw status verbose` reports another default policy for that direction. ufw writes `/etc/default/ufw`, `after.rules` and `after6.rules` again on every call | |
+| Installing a file: config files, drop-ins, units, the timer scripts and the code trees below `/usr/local/lib/linux-setup/` | the file is missing, or its content, owner or mode differs from what harden installs | |
+| Writing a System setting that is set: the weekly schedule into the timer override, the mail recipient into `/etc/linux-setup/security.env` | the file is missing, or it holds something other than what the setting writes (for `security.env`: the file with the `CHKROOTKIT_MAIL_TO` line set) | `LS_SETTINGS_FILE`, `LS_SECURITY_ENV` |
 | The daemon's venv, and `pip install dbus-next` | the venv is missing; `dbus_next` cannot be imported from it | |
 
 A harden run says in its output whether `apt update` and
@@ -83,10 +91,16 @@ A harden run says in its output whether `apt update` and
 takes every file as it is as genuine, so running it less often also
 accepts fewer changes unseen.
 
+A file that is already as harden installs it is not written again, nor are
+its owner and mode set again, so it keeps its inode and its times and a
+harden that has nothing to change leaves nothing for `find -cnewer` or AIDE
+to see; the SSH baseline drop-in is the exception, installed with
+`install -C`, which leaves its content but sets owner and mode again.
+
 Still on every harden: `apt install` (it changes nothing for packages that
-are installed), the config files, units and timers, the daemon deployment,
-the AIDE installer with its own `apt-get update` (desktop and server
-profiles) and the renewal of the AIDE baseline at the end.
+are installed), the comparison of each file and of each System setting
+that is set with what harden writes, `sysctl --system`, the restart of the
+daemon and the renewal of the AIDE baseline at the end.
 
 Not run by harden: the scanners. Lynis and chkrootkit run in `audit`
 (`sudo bash scripts/provision-security.sh audit`, or `linux-setup audit`);
@@ -113,13 +127,19 @@ harden also deploys the GUI backend stack (issue #108):
   with `pip install --require-hashes --no-deps`, so pip takes only the wheel or
   sdist whose sha256 the file lists; a venv that already holds that version
   gets no install call
-- a harden started in a checkout installs `backend/` and `gui/` below
+- a harden started in a checkout installs `backend/` (its python files and
+  interface XML), `gui/`, `scripts/`, `security/` and `packaging/` below
   `/usr/local/lib/linux-setup/` as the checkout has them, root-owned,
-  without python's byte-code caches: a module the checkout no longer has
-  (renamed or removed by an update) is removed from the installed tree, so
-  the daemon never runs beside a module of an earlier layout. `scripts/` and
-  `security/` are copied over the installed ones; nothing is removed there
-- `linux-setupd.service` (canonical unit in `security/systemd/`) installed and enabled
+  without python's byte-code caches; directories and the scripts (`*.sh`)
+  get mode 0755, `common.sh`, which the scripts source, and every other file
+  0644. A file the checkout no longer has (renamed or removed by an update,
+  or added there by hand) is removed from the installed tree, so the daemon
+  never runs beside a module of an earlier layout; a file that is already
+  as the checkout has it is not written again. A harden started from the
+  installed tree installs none of these trees and removes nothing there
+- `linux-setupd.service` (canonical unit in `security/systemd/`) installed and enabled;
+  it sets `PYTHONDONTWRITEBYTECODE=1`, so the daemon writes no byte-code
+  caches into the installed tree
 
 ➡️ **See also:** [🔍 Audit & Reporting](Audit-&-Reporting.md)
 

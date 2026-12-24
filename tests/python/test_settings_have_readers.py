@@ -19,15 +19,6 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 # neither gives a setting its effect.
 NOT_READERS = {"backend/core/settings_schema.py", "gui/settings_dialog.py"}
 
-# PIN: these settings are in the schema, the dialog and the wiki, and
-# nothing reads them (issue #88). consent.preview_readonly left the set
-# when gui/consent_logic.py began to read it.
-UNREAD_TODAY = {
-    "report.auto_open",
-    "notifications.enabled",
-    "gui.refresh_interval_sec",
-}
-
 
 def _string_constants(source, filename="<source>"):
     tree = ast.parse(source, filename=filename)
@@ -49,8 +40,22 @@ def _readers(key):
 
 
 def test_every_user_setting_is_read_outside_the_schema_and_the_dialog():
-    unread = {key for key in USER_SCHEMA if not _readers(key)}
-    assert unread == UNREAD_TODAY
+    # Each of the four GUI settings issue #88 found without effect has its
+    # reader now: consent.preview_readonly gui/consent_logic.py,
+    # report.auto_open and notifications.enabled gui/run_end_logic.py,
+    # gui.refresh_interval_sec gui/refresh_logic.py. A key added to the
+    # schema without a reader fails here.
+    unread = sorted(key for key in USER_SCHEMA if not _readers(key))
+    assert unread == [], f"user settings that nothing reads: {unread}"
+
+
+def test_the_checker_would_find_a_key_that_only_the_schema_and_the_dialog_hold():
+    # Both hold every key as a constant, so leaving them out is what makes
+    # the test above able to fail.
+    for rel in sorted(NOT_READERS):
+        source = (REPO_ROOT / rel).read_text(encoding="utf-8")
+        assert set(USER_SCHEMA) <= _string_constants(source, rel), rel
+    assert _readers("gui.no_such_setting") == []
 
 
 def test_the_checker_counts_a_constant_and_not_a_text_that_names_the_key():

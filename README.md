@@ -110,7 +110,7 @@ For SSH or server environments:
 bash scripts/linux-setup-ui.sh
 ```
 
-Verification, full and quick audit, the preview of harden and harden after it, installs, services, Falco validation, process check, compliance scan, targeted fix, AIDE check, backup list and restore, all without a GUI.
+Verification, full and quick audit, the preview of harden and harden after it, installs, services, Falco validation, process check, compliance scan, targeted fix, AIDE check, backup list and restore, the last run and your settings, all without a GUI.
 
 ---
 
@@ -121,11 +121,12 @@ poetry run linux-setup plan            # read-only preview
 poetry run linux-setup audit --quick
 poetry run linux-setup harden --yes    # automation (interactive: consent prompt)
 poetry run linux-setup processes --json
+poetry run linux-setup aide --json     # AIDE check (root; without root it checks nothing)
 poetry run linux-setup rollback list
 poetry run linux-setup config list
 ```
 
-`audit`, `harden`, `fix` and `rollback` run the scripts directly, not through the D-Bus daemon, and need root.
+`audit`, `harden`, `fix`, `aide` and `rollback` run the scripts directly, not through the D-Bus daemon, and need root.
 
 See the [CLI & Script Reference](docs/wiki/CLI-&-Script-Reference.md) for the full capability matrix.
 

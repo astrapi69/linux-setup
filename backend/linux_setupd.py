@@ -19,7 +19,8 @@ from .services import (
     apply_system_setting, feeding,
 )
 from .storage.backups import read_backup
-from .validation.names import check_profile_name
+from .validation.documents import findings_problems, plan_problems, report_problems
+from .validation.names import check_compliance_profile, check_profile_name
 from . import auth
 from .storage import runs, settings
 
@@ -148,16 +149,70 @@ def _is_plan(doc):
 def _plan_hash(plan):
     return hashlib.sha256(json.dumps(plan, sort_keys=True).encode("utf-8")).hexdigest()
 
-def _profile_arg(profile):
+def _profile_arg(profile, check=check_profile_name):
     """The profile argument of a method, checked before anything uses it.
 
-    A value that is not a profile name ends the call with InvalidArgs; the
-    error text does not repeat the value.
+    A value that check refuses (a profile name by default) ends the call
+    with InvalidArgs; the error text does not repeat the value.
     """
     try:
-        return check_profile_name(profile)
+        return check(profile)
     except ValueError as e:
         raise DBusError(INVALID_ARGS, str(e)) from None
+
+# --- the documents a script wrote, checked before they leave (issue #146) ----
+# A document that the model (backend/core) refuses becomes the error
+# document the backend builds when a script leaves none: the caller learns
+# what is wrong and gets nothing the model does not describe. The text names
+# the problems by their place in the document and the model's words only,
+# never by a value of the document.
+
+# How many problems the text names; the rest are counted.
+SHOWN_PROBLEMS = 3
+
+def _problems_text(problems):
+    shown = "; ".join(f"{p.path} {p.reason}" for p in problems[:SHOWN_PROBLEMS])
+    rest = len(problems) - SHOWN_PROBLEMS
+    return f"{shown}; and {rest} more" if rest > 0 else shown
+
+def _checked_plan(plan):
+    """The plan of run_plan as it is when the model takes it, else run_plan's
+    error document. An error document run_plan built passes as it is."""
+    problems = plan_problems(plan)
+    if not problems:
+        return plan
+    return {"error": f"The plan does not match the model: {_problems_text(problems)}",
+            "actions": []}
+
+def _checked_report(report):
+    """A check's report as it is when the model takes it, else the error
+    document of a check that left no report, with the script's output."""
+    problems = report_problems(report)
+    if not problems:
+        return report
+    error = {"error": f"The report does not match the model: {_problems_text(problems)}",
+             "findings": []}
+    if isinstance(report, dict) and isinstance(report.get("output"), str):
+        error["output"] = report["output"]
+    return error
+
+def _checked_run(run):
+    """A run's result, or the stored last run, with its findings checked.
+
+    Findings the model refuses are not handed on: the run then has no
+    findings list, which the GUI shows as findings unknown, never as none,
+    and findings_error names the problems, as state_write_error names a
+    state that could not be stored.
+    """
+    if not isinstance(run, dict) or "findings" not in run:
+        return run
+    problems = findings_problems(run["findings"])
+    if not problems:
+        return run
+    checked = {key: value for key, value in run.items() if key != "findings"}
+    checked["findings_error"] = (
+        f"The findings do not match the model: {_problems_text(problems)}")
+    return checked
 
 def _restart_self():
     """Ask systemd to restart this service, without waiting for it.
@@ -309,7 +364,8 @@ class LinuxSetupService(ServiceInterface):
         await self._authorize("Preview")
         # One plan at a time: a Preview while another one runs is refused.
         with self._guard("preview"), self._record("preview", buffered=True) as run:
-            plan = await self._in_thread(feeding, run.output.write, run_plan, profile)
+            plan = _checked_plan(
+                await self._in_thread(feeding, run.output.write, run_plan, profile))
         sender = auth.current_sender.get()
         if sender is not None:
             if _is_plan(plan):
@@ -320,7 +376,8 @@ class LinuxSetupService(ServiceInterface):
             else:
                 # A preview without a plan ends the caller's earlier binding.
                 self._preview_hashes.pop(sender, None)
-        # The document goes back as it is, an error document included.
+        # The plan goes back as the model takes it, or as the error document
+        # that stands for it.
         return json.dumps(plan)
 
     @method()
@@ -328,23 +385,27 @@ class LinuxSetupService(ServiceInterface):
         # Process snapshot check, changes nothing (issues #58, #78).
         await self._authorize("ProcessCheck")
         with self._guard("process-check"), self._record("process-check", buffered=True) as run:
-            return json.dumps(await self._in_thread(feeding, run.output.write, run_process_check))
+            return json.dumps(_checked_report(
+                await self._in_thread(feeding, run.output.write, run_process_check)))
 
     @method()
     async def AideCheck(self) -> 's':
         # AIDE integrity check, changes nothing (issues #75, #78).
         await self._authorize("AideCheck")
         with self._guard("aide-check"), self._record("aide-check", buffered=True) as run:
-            return json.dumps(await self._in_thread(feeding, run.output.write, run_aide_check))
+            return json.dumps(_checked_report(
+                await self._in_thread(feeding, run.output.write, run_aide_check)))
 
     @method()
     async def ComplianceScan(self, profile: 's') -> 's':
         # OpenSCAP compliance scan, changes nothing (issues #76, #78).
+        profile = _profile_arg(profile, check_compliance_profile)
         await self._authorize("ComplianceScan")
         with self._guard("compliance-scan"), \
                 self._record("compliance-scan", buffered=True) as run:
-            return json.dumps(await self._in_thread(feeding, run.output.write,
-                                                    run_compliance_scan, profile))
+            return json.dumps(_checked_report(
+                await self._in_thread(feeding, run.output.write,
+                                      run_compliance_scan, profile)))
 
     @method()
     async def ListBackups(self) -> 's':
@@ -376,7 +437,7 @@ class LinuxSetupService(ServiceInterface):
             ok, meta = await self._in_thread(run_provision, "audit", profile=profile,
                                              quick=bool(quick), extra_env=extra_env,
                                              on_log=run.set_log)
-        return json.dumps(meta)
+        return json.dumps(_checked_run(meta))
 
     @method()
     async def Harden(self, profile: 's') -> 's':
@@ -393,7 +454,7 @@ class LinuxSetupService(ServiceInterface):
                 # Consent binding (issue #86): apply only the exact previewed plan.
                 sender = auth.current_sender.get()
                 expected = self._preview_hashes.get(sender) if sender else None
-                plan = await self._in_thread(run_plan, profile)
+                plan = _checked_plan(await self._in_thread(run_plan, profile))
                 if not _is_plan(plan):
                     raise DBusError(
                         PLAN_CHANGED,
@@ -421,7 +482,7 @@ class LinuxSetupService(ServiceInterface):
         # restart ends every process of the service (KillMode=control-group,
         # systemd.kill(5)), a run started in between included.
         asyncio.get_running_loop().call_later(RESTART_DELAY_SEC, self._restart_after_harden)
-        return json.dumps(meta)
+        return json.dumps(_checked_run(meta))
 
     def _restart_after_harden(self):
         """Ask systemd for the restart after a harden run, then free the run guard."""
@@ -434,7 +495,10 @@ class LinuxSetupService(ServiceInterface):
     async def GetLatest(self) -> 's':
         # The last finished run and its findings.
         await self._authorize("GetLatest")
-        return json.dumps(get_latest())
+        latest = get_latest()
+        if isinstance(latest, dict) and isinstance(latest.get("state"), dict):
+            latest = dict(latest, state=_checked_run(latest["state"]))
+        return json.dumps(latest)
 
     @method()
     async def GetSettings(self) -> 's':
@@ -489,7 +553,7 @@ class LinuxSetupService(ServiceInterface):
             extra_env = await self._caller_env()
             ok, meta = await self._in_thread(run_provision, "fix", profile=fix_id,
                                              extra_env=extra_env, on_log=run.set_log)
-        return json.dumps(meta)
+        return json.dumps(_checked_run(meta))
 
     async def _caller_env(self):
         """Resolve the D-Bus caller so reports land in THEIR home (issue #130).

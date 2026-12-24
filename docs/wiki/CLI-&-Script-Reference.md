@@ -9,23 +9,46 @@
 | `harden [--profile P] [--yes]` | Provision the baseline; interactive consent unless `--yes`, without a terminal only with `--yes` |
 | `fix <id> [--yes]` | Targeted fix (e.g. `ssh.password_auth_enabled`, `firewall.disabled`) |
 | `processes [--json]` | Process snapshot check (suspicious executables, listeners, …) |
+| `aide [--json]` | AIDE integrity check against the baseline (`check-aide.sh`), as root |
 | `compliance [--profile ID] [--json]` | OpenSCAP CIS/STIG scan (opt-in) |
 | `rollback list` / `rollback restore BACKUP TARGET` | Config backups |
 | `config list/get/set` | User-level settings |
 | `latest` | Last run state (JSON) |
 
-`audit`, `harden`, `fix` and `rollback` run the scripts directly, not through
-the D-Bus daemon, and need root.
+`audit`, `harden`, `fix`, `aide` and `rollback` run the scripts directly,
+not through the D-Bus daemon, and need root.
 
-With `--json`, `plan`, `processes` and `compliance` print exactly one JSON
-document on standard output, so a program can read it whole (for example
-`linux-setup processes --json | jq .findings`). What their script writes
-for a person while it runs goes to standard error. For `processes` and
-`compliance`, a report that is missing gives
+With `--json`, `plan`, `processes`, `aide` and `compliance` print exactly
+one JSON document on standard output, so a program can read it whole (for
+example `linux-setup processes --json | jq .findings`). What their script
+writes for a person while it runs goes to standard error. For `processes`
+and `compliance`, a report that is missing gives
 `{"findings": [], "info": "no report yet"}`, one that is not JSON
 `{"findings": [], "error": "the report <path> is not JSON"}`, and the exit
 code is the script's. Without `--json`, their script's lines and a summary
 of the report go to standard output.
+
+`aide` runs `check-aide.sh` the way the daemon runs it for the GUI's AIDE
+Check: the script writes its report to a file of its own, which is removed
+after reading; the report of the weekly timer
+(`/var/lib/linux-setup/reports/aide_report.json`) stays as it is. Without
+root it checks nothing: it says that it needs root (with `--json` also as
+`{"findings": [], "error": "..."}`) and ends with exit code 2. As root its
+exit code is the script's:
+
+| Exit code | Meaning |
+|-----------|---------|
+| 0 | No differences to the AIDE baseline |
+| 1 | Differences (`aide.changes_detected`), or a check that gave no result the script recognizes (`aide.check_failed`, AIDE's message as its detail, for example without a baseline) |
+| 2 | Not run: no root (from the CLI; `check-aide.sh` never gives 2) |
+| 3 | AIDE is not installed (the script's message as `error`) |
+
+A run that gave no exit code (the script is missing, or it ran out of time
+after 10 minutes) ends with 1. With `--json` the document is the script's
+report with its exit code added as `returncode`; the details of the
+findings (the numbers of added, removed and changed entries, or AIDE's
+message) are only there, the summary without `--json` names severity and
+title.
 
 ## Core scripts (`scripts/`)
 
@@ -68,7 +91,7 @@ setup steps whose effect is still fresh, see
 | Provision run | `/var/log/linux-setup/provision-security_*.json` |
 | Verification | `~/tmp/linux_setup_security_report.json`; `verify-security.sh` run as root (the daily timer): `/var/lib/linux-setup/reports/security_report.json` |
 | Process check | `~/tmp/linux_setup_processes_report.json` |
-| AIDE check | `~/tmp/linux_setup_aide_report.json`; run as root (the weekly timer): `/var/lib/linux-setup/reports/aide_report.json` |
+| AIDE check | `~/tmp/linux_setup_aide_report.json`; run as root (the weekly timer): `/var/lib/linux-setup/reports/aide_report.json`; `linux-setup aide`, the GUI's AIDE Check and the TUI's aide: a file of their own, removed after reading |
 | Compliance | `~/tmp/linux_setup_compliance_report.json` |
 | Backend state | `/var/lib/linux-setup/state/latest.json` |
 
@@ -81,7 +104,7 @@ services, packages, auditd, baseline, falco, settings).
 Only these findings have an automatic fix (GUI "Apply Fix" / "Apply All
 Fixes", CLI `fix <id>`); all others are informational:
 
-- `ssh.password_auth_enabled`: the baseline check reports it when the effective sshd configuration (`sshd -T`) allows password login. The fix sets `PasswordAuthentication no` in `/etc/ssh/sshd_config` after a backup, validates with `sshd -t` and reloads sshd only when `sshd -T` then reports `passwordauthentication no`. `sshd -t` needs the directory `/run/sshd`, which the SSH service creates when it starts: when it is missing, the fix creates it first (owner root, mode 0755) and never removes it. When another file of the sshd configuration, such as a drop-in in `/etc/ssh/sshd_config.d`, keeps password login on (sshd takes the first value it reads, and the drop-ins come first), sshd_config is restored, sshd is not reloaded and the fix is reported as not applied, naming that drop-in.
+- `ssh.password_auth_enabled`: the baseline check reports it when the effective sshd configuration (`sshd -T`) allows password login. The fix sets `PasswordAuthentication no` in `/etc/ssh/sshd_config` after a backup, validates with `sshd -t` and reloads sshd only when `sshd -T` then reports `passwordauthentication no`. `sshd -t` needs the directory `/run/sshd`, which the SSH service creates when it starts: when it is missing, the fix creates it first (owner root, mode 0755) and never removes it. When another file of the sshd configuration, such as a drop-in in `/etc/ssh/sshd_config.d`, keeps password login on (sshd takes the first value it reads, and the drop-ins come first), sshd_config is restored, sshd is not reloaded and the fix is reported as not applied, naming that drop-in. sshd is reloaded through the SSH unit the host has, `ssh.service` or `sshd.service`, whichever runs; where neither runs, nothing is reloaded and sshd reads the change when it starts. A reload that fails restores sshd_config and reports the fix as not applied.
 - `firewall.disabled`: adds the UFW rule for the SSH server's port, then enables UFW; not applied when the rule cannot be added or UFW is not active afterwards. The port comes from the SSH server's effective configuration (`/run/sshd`, which `sshd -T` needs, is created first when it is missing); when sshd prints no configuration, the port is unknown, no rule is added and UFW is not enabled. Each UFW file the fix changes is backed up first, as in `harden`
 - `lynis.KRNL-5830` — notes that a reboot applies kernel patches
 
@@ -103,7 +126,10 @@ Fixes", CLI `fix <id>`); all others are informational:
 
 ## Capability matrix (issue #78)
 
-Which interface reaches which capability (a dash: not offered there):
+Which interface reaches which capability (a dash: not offered there). The
+CLI column names the subcommand, the TUI column the entry of the TUI's
+main menu; every capability has both, and
+`tests/python/test_capability_matrix.py` keeps it so:
 
 | Capability | CLI (`linux-setup …`) | GUI | TUI |
 |------------|----------------------|-----|-----|
@@ -112,11 +138,12 @@ Which interface reaches which capability (a dash: not offered there):
 | Harden | `harden [--yes]` | Apply All Safe Fixes (consent) | install: the preview of the profile picked under plan (desktop until then), then a yes/no, then `provision-security.sh harden --profile P` as root through sudo; a preview that failed asks nothing and runs nothing; output on the terminal while it runs, then a box with how it ended |
 | Targeted fix | `fix <id> [--yes]` | Apply Fix per finding (consent) | fix: the findings of the last run (the CLI's `latest`, read as root) that have an automatic fix; for the picked one the CLI's consent text, a yes/no, then the CLI's `fix <id> --yes` as root through sudo. apply: installs the missing packages and enables and starts the stopped services that the verification JSON names |
 | Process check | `processes [--json]` | Check Processes | processes |
-| AIDE check | via `check-aide.sh` | AIDE Check | aide: after a yes/no, `check-aide.sh` as root through sudo; a box with how it ended, what the script said and its findings |
+| AIDE check | `aide [--json]` (as root) | AIDE Check | aide: after a yes/no, `check-aide.sh` as root through sudo; a box with how it ended, what the script said and its findings |
 | Compliance scan | `compliance [--json]` | Compliance Scan | compliance |
 | Rollback | `rollback list / restore` | Backups browser (consent) | rollback: the list, as root through sudo. restore: a backup of the list with the file it goes back to, a yes/no, then `rollback.sh --restore` as root through sudo; what rollback.sh refuses is shown as refused |
-| Settings | `config list/get/set` | Settings dialog | — |
-| Latest report | `latest` | loads on start | summary (of the last verification JSON, not of the last run) |
+| Profile | `plan`, `audit`, `harden` with `--profile P` (desktop without it); `config set profile.default P` sets the GUI's default profile | Settings dialog: Default profile (desktop, server, minimal), used by the preview, the audits and Apply All Safe Fixes | plan: picks the profile (desktop, server or minimal) of the preview, of install and of the audits, desktop until then. settings: `profile.default` through the CLI's `config set`, the GUI's default |
+| Settings | `config list/get/set` | Settings dialog | settings: the CLI's `config list`; a picked setting gets a new value through the CLI's `config set`, and a value the CLI refuses is shown as refused |
+| Latest report | `latest` | loads on start | summary: the last run as the CLI's `latest` reports it (read as root), in the words the CLI prints after a run. verify-summary: the last verification JSON |
 
 Root changes from the GUI go through the daemon: the GUI asks for explicit
 consent, the daemon requires polkit, and `Harden` also needs the preview of

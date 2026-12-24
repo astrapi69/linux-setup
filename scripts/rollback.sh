@@ -17,10 +17,14 @@ set -euo pipefail
 # of one second. Anything else is refused before a file is copied: one
 # line on stderr says why, and the exit code is 2.
 #
-# Restoring an sshd_config validates with sshd -t and reverts on failure;
-# after a successful sshd_config restore the service is reloaded.
-# LS_BACKUP_DIR overrides the backup location, LS_RESTORE_ROOT stands in
-# for / in front of each listed file (test seams).
+# Restoring an sshd_config validates with sshd -t and reverts on failure
+# (the directory /run/sshd that sshd -t needs is created first when it is
+# missing, as harden does); after a successful sshd_config restore the SSH
+# unit the host has (ssh.service or sshd.service) is reloaded where it
+# runs, and a reload that fails makes the restore exit 1 with the restored
+# file in place. LS_BACKUP_DIR overrides the backup location,
+# LS_RESTORE_ROOT stands in for / in front of each listed file,
+# LS_SSHD_RUNTIME_DIR for /run/sshd (test seams).
 #
 # A copied file does nothing until the program that reads it is told, so a
 # restore also applies it, chosen by the target path: the sysctl drop-in
@@ -114,6 +118,11 @@ case "${1:-}" in
     cp -a -- "$BACKUP_FILE" "$TARGET"
     case "$TARGET" in
       *sshd_config*)
+        # sshd -t accepts a configuration only when its privilege separation
+        # directory exists, which the SSH service creates when it starts
+        # (ensure_sshd_runtime_dir, common.sh): created first, so that the
+        # test judges the restored file.
+        ensure_sshd_runtime_dir
         if ! sshd -t; then
           echo "sshd -t validation failed; reverting restore" >&2
           if [[ -n "$PREV" ]]; then
@@ -122,7 +131,13 @@ case "${1:-}" in
           [[ -n "$PREV" ]] && rm -f -- "$PREV"
           exit 1
         fi
-        systemctl reload sshd
+        # The SSH unit the host has (reload_ssh_unit, common.sh); a reload
+        # that fails ends the restore as a failed apply step does.
+        if ! reload_ssh_unit; then
+          [[ -n "$PREV" ]] && rm -f -- "$PREV"
+          echo "The SSH unit could not be reloaded: the restored file $TARGET is left in place but is not applied" >&2
+          exit 1
+        fi
         ;;
     esac
     [[ -n "$PREV" ]] && rm -f -- "$PREV"

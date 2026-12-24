@@ -72,6 +72,92 @@ suggest_install_line() {
     esac
 }
 
+# --- apt update only when the package lists are not fresh (issue #151).
+# harden and install-aide.sh follow this one rule. The paths and the limit
+# are seams for tests.
+#
+# apt touches update-success-stamp after every successful update, through
+# APT::Update::Post-Invoke-Success in /etc/apt/apt.conf.d/15update-stamp
+# (package update-notifier-common). Without that file the newest list in
+# the lists directory gives the age; apt dates a downloaded list with the
+# server's time, so that age errs towards one update too many. No lists at
+# all are not fresh.
+APT_UPDATE_STAMP="${LS_APT_UPDATE_STAMP:-/var/lib/apt/periodic/update-success-stamp}"
+APT_LISTS_DIR="${LS_APT_LISTS_DIR:-/var/lib/apt/lists}"
+APT_LISTS_MAX_AGE="${LS_APT_LISTS_MAX_AGE:-21600}"
+
+# "<n> <unit>" or "<n> <unit>s".
+count_text() {
+  if [[ "$1" == "1" ]]; then printf '1 %s\n' "$2"; else printf '%s %ss\n' "$1" "$2"; fi
+}
+
+# A limit in seconds as words, in whole hours or minutes where it has them.
+limit_text() {
+  local s="$1"
+  if (( s > 0 && s % 3600 == 0 )); then
+    count_text $((s / 3600)) hour
+  elif (( s > 0 && s % 60 == 0 )); then
+    count_text $((s / 60)) minute
+  else
+    count_text "$s" second
+  fi
+}
+
+# An age in seconds as words, in minutes from one minute on.
+age_text() {
+  if (( $1 >= 60 )); then count_text $(($1 / 60)) minute; else count_text "$1" second; fi
+}
+
+# Set APT_LISTS_AGE to the age of the package lists in seconds and
+# APT_LISTS_AGE_FROM to the file it was read from; both stay empty when
+# there are no lists.
+apt_lists_age() {
+  APT_LISTS_AGE=""
+  APT_LISTS_AGE_FROM=""
+  local mtime="" from="" newest=""
+  if [[ -f "$APT_UPDATE_STAMP" ]]; then
+    mtime="$(stat -c %Y -- "$APT_UPDATE_STAMP" 2>/dev/null || true)"
+    from="$APT_UPDATE_STAMP"
+  elif [[ -d "$APT_LISTS_DIR" ]]; then
+    # The lists themselves: apt's lock file and the partial directory are
+    # none. %T@ is the modification time in seconds with a fractional part
+    # (find(1)).
+    newest="$(find "$APT_LISTS_DIR" -maxdepth 1 -type f ! -name lock -printf '%T@ %p\n' 2>/dev/null \
+      | sort -n | tail -n 1 || true)"
+    mtime="${newest%%.*}"
+    from="${newest#* }"
+  fi
+  [[ "$mtime" =~ ^[0-9]+$ ]] || return 0
+  APT_LISTS_AGE=$(( $(date +%s) - mtime ))
+  APT_LISTS_AGE_FROM="$from"
+}
+
+# True when the package lists are younger than the limit. Says whether apt
+# update runs or is skipped, and why. A limit that is not a number of
+# seconds is no limit to keep: apt update runs.
+apt_lists_fresh() {
+  if [[ ! "$APT_LISTS_MAX_AGE" =~ ^(0|[1-9][0-9]*)$ ]]; then
+    log "apt update runs: LS_APT_LISTS_MAX_AGE must be a number of seconds, not: $APT_LISTS_MAX_AGE"
+    return 1
+  fi
+  apt_lists_age
+  local limit
+  limit="$(limit_text "$APT_LISTS_MAX_AGE")"
+  if [[ -z "$APT_LISTS_AGE" ]]; then
+    log "apt update runs: no package lists found (neither $APT_UPDATE_STAMP nor a list in $APT_LISTS_DIR)"
+    return 1
+  fi
+  if (( APT_LISTS_AGE < 0 )); then
+    log "apt update runs: the package lists are dated in the future ($APT_LISTS_AGE_FROM), which does not count as fresh"
+    return 1
+  fi
+  if (( APT_LISTS_AGE >= APT_LISTS_MAX_AGE )); then
+    log "apt update runs: the package lists are $(age_text "$APT_LISTS_AGE") old, the limit is $limit (age of $APT_LISTS_AGE_FROM)"
+    return 1
+  fi
+  log "apt update skipped: the package lists are $(age_text "$APT_LISTS_AGE") old, the limit is $limit (age of $APT_LISTS_AGE_FROM)"
+}
+
 # Shared target lists
 declare -a PKGS_BASE=(lynis rkhunter chkrootkit ufw fail2ban lsof iproute2 logrotate mailutils falco)
 case "$(pm_detect)" in
@@ -308,6 +394,113 @@ backup_drop_unchanged() {
   fi
 }
 
+# The systemd unit that runs sshd has one of two names: ssh.service on
+# Debian and Ubuntu, sshd.service on Fedora, Arch and others. Debian's
+# ssh.service names sshd.service as an alias in its [Install] section, but
+# systemd creates an alias link only when the unit is enabled
+# (systemd.unit(5), Alias=), and Ubuntu starts sshd through ssh.socket by
+# default since 22.10, with ssh.service not enabled. The package itself
+# links sshd.service to ssh.service only from openssh 1:9.9p1-3ubuntu1
+# (its changelog). So the callers below ask for both names.
+
+# ssh_unit_name: print the SSH unit systemd has loaded on this host,
+# ssh.service or sshd.service, and fail when it has loaded neither
+# (systemctl show prints LoadState=not-found for a unit without a unit file).
+ssh_unit_name() {
+  local unit state
+  for unit in ssh.service sshd.service; do
+    state="$(systemctl show -p LoadState --value "$unit" 2>/dev/null)" || continue
+    if [[ "$state" == loaded ]]; then
+      printf '%s\n' "$unit"
+      return 0
+    fi
+  done
+  return 1
+}
+
+# reload_ssh_unit: make a running sshd read its configuration again, through
+# the SSH unit that runs it here, ssh.service or sshd.service, whichever is
+# active (systemctl is-active is true only for a unit that runs,
+# systemctl(1)); where sshd.service is an alias of ssh.service, the one
+# unit is reloaded once. The unit's reload sends sshd SIGHUP
+# (ExecReload= of ssh.service), on which sshd rereads its configuration
+# (sshd(8)); open sessions keep running.
+# Where neither unit runs, there is no sshd to tell and nothing is
+# reloaded: sshd reads its configuration when it starts (sshd(8)), and
+# with socket activation ssh.socket starts ssh.service at the next
+# connection, so that start reads the changed files.
+# It never starts, stops or restarts sshd. It fails with one line on stderr
+# when the reload of a running unit fails, and when systemctl is missing,
+# since then it cannot tell whether a reload was needed.
+reload_ssh_unit() {
+  local unit
+  if ! command -v systemctl >/dev/null 2>&1; then
+    printf 'systemctl not found: sshd was not reloaded; reload it by hand so that it reads the changed configuration\n' >&2
+    return 1
+  fi
+  for unit in ssh.service sshd.service; do
+    if systemctl is-active --quiet "$unit"; then
+      if systemctl reload "$unit"; then
+        return 0
+      fi
+      printf 'systemctl reload %s failed; reload it with sudo systemctl reload %s once the cause is fixed\n' "$unit" "$unit" >&2
+      return 1
+    fi
+  done
+  return 0
+}
+
+# --- Files and directories that root owns: written only when they differ
+# (issue #151). A step that has nothing to change writes nothing, so a
+# repeated harden leaves the status change time of what it installs as it
+# was, and the AIDE baseline has nothing of harden's own to take in.
+# install -C is not enough for that: it leaves the content alone, but sets
+# owner and mode again, and chown and chmod mark the status change time for
+# update even when nothing changes (GNU coreutils 9.4, src/install.c:
+# install_file_in_file calls change_attributes after a copy it skipped;
+# POSIX.1-2017, chown() and chmod()).
+
+# root_file_differs <mode> <source> <destination>: true unless <destination>
+# is a regular file, not a link, owned by root:root with the octal <mode>
+# and the content of <source>. A destination that cannot be read counts as
+# different, so that the caller installs it.
+root_file_differs() {
+  local mode="$1" src="$2" dst="$3" st
+  [[ -f "$dst" && ! -L "$dst" ]] || return 0
+  st="$(stat -c '%u %g %a' -- "$dst" 2>/dev/null)" || return 0
+  [[ "$st" == "0 0 $(printf '%o' "$((8#$mode))")" ]] || return 0
+  ! cmp -s -- "$src" "$dst"
+}
+
+# install_root_file <mode> <source> <destination>: install <source> at
+# <destination>, root:root with <mode>, with the directories above it, when
+# root_file_differs says that it differs; otherwise leave it untouched. As
+# root, and through sudo as a normal user (the installers call sudo
+# themselves).
+install_root_file() {
+  root_file_differs "$1" "$2" "$3" || return 0
+  if [[ ${EUID:-$(id -u)} -eq 0 ]]; then
+    install -D -m "$1" -o root -g root "$2" "$3"
+  else
+    sudo install -D -m "$1" -o root -g root "$2" "$3"
+  fi
+}
+
+# install_root_dir <mode> <directory>: create <directory>, root:root with
+# <mode>, or set them, unless it is a directory, not a link, that has them.
+install_root_dir() {
+  local st
+  if [[ -d "$2" && ! -L "$2" ]] && st="$(stat -c '%u %g %a' -- "$2" 2>/dev/null)" \
+    && [[ "$st" == "0 0 $(printf '%o' "$((8#$1))")" ]]; then
+    return 0
+  fi
+  if [[ ${EUID:-$(id -u)} -eq 0 ]]; then
+    install -d -m "$1" -o root -g root "$2"
+  else
+    sudo install -d -m "$1" -o root -g root "$2"
+  fi
+}
+
 # write_defaults_file <repo> <log_dir> [<profile>]: write
 # /etc/default/linux-setup, the EnvironmentFile= of security-check.service,
 # root-owned with mode 0644, one KEY="value" line per key. The unit's
@@ -316,7 +509,8 @@ backup_drop_unchanged() {
 # applies; install-security-timer.sh applies none and passes the one harden
 # recorded, if any. Its callers, harden and
 # install-security-timer.sh, run as root; a normal user's call writes
-# through sudo.
+# through sudo. A file that already holds these lines is left untouched
+# (install_root_file).
 write_defaults_file() {
   local tmp rc=0
   tmp="$(mktemp)" || return 1
@@ -328,11 +522,7 @@ write_defaults_file() {
     fi
   } > "$tmp" || rc=$?
   if [[ "$rc" -eq 0 ]]; then
-    if [[ ${EUID:-$(id -u)} -eq 0 ]]; then
-      install -m 0644 -o root -g root "$tmp" /etc/default/linux-setup || rc=$?
-    else
-      sudo install -m 0644 -o root -g root "$tmp" /etc/default/linux-setup || rc=$?
-    fi
+    install_root_file 0644 "$tmp" /etc/default/linux-setup || rc=$?
   fi
   rm -f -- "$tmp"
   return "$rc"
@@ -430,7 +620,8 @@ sshd_effective_config() {
 # (RuntimeDirectory=sshd and RuntimeDirectoryMode=0755 in ssh.service, and
 # check_privsep_dir in /etc/init.d/ssh, of openssh-server). So a validation
 # judges the configuration, not whether the service runs. For the modes
-# that change the system (harden and the fixes), as root. Whatever is at
+# that change the system (harden and the fixes) and the restore of an SSH
+# file (rollback.sh), as root. Whatever is at
 # the path already stays as it is, and the directory is never removed: a
 # running sshd needs it for every new connection. Nothing to do without an
 # SSH server. LS_SSHD_RUNTIME_DIR is the test seam for the path; sshd itself
