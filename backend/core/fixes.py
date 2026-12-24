@@ -18,7 +18,10 @@ FIXES = {
             "ssh.password_auth_enabled), it then shows that answer and is applied "
             "only when you agree to it; Apply All Fixes and --yes never agree for "
             "you. With a yes, a backup is created first; the config is "
-            "validated with sshd -t and restored on failure. sshd is reloaded "
+            "validated with sshd -t and restored on failure. sshd -t needs the "
+            "directory /run/sshd, which the SSH service creates when it starts: "
+            "when it is missing, the fix creates it first (owner root, mode "
+            "0755) and never removes it. sshd is reloaded "
             "and the fix reported as applied only when the effective "
             "configuration (sshd -T) then has password authentication off. "
             "When another file of the sshd configuration, such as a drop-in in "
@@ -31,8 +34,12 @@ FIXES = {
     "firewall.disabled": {
         "description": (
             "Adds a UFW rule for the port the SSH server listens on, then "
-            "enables the UFW firewall (ufw --force enable). When the rule "
-            "cannot be added, the firewall is not enabled. Existing UFW rules "
+            "enables the UFW firewall (ufw --force enable). The port comes "
+            "from the SSH server's effective configuration; /run/sshd, which "
+            "sshd -T needs to print it, is created first when it is missing "
+            "(owner root, mode 0755). When the rule cannot be added, or the "
+            "configuration cannot be read and the port is unknown, the "
+            "firewall is not enabled. Existing UFW rules "
             "are kept. A backup of each UFW file that the fix changes is "
             "kept in /var/backups/linux-setup."
         ),

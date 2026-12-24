@@ -16,6 +16,9 @@ setup() {
     printf '#!/usr/bin/env bash\necho "%s $*" >> "%s"\nexit 0\n' "$cmd" "$CALLS" > "$STUB/$cmd"
     chmod +x "$STUB/$cmd"
   done
+  # sshd -T prints a configuration that names no port, so the firewall fix
+  # knows the port of the SSH server (22) and goes on to enable UFW.
+  printf '#!/usr/bin/env bash\necho "sshd $*" >> "%s"\nif [ "$1" = -T ]; then echo "permitrootlogin no"; fi\nexit 0\n' "$CALLS" > "$STUB/sshd"
   printf '#!/usr/bin/env bash\nexec "$@"\n' > "$STUB/sudo"
   chmod +x "$STUB/sudo"
 }

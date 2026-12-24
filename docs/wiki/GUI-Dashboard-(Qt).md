@@ -100,10 +100,12 @@ error card with the fix hint.
 Opens the backup browser:
 1. Lists backups **with their full path** in `/var/backups/linux-setup/`.
    Backups are created **automatically** before harden, the SSH fix, the
-   firewall fix, `install-aide.sh`, `install-auditd.sh`, `install-falco.sh`
-   or a change of a System setting changes one of the files listed in
+   firewall fix, `install-aide.sh`, `install-auditd.sh`, `install-falco.sh`,
+   `install-firewall.sh`, `install-ufw.sh` or a change of a System setting
+   changes one of the files listed in
    [Rollback & Recovery](Rollback-&-Recovery.md); you never need to
-   create them yourself.
+   create them yourself. With no backup yet, the browser names harden,
+   each fix that makes a backup and each of these installers.
 2. Select one → the content is fetched (`ReadBackup`) and shown in the
    restore confirmation via **Show Details** — inspect before restoring.
 3. **Restore** (consent) → `RestoreBackup` as root; `sshd_config`

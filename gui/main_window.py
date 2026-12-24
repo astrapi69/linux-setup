@@ -7,7 +7,8 @@ import os
 import pwd
 import subprocess
 from PySide6 import QtWidgets, QtCore, QtGui
-from . import audit_actions, backups_logic, consent, consent_logic, findings_logic, run_progress
+from . import (audit_actions, backup_texts, backups_logic, consent, consent_logic,
+               findings_logic, run_progress)
 from .backend_client import BackendClient
 
 
@@ -418,12 +419,7 @@ class MainWindow(QtWidgets.QWidget):
     def _choose_backup(self, listing):
         if not listing.get("backups"):
             QtWidgets.QMessageBox.information(
-                self, "Backups",
-                "No config backups yet.\n\n"
-                "Before harden changes the content of a file listed on the\n"
-                "wiki page Rollback & Recovery, it copies the file to\n"
-                "/var/backups/linux-setup/. The SSH fix does the same for\n"
-                "/etc/ssh/sshd_config before it edits it.",
+                self, "Backups", backup_texts.empty_backups_text()
             )
             return
         # Show the full location so the user knows where backups live.

@@ -83,6 +83,9 @@ bash scripts/linux-setup-ui.sh
 * **Services** — manage systemd units
 * **Logs** — quick viewers for Falco/Fail2ban/Auditd and the daily security report
 * **Falco-Val** — validate local Falco rules
+* **Fix**: offers the findings of the last run (the CLI's `latest`, read as root) that have an automatic fix (see Fixable findings in the CLI & Script Reference); for the picked one it shows what the fix changes, the text the CLI shows before its fix, asks, and has the CLI apply it as root through sudo (`linux-setup fix <id> --yes`)
+* **AIDE**: after a yes, runs `check-aide.sh` as root through sudo, as the GUI's AIDE Check does, and shows how it ended, what the script said (that AIDE is not installed, for one) and its findings (without a baseline: AIDE's own message)
+* **Rollback** and **Restore**: list the config backups, and restore one onto the file it was taken from, through `rollback.sh` as root through sudo; what `rollback.sh` refuses is shown as refused (see Rollback & Recovery)
 
 ---
 
@@ -259,7 +262,7 @@ sudo bash scripts/provision-security.sh harden --profile desktop
   the journal of the running Falco unit (→ one `falco.alerts` finding: high
   when one is critical or above, otherwise medium)
 - **sysctl baseline** vs `sysctl-hardening.conf` (deviations → `sysctl.*` findings)
-- **SSH effective config** via `sshd -T` (deviations → `ssh.*` findings; keyboard-interactive login together with PAM → `ssh.kbd_interactive_with_pam`, see SSH baseline in the [Hardening Guide](Hardening-Guide.md))
+- **SSH effective config** via `sshd -T`, else `sshd -G` (deviations → `ssh.*` findings; keyboard-interactive login together with PAM → `ssh.kbd_interactive_with_pam`; an SSH server whose configuration neither prints → `ssh.config_unreadable` (high), and the SSH baseline is not checked; see SSH baseline in the [Hardening Guide](Hardening-Guide.md))
 - **Automatic updates** via `apt-config` (`updates.*` findings)
 - **AppArmor** via `aa-status` (disabled → high, complain-mode → medium)
 - **USBGuard** (optional): installed-but-not-running → finding

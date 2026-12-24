@@ -13,6 +13,10 @@ setup() {
     printf '#!/usr/bin/env bash\necho "%s $*" >> "%s"\nexit 0\n' "$cmd" "$CALLS" > "$STUB/$cmd"
     chmod +x "$STUB/$cmd"
   done
+  # sshd -T prints a configuration that names no port: harden then allows
+  # the OpenSSH profile and goes on with the UFW defaults. Without one the
+  # ports are unknown and UFW is left as it is.
+  printf '#!/usr/bin/env bash\necho "sshd $*" >> "%s"\nif [ "$1" = -T ]; then echo "permitrootlogin no"; fi\nexit 0\n' "$CALLS" > "$STUB/sshd"
   printf '#!/usr/bin/env bash\nexec cat\n' > "$STUB/tee"
   chmod +x "$STUB/tee"
   printf '#!/usr/bin/env bash\nexec "$@"\n' > "$STUB/sudo"

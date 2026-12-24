@@ -368,8 +368,8 @@ def apply_system_setting(key, value):
     """Apply a system-level setting to the live system (issue #109).
 
     The file a setting rewrites (setting_file) is backed up first when it
-    exists and its content changes, as the scripts back up a file
-    (decision E5), and is then replaced whole. process.allowlist /
+    exists and its content changes, as the scripts back up a file, and is
+    then replaced whole. process.allowlist /
     listeners.expected are consumed directly by verify-processes.sh from
     the settings store.
     """
