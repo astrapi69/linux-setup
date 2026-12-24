@@ -20,6 +20,13 @@ RUN_STAMP_FORMAT = "%Y-%m-%d_%H%M%S"
 RUN_JSON_RE = re.compile(r"^provision-security_(\d{4}-\d{2}-\d{2}_\d{6})\.json$")
 RUN_JSON_LOOKBACK = 20   # newest run JSON files looked at, at most
 
+# The most bytes of a run's log read_log_from returns at once (issue #221).
+# It bounds one reply of the daemon's RunOutput: as JSON a byte that is no
+# UTF-8 becomes "\ufffd", six characters, so a reply stays below 400 KiB.
+# A caller that gets a full piece asks again at once, so the bound limits
+# the size of a reply, not how fast the text reaches the caller.
+LOG_PIECE_BYTES = 64 * 1024
+
 
 def ensure_dir():
     os.makedirs(LOG_BASE, exist_ok=True)
@@ -78,6 +85,60 @@ def read_log_tail(log_file):
             return "".join(lf.readlines()[-200:])
     except OSError:
         return ""
+
+
+def _character_end(data):
+    """The length of the longest start of data that does not end inside a
+    UTF-8 character; all of data when no character is cut (issue #221)."""
+    end = len(data)
+    for back in range(1, min(4, end) + 1):
+        byte = data[end - back]
+        if byte & 0xC0 == 0x80:
+            continue  # a continuation byte: its character began further back
+        if 0xC0 <= byte < 0xE0:
+            size = 2
+        elif 0xE0 <= byte < 0xF0:
+            size = 3
+        elif 0xF0 <= byte < 0xF8:
+            size = 4
+        else:
+            size = 1
+        return end if back >= size else (end - back) or end
+    return end
+
+
+def read_log_from(log_file, offset, ended=False, limit=LOG_PIECE_BYTES):
+    """(text, next offset): a run's log from the byte offset on (issue #221).
+
+    At most `limit` bytes are read. The text ends at the end of a line, so
+    no character is cut: a log the script still writes may end in a line
+    without its newline yet, which waits for the next call. A single line
+    longer than the limit is cut at the limit, between two characters.
+    Once the run has ended (ended=True) the log is complete and its last
+    line comes also without a newline. Bytes that are no UTF-8 are
+    replaced, as in read_log_tail.
+
+    The next offset is the offset after the bytes the text was decoded
+    from. An offset at or beyond the end, and a log that cannot be read,
+    give ("", offset) and no error.
+    """
+    try:
+        with open(log_file, "rb") as lf:
+            lf.seek(offset)
+            data = lf.read(limit)
+    except (OSError, ValueError, OverflowError):
+        return "", offset
+    if not data:
+        return "", offset
+    if len(data) < limit and ended:
+        taken = len(data)
+    else:
+        taken = data.rfind(b"\n") + 1
+        if taken == 0:
+            if len(data) < limit:
+                return "", offset
+            taken = _character_end(data)
+    return data[:taken].decode("utf-8", errors="replace"), offset + taken
 
 
 def parse_aware(value):

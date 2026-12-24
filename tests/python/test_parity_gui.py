@@ -68,6 +68,36 @@ def test_backend_client_has_process_check():
     assert hasattr(BackendClient, "process_check")
 
 
+def test_contract_xml_declares_run_output():
+    # Issue #221: what the caller's run has written, from a byte offset on.
+    xml = REPO_ROOT / "backend" / "dbus-interfaces" / "org.astrapi.LinuxSetup1.xml"
+    methods = {m.get("name"): m for m in ET.parse(xml).getroot().iter("method")}
+    assert "RunOutput" in methods
+    args = [(a.get("direction"), a.get("name"), a.get("type"))
+            for a in methods["RunOutput"].iter("arg")]
+    assert args == [("in", "offset", "t"), ("out", "json", "s")]
+
+
+def test_backend_client_reads_the_run_output_from_an_offset():
+    from gui.backend_client import BackendClient
+
+    doc = {"run": "r", "action": "audit", "started": "2026-12-24T10:00:00+00:00",
+           "running": True, "offset": 16, "text": "== Installing\n"}
+    asked = []
+
+    class Iface:
+        """Stands in for the dbus-next proxy."""
+
+        async def call_run_output(self, offset):
+            asked.append(offset)
+            return json.dumps(doc)
+
+    client = BackendClient()
+    client.iface = Iface()
+    assert asyncio.run(client.run_output(2)) == doc
+    assert asked == [2]
+
+
 def test_gui_has_process_check_button():
     src = (REPO_ROOT / "gui" / "main_window.py").read_text(encoding="utf-8")
     assert "Check Processes" in src

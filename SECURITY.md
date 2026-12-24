@@ -40,15 +40,23 @@ a security issue, please report it responsibly.
   `bash -n` in CI; a non-blocking CI job lists the files `shfmt -i 2 -ci` would
   reformat.
 - Python code is tested with `pytest`; shell code with `bats` (TDD: tests first).
-- **D-Bus daemon**: every method but `Version` asks polkit before it does
-  anything, and fails closed when polkit is unavailable. The methods that
-  read the state or run an audit or a check (`Preview`, `GetLatest`,
+- **D-Bus daemon**: every method but `Version` and `RunOutput` asks polkit
+  before it does anything, and fails closed when polkit is unavailable. The
+  methods that read the state or run an audit or a check (`Preview`, `GetLatest`,
   `GetSettings`, `ListBackups`, `ReadBackup`, `Audit`, `ProcessCheck`,
   `AideCheck`, `ComplianceScan`) ask for `org.astrapi.linux-setup.read`; the
   methods that change the system (`Harden`, `Fix`, `RestoreBackup`,
   `SetSettings`) ask for `org.astrapi.linux-setup.manage`. Both are
   `auth_admin_keep`, and an authorization for manage holds for read as well
   (`org.freedesktop.policykit.imply`); one for read does not hold for manage.
+- **Run output**: the daemon's `RunOutput` (issue #221) answers only the
+  connection that started a run, known by the unique name the bus gives it
+  and never gives to another connection, with what that run has written to
+  its log; any other caller gets the answer of a caller without a run and
+  cannot tell whether a run is in progress. It asks polkit for nothing: the
+  caller's authorization for the run covers the run's output, which the
+  run's reply returns anyway, and a check on every poll would run into the
+  end of polkit's retention time in the middle of a long run.
 - **Consent flow**: the GUI runs unprivileged; its root changes go through the
   daemon, and the GUI asks for explicit user consent before it calls the
   daemon, which requires polkit authentication. For `Harden` the GUI first
