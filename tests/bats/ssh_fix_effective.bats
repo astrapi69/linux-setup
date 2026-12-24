@@ -106,7 +106,7 @@ calls() {
 PasswordAuthentication no" ]
   local check_line reload_line
   check_line="$(grep -n "^sshd -t" "$CALLS" | head -n 1 | cut -d: -f1)"
-  reload_line="$(grep -n "^systemctl reload sshd" "$CALLS" | head -n 1 | cut -d: -f1)"
+  reload_line="$(grep -n "^systemctl reload ssh.service$" "$CALLS" | head -n 1 | cut -d: -f1)"
   [ -n "$check_line" ]
   [ -n "$reload_line" ]
   [ "$check_line" -lt "$reload_line" ]
@@ -159,6 +159,6 @@ PasswordAuthentication no" ]
     # sshd_config is put back as it was, and sshd is not reloaded.
     run sudo cat /etc/ssh/sshd_config
     [ "$output" = "$SSHD_FIXTURE" ]
-    [ "$(calls 'systemctl reload sshd')" = "0" ]
+    [ "$(calls 'systemctl reload ssh')" = "0" ]
   done
 }

@@ -125,7 +125,10 @@ calls() {
   run sudo cat /etc/ssh/sshd_config
   [ "$output" = "Include /etc/ssh/sshd_config.d/*.conf
 PasswordAuthentication no" ]
-  [ "$(calls 'systemctl reload sshd')" = "1" ]
+  # Reloaded through the SSH unit (reload_ssh_unit, common.sh): the stub
+  # systemctl says every unit runs, so ssh.service, once.
+  [ "$(calls 'systemctl reload ssh\.service$')" = "1" ]
+  [ "$(calls 'systemctl reload')" = "1" ]
 }
 
 # The consent text of the fix for the user without a key, and what the
@@ -164,7 +167,8 @@ nothing_changed() {
   run sudo cat /etc/ssh/sshd_config
   [ "$output" = "Include /etc/ssh/sshd_config.d/*.conf
 PasswordAuthentication no" ]
-  [ "$(calls 'systemctl reload sshd')" = "1" ]
+  [ "$(calls 'systemctl reload ssh\.service$')" = "1" ]
+  [ "$(calls 'systemctl reload')" = "1" ]
 }
 
 @test "consent to the text of another answer leaves the SSH password fix out" {

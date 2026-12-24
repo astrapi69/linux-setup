@@ -27,7 +27,9 @@ FIXES = {
             "When another file of the sshd configuration, such as a drop-in in "
             "/etc/ssh/sshd_config.d, keeps it on, sshd_config is restored, sshd "
             "is not reloaded and the fix is reported as not applied, naming "
-            "that drop-in."
+            "that drop-in. sshd is reloaded through the SSH unit the host "
+            "has, ssh.service or sshd.service, where it runs; a reload that "
+            "fails restores sshd_config and reports the fix as not applied."
         ),
         "backup": True,
     },

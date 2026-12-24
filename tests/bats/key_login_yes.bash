@@ -6,15 +6,23 @@
 load ssh_unit_stub
 
 # give_the_check_a_yes <dir> <calls log>: the user who runs the tests can
-# log in over SSH with a key, as the check sees it. getent names a home
-# below <dir> for that user, with a key made now in its
-# ~/.ssh/authorized_keys, so no test writes into a real home; <dir>/sshd_config
-# holds PubkeyAuthentication yes (pass it as LS_SSHD_CONFIG); systemctl show
-# answers for the SSH unit as openssh-server's ssh.service does. The
-# caller's sshd stub answers sshd -T -C with
-# fixtures/sshd-T-key-login.txt.
+# log in over SSH with a key, as the check sees it: give_the_user_a_key_login
+# below, and a systemctl in <dir> whose show answers for the SSH unit as
+# openssh-server's ssh.service does (write_systemctl_stub). The caller's
+# sshd stub answers sshd -T -C with fixtures/sshd-T-key-login.txt.
 give_the_check_a_yes() {
-  local dir="$1" calls="$2" user home
+  give_the_user_a_key_login "$1"
+  write_systemctl_stub "$1" "$2"
+}
+
+# give_the_user_a_key_login <dir>: the same without the systemctl, for a
+# caller whose own systemctl stand-in answers systemctl show for the SSH
+# unit (ssh_reload_host.bash). getent names a home below <dir> for the user
+# who runs the tests, with a key made now in its ~/.ssh/authorized_keys, so
+# no test writes into a real home; <dir>/sshd_config holds
+# PubkeyAuthentication yes (pass it as LS_SSHD_CONFIG).
+give_the_user_a_key_login() {
+  local dir="$1" user home
   user="$(id -un)"
   home="$dir/home"
   mkdir -m 0755 "$home"
@@ -31,5 +39,4 @@ EOF
   install -d -m 0700 "$home/.ssh"
   install -m 0600 "$dir/key.pub" "$home/.ssh/authorized_keys"
   printf 'PubkeyAuthentication yes\n' > "$dir/sshd_config"
-  write_systemctl_stub "$dir" "$calls"
 }

@@ -108,5 +108,5 @@ run_json() {
 @test "SSH fix does not reload sshd when validation fails" {
   run_provision fix --fix ssh.password_auth_enabled
   [ "$status" -eq 0 ]
-  ! grep -q "systemctl reload sshd" "$CALLS"
+  ! grep -qE "^systemctl reload (ssh|sshd)(\.service)?$" "$CALLS"
 }

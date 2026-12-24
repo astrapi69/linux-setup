@@ -21,7 +21,10 @@ setup() {
   ELSEWHERE="$FIXTURE/elsewhere"
   AUTO="$ROOT/etc/apt/apt.conf.d/20auto-upgrades"
   SSHD="$ROOT/etc/ssh/sshd_config"
-  mkdir -p "$STUB"
+  # The runtime directory sshd -t needs is there, so a restore of an SSH
+  # file creates none (ensure_sshd_runtime_dir, common.sh).
+  RUNDIR="$FIXTURE/run/sshd"
+  mkdir -p "$STUB" "$RUNDIR"
   local cmd
   for cmd in sshd systemctl sysctl fail2ban-client augenrules; do
     printf '#!/usr/bin/env bash\necho "%s $*" >> "%s"\nexit 0\n' "$cmd" "$CALLS" > "$STUB/$cmd"
@@ -53,6 +56,7 @@ fresh() {
 restore() {
   run bash -c 'cd -- "$1" && exec "${@:3}" 2>"$2"' _ "$BACKUPS" "$ERR" \
     env PATH="$STUB:$PATH" LS_BACKUP_DIR="$BACKUPS" LS_RESTORE_ROOT="$ROOT" \
+    LS_SSHD_RUNTIME_DIR="$RUNDIR" \
     bash "$REPO_ROOT/scripts/rollback.sh" --restore "$1" "$2"
 }
 
@@ -60,8 +64,8 @@ restore() {
   local entry file apply name
   # <listed file>|<the calls of the apply step, each followed by a comma>
   for entry in \
-    "/etc/ssh/sshd_config|sshd -t,systemctl reload sshd," \
-    "/etc/ssh/sshd_config.d/00-linux-setup.conf|sshd -t,systemctl reload sshd," \
+    "/etc/ssh/sshd_config|sshd -t,systemctl is-active --quiet ssh.service,systemctl reload ssh.service," \
+    "/etc/ssh/sshd_config.d/00-linux-setup.conf|sshd -t,systemctl is-active --quiet ssh.service,systemctl reload ssh.service," \
     "/etc/sysctl.d/99-linux-setup.conf|sysctl --system," \
     "/etc/fail2ban/jail.d/linux-setup.local|fail2ban-client reload," \
     "/etc/audit/rules.d/linux-setup.rules|augenrules --load," \
@@ -108,7 +112,7 @@ restore() {
   for entry in \
     "20auto-upgrades_2026-01-01_000000.1|$AUTO|" \
     "20auto-upgrades_2026-01-01_000000.12|$AUTO|" \
-    "sshd_config_2026-01-01_000000.1|$SSHD|sshd -t,systemctl reload sshd,"; do
+    "sshd_config_2026-01-01_000000.1|$SSHD|sshd -t,systemctl is-active --quiet ssh.service,systemctl reload ssh.service,"; do
     IFS='|' read -r name target apply <<< "$entry"
     echo "case: $name"
     fresh

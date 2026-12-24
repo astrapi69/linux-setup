@@ -92,7 +92,7 @@ DROPIN="$BATS_TEST_DIRNAME/../../security/config/ssh/00-linux-setup.conf"
   [ -f /etc/ssh/sshd_config.d/00-linux-setup.conf ]
   local t_line reload_line
   t_line="$(grep -n "^sshd -t" "$CALLS" | head -1 | cut -d: -f1)"
-  reload_line="$(grep -n "^systemctl reload sshd" "$CALLS" | head -1 | cut -d: -f1)"
+  reload_line="$(grep -n "^systemctl reload ssh.service$" "$CALLS" | head -1 | cut -d: -f1)"
   [ -n "$t_line" ]
   [ -n "$reload_line" ]
   [ "$t_line" -lt "$reload_line" ]
@@ -115,7 +115,7 @@ EOF
     bash "$REPO_ROOT/scripts/provision-security.sh" harden
   [ "$status" -eq 0 ]
   [ ! -f /etc/ssh/sshd_config.d/00-linux-setup.conf ]
-  ! grep -q "^systemctl reload sshd" "$CALLS"
+  ! grep -qE "^systemctl reload (ssh|sshd)(\.service)?$" "$CALLS"
 }
 
 @test "verify-security-json emits findings for deviating SSH settings" {
