@@ -133,22 +133,97 @@ ssh_left_alone() {
   [ "$(finding ssh.baseline_not_applied | jq 'length')" -eq 0 ]
 }
 
-# Pin of today's behaviour: harden applies the baseline whether or not the
-# invoking user can log in over SSH with a key. The next commit turns it.
-@test "PIN: harden applies the SSH baseline also when the invoking user has no key" {
+@test "harden leaves SSH as it is when the invoking user has no key, and says why" {
   provision harden
-  [ ! -e "$KEYS" ]
-  cmp "$REPO_ROOT/security/config/ssh/00-linux-setup.conf" "$DROPIN"
-  grep -q "^systemctl reload sshd" "$CALLS"
-  [ "$(finding ssh.baseline_not_applied | jq 'length')" -eq 0 ]
+  [ ! -e "$DROPIN" ]
+  ssh_left_alone
+  local kept
+  kept="$(finding ssh.baseline_not_applied)"
+  [ "$(jq 'length' <<<"$kept")" -eq 1 ]
+  [ "$(jq -r '.[0].severity' <<<"$kept")" = "high" ]
+  [ "$(jq -r '.[0].status' <<<"$kept")" = "unfixed" ]
+  [ "$(jq -r '.[0].source' <<<"$kept")" = "ssh" ]
+  local title
+  title="$(jq -r '.[0].title' <<<"$kept")"
+  [[ "$title" == "SSH baseline not applied, SSH left as it was: key login over SSH as $USER_NAME is not confirmed (no: $USER_NAME has no usable public key in $KEYS, ${KEYS}2). To apply it, make key login over SSH as $USER_NAME work"* ]]
+  [[ "$title" == *"check it with sudo bash scripts/check-ssh-key-login.sh $USER_NAME and run harden again." ]]
+  [[ "$(jq -r '.[0].detail' <<<"$kept")" == *"did not reload sshd"* ]]
 }
 
-# Pin of today's behaviour: the preview as root lists the drop-in to be
-# created with its fixed note, for a user without a key. The next commit
-# turns it.
-@test "PIN: the preview as root lists the drop-in with its fixed note for a user without a key" {
+@test "harden keeps a drop-in that is there when key login is not confirmed" {
+  sudo install -D -m 0644 "$STUB/kept.conf" "$DROPIN"
+  provision harden
+  sudo cmp "$STUB/kept.conf" "$DROPIN"
+  ssh_left_alone
+  [ "$(finding ssh.baseline_not_applied | jq 'length')" -eq 1 ]
+}
+
+@test "harden run as root without sudo leaves SSH as it is and says to run it through sudo" {
+  provision --without-sudo-user harden
+  [ ! -e "$DROPIN" ]
+  ssh_left_alone
+  local title
+  title="$(finding ssh.baseline_not_applied | jq -r '.[0].title')"
+  [[ "$title" == "SSH baseline not applied, SSH left as it was: key login over SSH as root is not confirmed (no: root has uid 0, and the SSH baseline switches root login off (PermitRootLogin no)). To apply it, run harden through sudo as the user who logs in over SSH with a key"* ]]
+}
+
+@test "harden without an SSH server leaves SSH as it is and reports no lock-out" {
+  # PATH without sshd: the stub goes, and /usr/sbin is replaced by links to
+  # everything in it but sshd.
+  rm -f "$STUB/sshd"
+  mkdir "$STUB/sbin"
+  local f
+  for f in /usr/sbin/*; do
+    [ "${f##*/}" = "sshd" ] || ln -s "$f" "$STUB/sbin/${f##*/}"
+  done
+  give_the_user_a_key
+  HARDEN_PATH="$STUB:$STUB/harden-only:$STUB/sbin:/usr/local/bin:/usr/bin:/bin"
+  provision harden
+  [ ! -e "$DROPIN" ]
+  ssh_left_alone
+  local info
+  info="$(finding ssh.baseline_not_applied)"
+  [ "$(jq 'length' <<<"$info")" -eq 1 ]
+  [ "$(jq -r '.[0].severity' <<<"$info")" = "info" ]
+  [ "$(jq -r '.[0].status' <<<"$info")" = "ok" ]
+  [[ "$(jq -r '.[0].title' <<<"$info")" == "SSH baseline not applied: no SSH server was installed when harden started"* ]]
+}
+
+@test "a key that appears during the run does not apply the baseline: the answer at the start counts" {
+  printf 'install -d -m 0700 "%s" && install -m 0600 "%s" "%s"\n' \
+    "$FAKE_HOME/.ssh" "$STUB/key.pub" "$KEYS" > "$STUB/sysctl.hook"
+  provision harden
+  # The hook ran as root: its directory is root's.
+  sudo test -f "$KEYS"
+  [ ! -e "$DROPIN" ]
+  ssh_left_alone
+  [[ "$(finding ssh.baseline_not_applied | jq -r '.[0].title')" == *"(no: $USER_NAME has no usable public key in "* ]]
+}
+
+@test "a key that is gone before the SSH step keeps SSH as it is: the answer then counts too" {
+  give_the_user_a_key
+  printf 'rm -f "%s"\n' "$KEYS" > "$STUB/sysctl.hook"
+  provision harden
+  [ ! -e "$KEYS" ]
+  [ ! -e "$DROPIN" ]
+  ssh_left_alone
+  [[ "$(finding ssh.baseline_not_applied | jq -r '.[0].title')" == *"(no: $USER_NAME has no usable public key in "* ]]
+}
+
+@test "the preview as root says that harden leaves SSH as it is, and why" {
+  plan_as_root
+  [ "$(jq -r '.[0].action' <<<"$SSH_ENTRY")" = "unchanged" ]
+  [ "$(jq -r '.[0].type' <<<"$SSH_ENTRY")" = "config" ]
+  [ "$(jq -r '.[0].note' <<<"$SSH_ENTRY")" = "Not applied: harden leaves SSH as it is, because key login over SSH as $USER_NAME is not confirmed (no: $USER_NAME has no usable public key in $KEYS, ${KEYS}2). The SSH baseline switches off password login and root login over SSH, so applying it could end SSH access. To apply it, make key login over SSH as $USER_NAME work (for example with a public key in ~$USER_NAME/.ssh/authorized_keys), check it with sudo bash scripts/check-ssh-key-login.sh $USER_NAME and run harden again." ]
+  # The plan changes nothing and asks sshd only for its configuration.
+  [ ! -e "$DROPIN" ]
+  ssh_left_alone
+}
+
+@test "the preview as root says that harden applies the baseline, and that it checked key login" {
+  give_the_user_a_key
   plan_as_root
   [ "$(jq -r '.[0].action' <<<"$SSH_ENTRY")" = "create" ]
-  [ "$(jq -r '.[0].note' <<<"$SSH_ENTRY")" = "Switches off password login and root login over SSH (PasswordAuthentication no, PermitRootLogin no). Key login as a user other than root must work before applying: on a machine reached over SSH only with a password or only as root, applying ends that access." ]
+  [ "$(jq -r '.[0].note' <<<"$SSH_ENTRY")" = "Switches off password login and root login over SSH (PasswordAuthentication no, PermitRootLogin no). Key login as a user other than root must work before applying: on a machine reached over SSH only with a password or only as root, applying ends that access. Checked for this preview: $USER_NAME can log in over SSH with a key from $KEYS." ]
   [ ! -e "$DROPIN" ]
 }

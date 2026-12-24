@@ -1,13 +1,23 @@
-"""The preview says in words what the SSH baseline switches off.
+"""The preview says in words what the SSH baseline switches off, and whether
+harden applies it.
 
 harden installs security/config/ssh/00-linux-setup.conf as
 /etc/ssh/sshd_config.d/00-linux-setup.conf. The drop-in sets
 PasswordAuthentication no and PermitRootLogin no (tests/bats/ssh_baseline.bats
 checks its directives): on a machine reached over SSH only with a password,
-or only as root, applying it ends that access. The plan lists the file, and
-format_plan() is the preview the harden consent dialog and the CLI show.
-The plan runs without root and changes nothing.
+or only as root, applying it ends that access. So harden applies it only
+when scripts/check-ssh-key-login.sh says that the invoking user can log in
+over SSH with a key, and leaves SSH as it is otherwise.
+
+The plan lists the file, and format_plan() is the preview the harden
+consent dialog and the CLI show. Here the plan runs without root, as it
+does for a user's own preview: it cannot ask the check (sshd -T needs
+root), so its note says that harden decides. Without an SSH server it says
+that harden leaves SSH as it is. tests/bats/ssh_key_login.bats checks the
+plan as root, as the daemon's Preview makes it.
 """
+
+import os
 
 import pytest
 
@@ -23,6 +33,16 @@ SSH_NOTE = (
     "other than root must work before applying: on a machine reached over "
     "SSH only with a password or only as root, applying ends that access."
 )
+NOT_CHECKED = (
+    " harden applies it only when the invoking user can log in over SSH with "
+    "a key (scripts/check-ssh-key-login.sh) and leaves SSH as it is "
+    "otherwise; this preview ran without root and could not check that."
+)
+NO_SERVER_NOTE = (
+    "Not applied: no SSH server is installed here (sshd not found), so harden "
+    "leaves SSH as it is and there is no SSH login to change. Run harden again "
+    "after installing openssh-server to apply the SSH baseline."
+)
 
 
 def _action(plan, target):
@@ -31,22 +51,63 @@ def _action(plan, target):
     return matches[0]
 
 
+@pytest.fixture
+def sshd(tmp_path, monkeypatch):
+    """An SSH server: an sshd first in PATH that logs its calls."""
+    calls = tmp_path / "sshd-calls.log"
+    calls.write_text("", encoding="utf-8")
+    stub = tmp_path / "bin" / "sshd"
+    stub.parent.mkdir()
+    stub.write_text(f"#!/usr/bin/env bash\nprintf '%s\\n' \"$*\" >> '{calls}'\nexit 0\n",
+                    encoding="utf-8")
+    stub.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{stub.parent}{os.pathsep}{os.environ['PATH']}")
+    return calls
+
+
+@pytest.fixture
+def no_sshd(monkeypatch):
+    """No SSH server: PATH without a directory that holds an sshd."""
+    path = [d for d in os.environ["PATH"].split(os.pathsep)
+            if d and not os.access(os.path.join(d, "sshd"), os.X_OK)]
+    monkeypatch.setenv("PATH", os.pathsep.join(path))
+
+
 @pytest.mark.parametrize("profile", ["desktop", "server", "minimal"])
-def test_the_ssh_drop_in_entry_of_the_plan_and_its_preview(profile):
+def test_the_ssh_drop_in_entry_of_a_preview_without_root(sshd, profile):
+    if os.geteuid() == 0:
+        pytest.skip("the preview as root asks the check (tests/bats/ssh_key_login.bats)")
     plan = backend.run_plan(profile)
     assert "error" not in plan, plan
     ssh = _action(plan, SSH_DROPIN)
     assert ssh["type"] == "config"
     assert ssh["action"] in ("create", "update", "unchanged")
     assert ssh["detail"].endswith("/security/config/ssh/00-linux-setup.conf")
-    # The entry says in words what the drop-in switches off, and the
-    # preview prints it under the entry.
-    assert ssh["note"] == SSH_NOTE
+    # The entry says in words what the drop-in switches off and that harden
+    # applies it only after the check, and the preview prints it under the
+    # entry.
+    assert ssh["note"] == SSH_NOTE + NOT_CHECKED
     lines = consent.format_plan(plan).splitlines()
     ssh_line = next(i for i, line in enumerate(lines) if SSH_DROPIN in line)
-    assert lines[ssh_line + 1] == f"    Note: {SSH_NOTE}"
+    assert lines[ssh_line + 1] == f"    Note: {SSH_NOTE + NOT_CHECKED}"
+    # Without root the plan does not ask sshd at all.
+    assert sshd.read_text(encoding="utf-8") == ""
     # The sysctl baseline is listed as a file and nothing more.
     assert "note" not in _action(plan, SYSCTL_DROPIN)
+
+
+@pytest.mark.parametrize("profile", ["desktop", "server", "minimal"])
+def test_without_an_ssh_server_the_preview_says_that_ssh_stays_as_it_is(no_sshd, profile):
+    plan = backend.run_plan(profile)
+    assert "error" not in plan, plan
+    ssh = _action(plan, SSH_DROPIN)
+    assert (ssh["type"], ssh["action"]) == ("config", "unchanged")
+    assert ssh["detail"].endswith("/security/config/ssh/00-linux-setup.conf")
+    assert ssh["note"] == NO_SERVER_NOTE
+    lines = consent.format_plan(plan).splitlines()
+    ssh_line = next(i for i, line in enumerate(lines) if SSH_DROPIN in line)
+    assert lines[ssh_line].startswith(f"  [unchanged] {SSH_DROPIN} ")
+    assert lines[ssh_line + 1] == f"    Note: {NO_SERVER_NOTE}"
 
 
 def test_the_preview_prints_a_note_under_its_action_and_nothing_without_one():

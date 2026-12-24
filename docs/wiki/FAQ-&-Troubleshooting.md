@@ -113,6 +113,37 @@ xdg-open ~/linux-setup-report/latest.md
 
 ---
 
+### Can harden lock me out of SSH? (`ssh.baseline_not_applied`)
+
+**No: harden applies the SSH baseline only where key login over SSH
+works.** The baseline switches off password login and root login over SSH.
+Before it touches SSH, harden asks `scripts/check-ssh-key-login.sh` whether
+the invoking user (the user behind `sudo`, or the caller of the GUI) can
+log in over SSH with a key. When the answer is no or cannot tell, SSH stays
+exactly as it is, the rest of the run goes on, and the run reports
+`ssh.baseline_not_applied` (high) with the reason and what to do. A run as
+root without `sudo` checks root, which the baseline keeps out, so it always
+leaves SSH as it is.
+
+To have the baseline applied, make key login work for your user, check it,
+and run harden again:
+
+```bash
+ssh-copy-id you@this-host                       # from the machine you log in from
+sudo bash scripts/check-ssh-key-login.sh you    # on this host
+sudo bash scripts/provision-security.sh harden
+```
+
+The check prints one line, for example
+`no: you has no usable public key in /home/you/.ssh/authorized_keys, /home/you/.ssh/authorized_keys2`,
+and says yes only when sshd would accept a key for that user. A key line
+with options that restrict the login (`command=`, `from=`, `restrict`, ...)
+does not count. Without an SSH server the finding is informational (status
+ok): there is no SSH login to change. See the SSH baseline in the
+[Hardening Guide](Hardening-Guide.md).
+
+---
+
 ### 🚨 chkrootkit reports basename/date/dirname/echo/env as INFECTED
 
 **Known false positive of the Rust coreutils, not an infection.**

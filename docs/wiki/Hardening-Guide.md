@@ -27,12 +27,18 @@ runs no scanner; see [What harden skips, and what always runs fresh](#what-harde
 
 ## 🔑 SSH baseline (dev-sec ssh-hardening)
 - **Requires openssh-server.** If it is absent, the SSH checks are
-  skipped and the drop-in is not applied. Install it first with the
-  existing installer: `bash scripts/install-openssh-server.sh`
+  skipped and the drop-in is not applied: harden leaves SSH as it is and
+  records `ssh.baseline_not_applied` as an info finding with status ok,
+  since there is no SSH login to change. Install it first with the
+  existing installer: `bash scripts/install-openssh-server.sh`, then run
+  harden again.
 - Drop-in: `security/config/ssh/00-linux-setup.conf` → `/etc/ssh/sshd_config.d/00-linux-setup.conf`
 - PermitRootLogin no, PasswordAuthentication no, MaxAuthTries 3, modern Ciphers/MACs/Kex
 - Validated with `sshd -t` before reload; removed again on validation failure
-- Password login and root login over SSH end with it (`PermitRootLogin no` keeps root out with a key too, sshd_config(5)): key login as a user other than root must work before harden runs. The preview (`plan`) says so in a note on the drop-in's entry.
+- Password login and root login over SSH end with it (`PermitRootLogin no` keeps root out with a key too, sshd_config(5)). So harden applies it only where key login over SSH works for the invoking user: the user behind `sudo`, or the caller of the GUI. It asks `scripts/check-ssh-key-login.sh` before the run changes anything and again just before the SSH step, and applies the drop-in only when both answers are yes. Otherwise SSH stays exactly as it is (no drop-in written or removed, no reload of sshd), the run goes on, and the finding `ssh.baseline_not_applied` (high, unfixed, no automatic fix) names the user, the reason and what to do. A harden run as root without `sudo` checks root, which the baseline keeps out, so it leaves SSH as it is and says to run harden through `sudo` as the user who logs in with a key. The baseline is applied whole or not at all.
+- What counts as key login (OpenSSH 10.2, sshd(8) and sshd_config(5)): the account exists, is not root, and has a home and a login shell that sshd accepts (not `nologin` or `false`); `sudo sshd -T -C user=<name>` reports `PubkeyAuthentication yes` and AuthenticationMethods that a key alone satisfies; plain names in AllowUsers, DenyUsers, AllowGroups and DenyGroups let the user in; and a file of AuthorizedKeysFile (with its `%h`, `%u`, `%U` and `%%` tokens) that sshd accepts under StrictModes holds a key that `ssh-keygen -l` reads, of a type PubkeyAcceptedAlgorithms accepts. A key line with options counts only when they switch forwarding, `~/.ssh/rc` or a pty on or off, or are `no-touch-required`; a line with `command=`, `from=`, `restrict`, `no-pty`, `expiry-time=`, `verify-required` or any other option does not. In doubt the answer is no or cannot tell: patterns and `USER@HOST` entries in the user and group lists, ForceCommand, ChrootDirectory, AuthorizedKeysCommand and TrustedUserCAKeys are not evaluated, nor Match blocks on the client's address and the expiry of the account.
+- Check it by hand: `sudo bash scripts/check-ssh-key-login.sh [USER]` prints one line, `yes: ...`, `no: ...` or `cannot tell: ...` with the reason, and exits 0 for yes, 1 otherwise and 2 for a usage error. Without USER it checks the invoking user.
+- The preview (`plan`) says it in a note on the drop-in's entry. As root (the GUI's preview through the daemon, `sudo linux-setup plan`) it runs the check: the entry shows the drop-in with what the check found, or the action `unchanged` with the reason and what to do. Without root it cannot run the check (`sshd -T` needs root) and says that harden decides. In the GUI an answer that changes between the preview and the run ends in a new preview: the daemon binds the consent to the plan.
 
 ## 📦 Automatic security updates
 - `unattended-upgrades` + `apt-listchanges` installed and enabled via `/etc/apt/apt.conf.d/20auto-upgrades`

@@ -24,6 +24,7 @@
 | `check-aide.sh` | AIDE check → findings JSON |
 | `compliance-scan.sh` | oscap eval → findings JSON (`--parse-only` for existing results) |
 | `rollback.sh` | `--list` / `--restore` (sshd validated before reload) |
+| `check-ssh-key-login.sh [USER]` | Can USER (default: the invoking user) log in over SSH with a key? Changes nothing; prints one line, `yes: ...`, `no: ...` or `cannot tell: ...` with the reason; exit 0 for yes, 1 otherwise, 2 for a usage error. Needs root for `sshd -T`. harden applies the SSH baseline only on yes |
 | `install-security.sh` / `install-security-timer.sh` | Stack / canonical timer installers |
 | `install-falco.sh`, `install-aide.sh`, `install-openscap.sh`, `install-usbguard.sh` | Component installers (openscap/usbguard opt-in) |
 | `linux-setup-ui.sh` | TUI menu |
@@ -43,6 +44,15 @@ out. `harden` provisions and runs no scanner; a repeated harden skips the
 setup steps whose effect is still fresh, see
 [What harden skips, and what always runs fresh](Hardening-Guide.md#what-harden-skips-and-what-always-runs-fresh).
 `fix` applies only the targeted fix.
+
+`harden` applies the SSH baseline only when `check-ssh-key-login.sh` says
+that the invoking user can log in over SSH with a key, asked before the run
+changes anything and again just before the SSH step. Otherwise it leaves
+SSH exactly as it is and records the finding `ssh.baseline_not_applied`
+(high, unfixed, no automatic fix) with the user, the reason and what to
+do; the run goes on and exits 0. Without an SSH server the same id is an
+info finding with status ok. See the SSH baseline in the
+[Hardening Guide](Hardening-Guide.md).
 
 ## JSON outputs
 

@@ -51,6 +51,30 @@ def test_run_plan_invokes_plan_mode_and_returns_json(monkeypatch, tmp_path):
     assert "server" in captured["cmd"]
 
 
+def test_run_plan_makes_the_plan_with_the_extra_environment(monkeypatch):
+    """The daemon passes its caller (SUDO_USER), as it does to run_provision;
+    the plan file stays the backend's own choice."""
+    captured = {}
+
+    def fake_run(cmd, **kwargs):
+        captured["env"] = kwargs["env"]
+        Path(kwargs["env"]["LS_PLAN_OUT"]).write_text(json.dumps(PLAN), encoding="utf-8")
+
+        class P:
+            returncode = 0
+            stderr = ""
+
+        return P()
+
+    monkeypatch.setattr(linux_setup_backend.subprocess, "run", fake_run)
+    result = linux_setup_backend.run_plan(
+        "server", extra_env={"SUDO_USER": "alice", "HOME": "/root", "LS_PLAN_OUT": "/elsewhere"})
+    assert result == PLAN
+    assert captured["env"]["SUDO_USER"] == "alice"
+    assert captured["env"]["HOME"] == "/root"
+    assert captured["env"]["LS_PLAN_OUT"] != "/elsewhere"
+
+
 def test_run_plan_reports_errors_without_raising(monkeypatch):
     def fake_run(cmd, **kwargs):
         class P:
@@ -66,7 +90,7 @@ def test_run_plan_reports_errors_without_raising(monkeypatch):
 
 
 def test_daemon_preview_delegates_to_run_plan(monkeypatch):
-    monkeypatch.setattr(linux_setupd, "run_plan", lambda profile: PLAN)
+    monkeypatch.setattr(linux_setupd, "run_plan", lambda profile, **kwargs: PLAN)
     svc = linux_setupd.LinuxSetupService(bus=None)
     import asyncio
 
@@ -86,7 +110,7 @@ def test_preview_needs_no_polkit(monkeypatch):
         raise DBusError("org.freedesktop.DBus.Error.AccessDenied", "denied")
 
     monkeypatch.setattr(auth, "require_authorization", deny)
-    monkeypatch.setattr(linux_setupd, "run_plan", lambda profile: PLAN)
+    monkeypatch.setattr(linux_setupd, "run_plan", lambda profile, **kwargs: PLAN)
     svc = linux_setupd.LinuxSetupService(bus=None)
     import asyncio
 
