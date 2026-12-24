@@ -126,6 +126,12 @@ acc_ns_connect() {
   sudo ip netns exec "$ACC_NETNS" timeout 10 bash -c 'exec 3<>"/dev/tcp/$1/$2"' _ "$ACC_HOST_IP" "$1"
 }
 
+# acc_out_connect <host> <port>: open a TCP connection from this host, 15
+# seconds at most.
+acc_out_connect() {
+  timeout 15 bash -c 'exec 3<>"/dev/tcp/$1/$2"' _ "$1" "$2"
+}
+
 # acc_note <text>: one line for the job's step summary (measurements and
 # counts, no verdicts); the workflow copies the file into the summary.
 acc_note() {

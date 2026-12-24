@@ -84,7 +84,7 @@ jobs:
       # its apt-get update refreshes the package lists harden reads.
       - name: Install bats (the run's own tool)
         run: sudo apt-get update && sudo apt-get install -y bats
-      - name: Fresh machine, plan, audit, SSH, harden, repeated harden, baseline, audit after harden, remote safety, daemon, units, SSH fix, deviations
+      - name: Fresh machine, plan, audit, SSH, harden, repeated harden, baseline, audit after harden, remote safety, daemon, units, SSH fix, deviations, rollback, optional parts
         run: |
           mkdir -p "$RUNNER_TEMP/acceptance/tap"
           bats --tap \
@@ -101,6 +101,8 @@ jobs:
             tests/acceptance/10_units.bats \
             tests/acceptance/11_ssh_fix_restore.bats \
             tests/acceptance/12_deviations.bats \
+            tests/acceptance/13_rollback.bats \
+            tests/acceptance/14_optional.bats \
             | tee "$RUNNER_TEMP/acceptance/tap/1-product.tap"
       - name: Result table
         if: ${{ always() }}
@@ -127,15 +129,17 @@ jobs:
         run: bash -c "$REMOVE_TOOLCHAINS"
       - name: Install bats (the run's own tool)
         run: sudo apt-get update && sudo apt-get install -y bats
-      - name: Fresh machine, plan, SSH, harden, baseline
+      - name: Fresh machine, plan, SSH, egress before harden, harden, baseline, egress after harden
         run: |
           mkdir -p "$RUNNER_TEMP/acceptance/tap"
           bats --tap \
             tests/acceptance/00_fresh.bats \
             tests/acceptance/01_plan.bats \
+            tests/acceptance/03_egress_before.bats \
             tests/acceptance/03_ssh_before.bats \
             tests/acceptance/04_harden.bats \
             tests/acceptance/06_baseline.bats \
+            tests/acceptance/21_server_egress.bats \
             | tee "$RUNNER_TEMP/acceptance/tap/1-product.tap"
       - name: Result table
         if: ${{ always() }}
@@ -162,7 +166,7 @@ jobs:
         run: bash -c "$REMOVE_TOOLCHAINS"
       - name: Install bats (the run's own tool)
         run: sudo apt-get update && sudo apt-get install -y bats
-      - name: Fresh machine, plan, SSH, harden, baseline
+      - name: Fresh machine, plan, SSH, harden, baseline, no Falco and no AIDE
         run: |
           mkdir -p "$RUNNER_TEMP/acceptance/tap"
           bats --tap \
@@ -171,6 +175,7 @@ jobs:
             tests/acceptance/03_ssh_before.bats \
             tests/acceptance/04_harden.bats \
             tests/acceptance/06_baseline.bats \
+            tests/acceptance/22_minimal.bats \
             | tee "$RUNNER_TEMP/acceptance/tap/1-product.tap"
       - name: Result table
         if: ${{ always() }}
