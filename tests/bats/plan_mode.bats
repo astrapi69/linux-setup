@@ -68,15 +68,21 @@ config_action() {
 @test "plan lists package install actions only for missing packages" {
   run_plan
   [ "$status" -eq 0 ]
+  run jq -r '.actions[] | select(.type == "package") | .target' "$PLAN"
+  [ "$status" -eq 0 ]
+  local pkgs="$output" p
+  # An empty list runs the loop zero times and passes without checking
+  # anything. The CI runner lacks packages of the default plan (neither
+  # falco nor aide is installed there), so the list is not empty on it.
+  [ -n "$pkgs" ]
   # every listed package must actually be missing on this system
-  local p
   while IFS= read -r p; do
     [ -n "$p" ] || continue
     if command -v dpkg >/dev/null 2>&1; then
       run dpkg -s "$p"
       [ "$status" -ne 0 ]
     fi
-  done < <(jq -r '.actions[] | select(.type == "package") | .target' "$PLAN")
+  done <<<"$pkgs"
 }
 
 @test "server plan includes egress deny and allowlist actions" {
@@ -117,7 +123,9 @@ config_action() {
 
 @test "plan rejects unknown profiles" {
   run_plan --profile nope
-  [ "$status" -ne 0 ]
+  # die() in provision-security.sh: exit 1 with the reason
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"Unknown profile: nope"* ]]
 }
 
 # The actions of the plan in $PLAN of the type $1, as "action target" lines.

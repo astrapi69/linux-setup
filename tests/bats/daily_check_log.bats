@@ -85,9 +85,27 @@ run_exec_start() {
   command -v systemd-analyze >/dev/null 2>&1 || skip "systemd-analyze not on this runner"
   cp "$UNIT" "$WORK/security-check.service"
   run systemd-analyze verify --man=no "$WORK/security-check.service"
+  [ "$status" -eq 0 ]
   [[ "$output" != *"ExecStart"* ]]
   [[ "$output" != *"StandardOutput"* ]]
   [[ "$output" != *"StandardError"* ]]
+}
+
+@test "systemd-analyze names ExecStart and the Standard output lines when they are broken" {
+  command -v systemd-analyze >/dev/null 2>&1 || skip "systemd-analyze not on this runner"
+  # The control for the case above: the unit without a command and with
+  # relative append: paths, which systemd rejects (systemd v259:
+  # "Service has no ExecStart=, ExecStop=, or SuccessAction=. Refusing."
+  # in src/core/service.c, "StandardOutput= path is not absolute" from
+  # path_simplify_and_warn in src/shared/parse-helpers.c).
+  grep -v '^ExecStart=' "$UNIT" > "$WORK/security-check.service"
+  printf 'ExecStart=\nStandardOutput=append:relative.log\nStandardError=append:relative.log\n' \
+    >> "$WORK/security-check.service"
+  run systemd-analyze verify --man=no "$WORK/security-check.service"
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"ExecStart"* ]]
+  [[ "$output" == *"StandardOutput"* ]]
+  [[ "$output" == *"StandardError"* ]]
 }
 
 @test "logrotate config covers the daily log and the per-run log and JSON files" {
