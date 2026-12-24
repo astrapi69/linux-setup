@@ -16,7 +16,7 @@ What it does (idempotent; backs up the config files listed in [Rollback & Recove
 
 * Installs: `lynis rkhunter chkrootkit ufw fail2ban lsof iproute2 logrotate mailutils auditd audispd-plugins unattended-upgrades apt-listchanges apparmor apparmor-utils`, plus Falco (`install-falco.sh`) and AIDE (`install-aide.sh`) in the desktop/server profiles
 * Writes `/etc/default/linux-setup` with `LS_REPO`, `LOG_DIR`, `LS_PROFILE`
-* Applies configs (each backed up to `/var/backups/linux-setup/` first):
+* Applies configs (each backed up to `/var/backups/linux-setup/` first when its content changes):
 
   * `security/config/fail2ban/jail.local` → `/etc/fail2ban/jail.d/linux-setup.local`
   * `security/config/audit.rules` → `/etc/audit/rules.d/linux-setup.rules`

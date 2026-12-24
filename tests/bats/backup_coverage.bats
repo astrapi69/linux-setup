@@ -140,6 +140,11 @@ backup_content() {
   sudo bash -c 'cat "$1"/"$2"_[0-9]*' _ "$BACKUPS" "$1"
 }
 
+# The name of the one backup of <basename>, as rollback.sh --list prints it.
+backup_name() {
+  sudo bash -c 'cd "$1" && printf "%s\n" "$2"_[0-9]*' _ "$BACKUPS" "$1"
+}
+
 # The firewall fix, as the backend starts it; leaves the path of the run's
 # JSON in RUN_JSON, taken from the run's own output.
 run_fix() {
@@ -266,14 +271,33 @@ plant_ufw_files() {
 # It adds the rule for SSH and enables UFW: ufw writes user.rules and
 # ufw.conf. It sets no default policy and no IPv6 rule.
 
-@test "the firewall fix replaces the UFW files it changes without a backup" {
+@test "the firewall fix backs up each UFW file it changes once, with the content from before" {
   plant_ufw_files
   run_fix
   [ "$(sudo jq -r '.fix_applied' "$RUN_JSON")" = "true" ]
   sudo grep -q 'ENABLED=yes' /etc/ufw/ufw.conf
   sudo grep -q '# rule OpenSSH' /etc/ufw/user.rules
-  [ "$(backup_count ufw.conf)" -eq 0 ]
-  [ "$(backup_count user.rules)" -eq 0 ]
+  [ "$(backup_count ufw.conf)" -eq 1 ]
+  [ "$(backup_content ufw.conf)" = 'ENABLED=no' ]
+  [ "$(backup_count user.rules)" -eq 1 ]
+  [ "$(backup_content user.rules)" = '# user rules before' ]
+}
+
+@test "rollback.sh restores what the firewall fix backed up" {
+  plant_ufw_files
+  run_fix
+  local file name
+  for file in /etc/ufw/ufw.conf /etc/ufw/user.rules; do
+    echo "restore: $file"
+    name="$(backup_name "$(basename "$file")")"
+    [ -n "$name" ]
+    run sudo env PATH="$STUB:$PATH" LS_BACKUP_DIR="$BACKUPS" \
+      bash "$REPO_ROOT/scripts/rollback.sh" --restore "$name" "$file"
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"Restored "* ]]
+  done
+  [ "$(sudo cat /etc/ufw/ufw.conf)" = 'ENABLED=no' ]
+  [ "$(sudo cat /etc/ufw/user.rules)" = '# user rules before' ]
 }
 
 @test "the firewall fix takes no backup of a UFW file it leaves as it is" {
@@ -369,21 +393,34 @@ run_aide_installer() {
 
 # --- install-auditd.sh ----------------------------------------------------
 
-@test "install-auditd.sh replaces audit rules that differ from the repository's without a backup" {
+@test "install-auditd.sh backs up audit rules that differ from the repository's, once" {
   plant /etc/audit/rules.d/linux-setup.rules '# my own rules'
   run_auditd_installer
   sudo cmp "$REPO_ROOT/security/config/audit.rules" /etc/audit/rules.d/linux-setup.rules
-  [ "$(backup_count linux-setup.rules)" -eq 0 ]
+  [ "$(backup_count linux-setup.rules)" -eq 1 ]
+  [ "$(backup_content linux-setup.rules)" = '# my own rules' ]
 }
 
-@test "install-auditd.sh writes audit rules that already have the repository's content again" {
+@test "install-auditd.sh leaves audit rules that already have the repository's content untouched" {
   sudo install -m 0640 -o root -g root "$REPO_ROOT/security/config/audit.rules" \
     /etc/audit/rules.d/linux-setup.rules
   local before
   before="$(file_stamp /etc/audit/rules.d/linux-setup.rules)"
   run_auditd_installer
-  [ "$(file_stamp /etc/audit/rules.d/linux-setup.rules)" != "$before" ]
+  [ "$(file_stamp /etc/audit/rules.d/linux-setup.rules)" = "$before" ]
   [ "$(backup_count linux-setup.rules)" -eq 0 ]
+}
+
+@test "rollback.sh restores what install-auditd.sh backed up and loads it" {
+  plant /etc/audit/rules.d/linux-setup.rules '# my own rules'
+  run_auditd_installer
+  local name
+  name="$(backup_name linux-setup.rules)"
+  run sudo env PATH="$STUB:$PATH" LS_BACKUP_DIR="$BACKUPS" \
+    bash "$REPO_ROOT/scripts/rollback.sh" --restore "$name" /etc/audit/rules.d/linux-setup.rules
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"Applied: augenrules --load"* ]]
+  [ "$(sudo cat /etc/audit/rules.d/linux-setup.rules)" = '# my own rules' ]
 }
 
 @test "install-auditd.sh takes no backup and no error when there are no audit rules yet" {
@@ -392,12 +429,22 @@ run_aide_installer() {
   [ "$(backup_count linux-setup.rules)" -eq 0 ]
 }
 
-@test "install-auditd.sh run by a user through sudo replaces audit rules only root can see without a backup" {
+@test "install-auditd.sh run by a user through sudo backs up audit rules only root can see" {
   [ "$(id -u)" -ne 0 ] || skip "needs a user other than root"
   plant /etc/audit/rules.d/linux-setup.rules '# my own rules'
   root_only_audit_dir
   run_auditd_installer_as_user
   sudo cmp "$REPO_ROOT/security/config/audit.rules" /etc/audit/rules.d/linux-setup.rules
+  [ "$(backup_count linux-setup.rules)" -eq 1 ]
+  [ "$(backup_content linux-setup.rules)" = '# my own rules' ]
+}
+
+@test "install-auditd.sh run by a user through sudo adds no backup when nothing changes" {
+  [ "$(id -u)" -ne 0 ] || skip "needs a user other than root"
+  sudo install -m 0640 -o root -g root "$REPO_ROOT/security/config/audit.rules" \
+    /etc/audit/rules.d/linux-setup.rules
+  root_only_audit_dir
+  run_auditd_installer_as_user
   [ "$(backup_count linux-setup.rules)" -eq 0 ]
 }
 
@@ -405,14 +452,15 @@ run_aide_installer() {
 # A user other than root hands the backup to root. The file may lie where
 # only root can see it, as the audit rules in /etc/audit do.
 
-@test "backup_config_if_changed through sudo takes a changed file only root can see for missing" {
+@test "backup_config_if_changed through sudo backs up a changed file only root can see" {
   [ "$(id -u)" -ne 0 ] || skip "needs a user other than root"
   sudo install -d -m 0750 -o root -g root "$STUB/root-only"
   printf 'old\n' | sudo tee "$STUB/root-only/linux-setup.rules" > /dev/null
   printf 'new\n' > "$STUB/new.rules"
   common_as_user backup_config_if_changed "$STUB/root-only/linux-setup.rules" "$STUB/new.rules"
   [ "$status" -eq 0 ]
-  [ "$(backup_count linux-setup.rules)" -eq 0 ]
+  [ "$(backup_count linux-setup.rules)" -eq 1 ]
+  [ "$(backup_content linux-setup.rules)" = 'old' ]
 }
 
 @test "backup_config_if_changed through sudo takes no backup of an unchanged file only root can see" {
