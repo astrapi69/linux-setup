@@ -7,7 +7,10 @@
 # not say how to run the Poetry entry point as root; the cases run it as
 # sudo <the virtual environment's bin>/linux-setup (assumption, in the
 # README). Everything else runs as the runner's user with poetry run.
-# AC-4.4 (processes --json) is open: see the README.
+# With --json the reference promises one JSON document on standard
+# output; a missing report gives {"findings": [], "info": ...}, one that is
+# not JSON {"findings": [], "error": ...}. Both have a findings array, so
+# AC-4.4 also asserts that neither came back.
 
 setup_file() {
   load helpers
@@ -79,6 +82,15 @@ root_cli() {
   tail -n 20 "$ACC_DIR/logs/cli-fix.log"
   [ "$rc" -eq 0 ]
   grep -qx 'Status: active' < <(sudo ufw status)
+}
+
+@test "AC-4.4: processes --json prints the process check as JSON" {
+  local rc=0
+  cli processes --json > "$ACC_DIR/state/cli-processes.json" 2> "$ACC_DIR/logs/cli-processes.err" || rc=$?
+  acc_note "- linux-setup processes --json: exit $rc (0 no findings, 1 findings)"
+  [ "$rc" -le 1 ]
+  jq -e '.findings | type == "array"' "$ACC_DIR/state/cli-processes.json"
+  jq -e 'has("info") or has("error") | not' "$ACC_DIR/state/cli-processes.json"
 }
 
 @test "AC-4.5: compliance --json prints the compliance report as JSON" {
