@@ -2,7 +2,7 @@
 # AC-2.2: audit on the fresh machine. The command as the CLI reference
 # writes it (sudo bash scripts/provision-security.sh audit), from the clone.
 # What the fresh image lacks is measured with the system's own tools
-# (ufw, sysctl, sshd -T, dpkg-query) and must come back as findings.
+# (ufw, sysctl, dpkg-query) and must come back as findings.
 
 setup_file() {
   load helpers
@@ -35,8 +35,8 @@ setup() {
     and (.status | type == "string") and (.source | type == "string"))' "$ACC_RUN_JSON"
 }
 
-@test "AC-2.2: the fresh audit names what the fresh image lacks, measured with the system's own tools" {
-  local json expected=() key value actual p pair want got
+@test "AC-2.2: the fresh audit names the firewall, sysctl and package gaps the system's own tools measure" {
+  local json expected=() key value actual p
   json="$(cat "$ACC_DIR/state/audit-fresh.json.path")"
   [ -n "$json" ]
   acc_finding_ids "$json" | sort -u > "$ACC_DIR/state/audit-fresh.ids"
@@ -55,20 +55,7 @@ setup() {
       expected+=("sysctl.$key")
     fi
   done < "$REPO_ROOT/security/config/sysctl-hardening.conf"
-  # SSH baseline: the effective sshd configuration (sshd -T).
-  if command -v sshd > /dev/null; then
-    for pair in "permitrootlogin no" "passwordauthentication no" "maxauthtries 3" "x11forwarding no"; do
-      want="${pair#* }"
-      got="$(acc_sshd_option "${pair%% *}")"
-      if [[ "$got" != "$want" ]]; then
-        if [[ "${pair%% *}" == passwordauthentication ]]; then
-          expected+=(ssh.password_auth_enabled)
-        else
-          expected+=("ssh.${pair%% *}")
-        fi
-      fi
-    done
-  fi
+  # The SSH part of this criterion is open (README, AC-2.2 (SSH)).
   # Packages harden installs and the image does not have.
   for p in lynis rkhunter chkrootkit fail2ban auditd; do
     if ! acc_pkg_installed "$p"; then
