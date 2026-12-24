@@ -605,8 +605,9 @@ def test_a_line_longer_than_the_buffer_is_cut_between_two_characters():
 
 
 def test_bytes_in_the_buffer_that_are_no_utf8_are_replaced():
-    buffer = _buffer(b"ok \xff\xfe end\n")
-    assert buffer.read_from(0) == ("ok \ufffd\ufffd end\n", 12)
+    data = b"ok \xff\xfe end\n"
+    buffer = _buffer(data)
+    assert buffer.read_from(0) == ("ok \ufffd\ufffd end\n", len(data))
 
 
 def test_an_offset_beyond_the_end_of_the_buffer_gives_no_text():
