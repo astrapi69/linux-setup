@@ -7,6 +7,8 @@ GetLatest reads it back.
 import json
 import os
 
+from .files import write_whole
+
 STATE_DIR = "/var/lib/linux-setup/state"   # backend-owned
 
 
@@ -19,9 +21,8 @@ def latest_path():
 
 
 def save_latest(meta):
-    """Store the outcome of a run; an error is the caller's to report."""
-    with open(latest_path(), "w", encoding="utf-8") as f:
-        json.dump(meta, f, indent=2)
+    """Store the outcome of a run whole; an error is the caller's to report."""
+    write_whole(latest_path(), json.dumps(meta, indent=2))
 
 
 def read_latest():

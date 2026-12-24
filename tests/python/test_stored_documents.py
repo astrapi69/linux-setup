@@ -10,17 +10,19 @@ renamed over the document, the replacement is atomic: there is no point at
 which the document is missing, and a process that has the old file open
 keeps reading the old file (rename(2)).
 
-PIN: run_provision truncates latest.json and latest.md and writes them in
-place. The file keeps its inode, and a reader that opened it before the
-run reads the new content: a reader during the write reads a part of it.
+Fixed (PIN turned): run_provision truncated latest.json and latest.md and
+wrote them in place. The file kept its inode, and a reader that opened it
+before the run read the new content: a reader during the write read a
+part of it.
 """
 
 import os
+import stat
 
 import pytest
 
 from backend import services as backend
-from backend.storage import reports as report_store, runs as run_files, settings
+from backend.storage import files, reports as report_store, runs as run_files, settings
 from backend.storage import state as state_store
 
 STAND_IN = "#!/usr/bin/env bash\nexit 0\n"
@@ -62,12 +64,44 @@ def test_a_run_puts_its_stored_document_in_place_whole(run_tree, document):
     stored = path.read_text(encoding="utf-8")
     # The second run stores another document (its own time and log).
     assert stored != previous
-    # PIN: written in place, so the reader that opened the previous
-    # document reads the new one.
-    assert replaced is False  # PIN
-    assert seen_by_reader == stored  # PIN
+    # Put in place by rename: the reader that opened the previous document
+    # keeps reading it whole.
+    assert replaced is True
+    assert seen_by_reader == previous
     # Nothing but the document is left in its directory.
     assert os.listdir(path.parent) == [path.name]
+
+
+@pytest.mark.parametrize("document", sorted(RUN_DOCUMENTS))
+def test_a_stored_document_gets_the_mode_a_new_file_gets(run_tree, document):
+    # The GUI opens latest.md as the user when the user has no report of
+    # their own (issue #130): a document is created as open() creates a
+    # file, 0666 less the umask. With the umask of a system service, 022,
+    # every user can read it.
+    path = run_tree / RUN_DOCUMENTS[document]
+    umask = os.umask(0o022)
+    try:
+        backend.run_provision("audit")
+        backend.run_provision("audit")
+    finally:
+        os.umask(umask)
+    assert stat.S_IMODE(path.stat().st_mode) == 0o644
+
+
+def test_a_write_that_fails_leaves_the_previous_document(tmp_path, monkeypatch):
+    # The new file is written, but the rename fails (here: a full disk).
+    path = tmp_path / "latest.json"
+    path.write_text("previous", encoding="utf-8")
+
+    def fail(src, dst):
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(os, "replace", fail)
+    with pytest.raises(OSError):
+        files.write_whole(path, "new")
+    monkeypatch.undo()
+    assert path.read_text(encoding="utf-8") == "previous"
+    assert os.listdir(tmp_path) == ["latest.json"]
 
 
 def test_the_settings_store_puts_its_file_in_place_whole(tmp_path):

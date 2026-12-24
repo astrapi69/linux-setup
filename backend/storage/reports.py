@@ -8,6 +8,8 @@ their own (issue #130).
 
 import os
 
+from .files import write_whole
+
 REPORT_DIR = "/var/lib/linux-setup/reports"   # backend-owned
 
 
@@ -20,6 +22,5 @@ def latest_report_path():
 
 
 def write_latest_report(text):
-    """Store the report of the last run; an error is the caller's to report."""
-    with open(latest_report_path(), "w", encoding="utf-8") as rf:
-        rf.write(text)
+    """Store the report of the last run whole; an error is the caller's to report."""
+    write_whole(latest_report_path(), text)
