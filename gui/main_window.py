@@ -364,8 +364,10 @@ class MainWindow(QtWidgets.QWidget):
             QtWidgets.QMessageBox.information(
                 self, "Backups",
                 "No config backups yet.\n\n"
-                "Backups are created automatically by harden/fix before every\n"
-                "config change, in /var/backups/linux-setup/.",
+                "Before harden changes the content of a file listed on the\n"
+                "wiki page Rollback & Recovery, it copies the file to\n"
+                "/var/backups/linux-setup/. The SSH fix does the same for\n"
+                "/etc/ssh/sshd_config before it edits it.",
             )
             return
         # Show the full location so the user knows where backups live.
