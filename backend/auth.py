@@ -19,19 +19,30 @@ linux_setupd.AUTHORIZATION:
 Fails closed: no sender context, polkit refusal, or polkit unavailable all
 raise AccessDenied.
 
+polkit may ask the user for a password (CheckAuthorization's flag
+AllowUserInteraction) only when the method call's message carries the
+header flag ALLOW_INTERACTIVE_AUTHORIZATION: the caller says with it that a
+person started the call and waits for a prompt (D-Bus Specification 0.43;
+polkit's Authority reference: AllowUserInteraction "SHOULD be passed ONLY if
+the event that triggered the authorization check is stemming from an user
+action"). Without the flag the check is made without interaction: a caller
+whose authorization polkit still keeps is served, any other is refused at
+once with AccessDenied, as on a refused prompt.
+
 Only one answer is a grant: a method return of polkit's result signature
 (bba{ss}) whose is_authorized field is True. dbus_next's MessageBus.call
 hands an error reply back as a message, like a method return; it counts
 as polkit being unavailable.
 
-dbus_next does not pass the caller's bus name to method handlers, so
-AuthMessageBus wraps the method handler and publishes msg.sender through
-a ContextVar (copied into async method tasks by asyncio.ensure_future).
+dbus_next does not pass the caller's bus name or the message's flags to
+method handlers, so AuthMessageBus wraps the method handler and publishes
+msg.sender and msg.flags through ContextVars (copied into async method
+tasks by asyncio.ensure_future).
 """
 
 from contextvars import ContextVar
 
-from dbus_next import BusType, Message, MessageType, Variant
+from dbus_next import BusType, Message, MessageFlag, MessageType, Variant
 from dbus_next.aio import MessageBus
 from dbus_next.errors import DBusError
 
@@ -46,24 +57,40 @@ MANAGE_ACTION = "org.astrapi.linux-setup.manage"
 # stronger of the two.
 ACTION_ID = MANAGE_ACTION
 ACCESS_DENIED = "org.freedesktop.DBus.Error.AccessDenied"
+# CheckAuthorization's flags argument (polkit's CheckAuthorizationFlags).
+POLKIT_NO_INTERACTION = 0
+POLKIT_ALLOW_USER_INTERACTION = 1
 
 current_sender = ContextVar("current_sender", default=None)
+# The header flags of the method call being handled; a call that did not
+# come through AuthMessageBus counts as one without flags.
+current_message_flags = ContextVar("current_message_flags", default=MessageFlag.NONE)
 
 
 class AuthMessageBus(MessageBus):
-    """MessageBus that exposes the caller's unique bus name to methods."""
+    """MessageBus that exposes the caller's unique bus name and the call's
+    message flags to methods."""
 
     def _make_method_handler(self, interface, method):
         inner = super()._make_method_handler(interface, method)
 
         def handler(msg, send_reply):
-            token = current_sender.set(msg.sender)
+            sender = current_sender.set(msg.sender)
+            flags = current_message_flags.set(msg.flags)
             try:
                 return inner(msg, send_reply)
             finally:
-                current_sender.reset(token)
+                current_message_flags.reset(flags)
+                current_sender.reset(sender)
 
         return handler
+
+
+def _polkit_flags():
+    """AllowUserInteraction for a call whose message allows it, else none."""
+    if current_message_flags.get() & MessageFlag.ALLOW_INTERACTIVE_AUTHORIZATION:
+        return POLKIT_ALLOW_USER_INTERACTION
+    return POLKIT_NO_INTERACTION
 
 
 def _is_grant(reply):
@@ -108,8 +135,9 @@ async def require_authorization(bus, action_id=ACTION_ID):
                 interface=POLKIT_IFACE,
                 member="CheckAuthorization",
                 signature="(sa{sv})sa{ss}us",
-                # flags=1: allow-user-interaction; cancellation_id=""
-                body=[subject, action_id, {}, 1, ""],
+                # flags: allow-user-interaction only when the call allows
+                # it (_polkit_flags); cancellation_id=""
+                body=[subject, action_id, {}, _polkit_flags(), ""],
             )
         )
     except DBusError as e:

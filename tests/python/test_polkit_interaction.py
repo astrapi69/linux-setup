@@ -19,6 +19,7 @@ import inspect
 
 import pytest
 from dbus_next import BusType, Message, MessageFlag, MessageType
+from dbus_next.errors import DBusError
 from dbus_next.service import ServiceInterface
 
 from backend import auth
@@ -31,10 +32,17 @@ POLKIT_NO_INTERACTION = 0
 POLKIT_ALLOW_USER_INTERACTION = 1
 
 
-class FakeBus:
-    """The bus the daemon asks polkit on: records each call, answers with a grant."""
+# polkit's answers (is_authorized, is_challenge, details): a grant, and the
+# answer to a call without interaction from a caller who could authenticate.
+GRANT = [True, False, {}]
+CHALLENGE = [False, True, {}]
 
-    def __init__(self):
+
+class FakeBus:
+    """The bus the daemon asks polkit on: records each call, answers with result."""
+
+    def __init__(self, result=GRANT):
+        self.result = result
         self.calls = []
 
     async def call(self, msg):
@@ -43,47 +51,61 @@ class FakeBus:
             message_type=MessageType.METHOD_RETURN,
             reply_serial=1,
             signature="(bba{ss})",
-            body=[[True, False, {}]],
+            body=[self.result],
         )
 
 
 class SendReply:
-    def __init__(self):
+    """Records the replies; a DBusError the method raises becomes an error
+    reply, as dbus-next's own SendReply makes it (dbus_next/message_bus.py,
+    _send_reply)."""
+
+    def __init__(self, call):
+        self.call = call
         self.replies = []
 
     def __enter__(self):
         return self
 
-    def __exit__(self, *exc):
+    def __exit__(self, exc_type, exc_value, tb):
+        if exc_type is not None and issubclass(exc_type, DBusError):
+            self(Message.new_error(self.call, exc_value.type, exc_value.text))
+            return True
         return False
 
     def __call__(self, msg):
         self.replies.append(msg)
 
 
-def _polkit_flags_for(monkeypatch, message_flags):
+def _get_latest(monkeypatch, message_flags, polkit):
     """Call the daemon's GetLatest with a message carrying message_flags, as
-    the bus does; return the flags argument of the CheckAuthorization call."""
+    the bus does; return the replies it sent."""
     monkeypatch.setattr(linux_setupd, "get_latest", lambda: {"state": None})
-    polkit = FakeBus()
     svc = linux_setupd.LinuxSetupService(bus=polkit)
     get_latest = next(m for m in ServiceInterface._get_methods(svc) if m.name == "GetLatest")
 
     async def run():
         bus = auth.AuthMessageBus(bus_type=BusType.SYSTEM)  # not connected
         handler = bus._make_method_handler(svc, get_latest)
-        send_reply = SendReply()
-        handler(Message(destination=linux_setupd.SERVICE, path=linux_setupd.OBJ_PATH,
-                        interface=linux_setupd.IFACE, member="GetLatest", serial=1,
-                        sender=CALLER, flags=message_flags),
-                send_reply)
+        call = Message(destination=linux_setupd.SERVICE, path=linux_setupd.OBJ_PATH,
+                       interface=linux_setupd.IFACE, member="GetLatest", serial=1,
+                       sender=CALLER, flags=message_flags)
+        send_reply = SendReply(call)
+        handler(call, send_reply)
         for _ in range(20):
             if send_reply.replies:
                 break
             await asyncio.sleep(0)
         return send_reply.replies
 
-    replies = asyncio.run(run())
+    return asyncio.run(run())
+
+
+def _polkit_flags_for(monkeypatch, message_flags):
+    """The flags argument of the CheckAuthorization call the daemon makes for
+    a GetLatest whose message carries message_flags."""
+    polkit = FakeBus()
+    replies = _get_latest(monkeypatch, message_flags, polkit)
     assert len(replies) == 1 and replies[0].message_type is MessageType.METHOD_RETURN
     checks = [msg for msg in polkit.calls if msg.member == "CheckAuthorization"]
     assert len(checks) == 1
@@ -95,9 +117,42 @@ def test_polkit_may_ask_the_user_when_the_call_carries_the_flag(monkeypatch):
     assert flags == POLKIT_ALLOW_USER_INTERACTION
 
 
-def test_polkit_is_asked_for_a_call_without_the_flag(monkeypatch):
-    # Today: the daemon lets polkit ask the user whatever the message says.
-    assert _polkit_flags_for(monkeypatch, MessageFlag.NONE) == POLKIT_ALLOW_USER_INTERACTION
+def test_polkit_does_not_ask_the_user_for_a_call_without_the_flag(monkeypatch):
+    assert _polkit_flags_for(monkeypatch, MessageFlag.NONE) == POLKIT_NO_INTERACTION
+
+
+def test_a_call_without_the_flag_is_served_while_the_authorization_is_kept(monkeypatch):
+    # polkit grants a check without interaction while it keeps the caller's
+    # authorization (auth_admin_keep); FakeBus answers with that grant.
+    replies = _get_latest(monkeypatch, MessageFlag.NONE, FakeBus(result=GRANT))
+    assert [r.message_type for r in replies] == [MessageType.METHOD_RETURN]
+    assert replies[0].body == ['{"state": null}']
+
+
+def test_a_call_without_the_flag_is_refused_at_once_when_a_password_is_needed(monkeypatch):
+    polkit = FakeBus(result=CHALLENGE)
+    replies = _get_latest(monkeypatch, MessageFlag.NONE, polkit)
+    assert len(replies) == 1
+    assert replies[0].message_type is MessageType.ERROR
+    assert replies[0].error_name == auth.ACCESS_DENIED
+    assert [msg.body[3] for msg in polkit.calls if msg.member == "CheckAuthorization"] \
+        == [POLKIT_NO_INTERACTION]
+
+
+def test_a_check_outside_a_method_call_does_not_ask_the_user():
+    # require_authorization called with no message in its context (the
+    # default of current_message_flags) makes the check without interaction.
+    polkit = FakeBus()
+
+    async def run():
+        token = auth.current_sender.set(CALLER)
+        try:
+            return await auth.require_authorization(polkit, auth.READ_ACTION)
+        finally:
+            auth.current_sender.reset(token)
+
+    assert asyncio.run(run()) is True
+    assert [msg.body[3] for msg in polkit.calls] == [POLKIT_NO_INTERACTION]
 
 
 # --- the GUI's client ---------------------------------------------------------
@@ -143,8 +198,12 @@ def _client_calls():
             if not name.startswith("_") and name != "connect"}
 
 
+# The client's calls nobody clicked, with the daemon method each one calls.
+REFRESH_CALLS = {"refresh_latest": "call_get_latest"}
+
+
 def test_every_call_of_the_client_is_in_the_list():
-    assert _client_calls() == set(CLICK_CALLS)
+    assert _client_calls() == set(CLICK_CALLS) | set(REFRESH_CALLS)
 
 
 @pytest.mark.parametrize("name", sorted(CLICK_CALLS))
@@ -152,5 +211,12 @@ def test_the_flags_of_a_call_a_click_starts(name):
     client = BackendClient()
     client.iface = RecordingInterface()
     asyncio.run(getattr(client, name)(*CLICK_CALLS[name]))
-    # Today: no call carries a flag.
-    assert client.iface.calls == [(f"call_{name}", MessageFlag.NONE)]
+    assert client.iface.calls == [(f"call_{name}", MessageFlag.ALLOW_INTERACTIVE_AUTHORIZATION)]
+
+
+@pytest.mark.parametrize("name", sorted(REFRESH_CALLS))
+def test_a_refresh_nobody_clicked_carries_no_flag(name):
+    client = BackendClient()
+    client.iface = RecordingInterface()
+    asyncio.run(getattr(client, name)())
+    assert client.iface.calls == [(REFRESH_CALLS[name], MessageFlag.NONE)]

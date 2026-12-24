@@ -2,11 +2,22 @@
 import asyncio
 import json
 from dbus_next.aio import MessageBus
-from dbus_next import BusType
+from dbus_next import BusType, MessageFlag
 
 SERVICE = "org.astrapi.LinuxSetup1"
 OBJ_PATH = "/org/astrapi/LinuxSetup1"
 IFACE = "org.astrapi.LinuxSetup1"
+
+# The message flag of a call a person started, by a click or by opening the
+# window: polkit may then ask them for a password (D-Bus Specification 0.43,
+# ALLOW_INTERACTIVE_AUTHORIZATION). The daemon waits for the prompt, and so
+# does the client: dbus-next's call sets no timeout of its own.
+CLICK = MessageFlag.ALLOW_INTERACTIVE_AUTHORIZATION
+# The flags of a call nobody started, such as a refresh on a timer: the
+# daemon answers at once, refused unless polkit still keeps the caller's
+# authorization, and puts no prompt on the screen.
+NO_PROMPT = MessageFlag.NONE
+
 
 class BackendClient:
     def __init__(self):
@@ -21,53 +32,59 @@ class BackendClient:
         self.iface = self.proxy_obj.get_interface(IFACE)
 
     async def get_latest(self):
-        reply = await self.iface.call_get_latest()
+        reply = await self.iface.call_get_latest(flags=CLICK)
+        return json.loads(reply)
+
+    async def refresh_latest(self):
+        """GetLatest for a refresh nobody clicked (gui.refresh_interval_sec):
+        no password prompt; refused unless the authorization for read is kept."""
+        reply = await self.iface.call_get_latest(flags=NO_PROMPT)
         return json.loads(reply)
 
     async def preview(self, profile="desktop"):
-        reply = await self.iface.call_preview(profile)
+        reply = await self.iface.call_preview(profile, flags=CLICK)
         return json.loads(reply)
 
     async def process_check(self):
-        reply = await self.iface.call_process_check()
+        reply = await self.iface.call_process_check(flags=CLICK)
         return json.loads(reply)
 
     async def aide_check(self):
-        reply = await self.iface.call_aide_check()
+        reply = await self.iface.call_aide_check(flags=CLICK)
         return json.loads(reply)
 
     async def compliance_scan(self, profile="cis"):
-        reply = await self.iface.call_compliance_scan(profile)
+        reply = await self.iface.call_compliance_scan(profile, flags=CLICK)
         return json.loads(reply)
 
     async def list_backups(self):
-        reply = await self.iface.call_list_backups()
+        reply = await self.iface.call_list_backups(flags=CLICK)
         return json.loads(reply)
 
     async def read_backup(self, name: str):
-        reply = await self.iface.call_read_backup(name)
+        reply = await self.iface.call_read_backup(name, flags=CLICK)
         return json.loads(reply)
 
     async def restore_backup(self, backup: str, target: str):
-        reply = await self.iface.call_restore_backup(backup, target)
+        reply = await self.iface.call_restore_backup(backup, target, flags=CLICK)
         return json.loads(reply)
 
     async def audit(self, profile="desktop", quick=True):
-        reply = await self.iface.call_audit(profile, quick)
+        reply = await self.iface.call_audit(profile, quick, flags=CLICK)
         return json.loads(reply)
 
     async def harden(self, profile="desktop"):
-        reply = await self.iface.call_harden(profile)
+        reply = await self.iface.call_harden(profile, flags=CLICK)
         return json.loads(reply)
 
     async def fix(self, fix_id: str):
-        reply = await self.iface.call_fix(fix_id)
+        reply = await self.iface.call_fix(fix_id, flags=CLICK)
         return json.loads(reply)
 
     async def get_settings(self):
-        reply = await self.iface.call_get_settings()
+        reply = await self.iface.call_get_settings(flags=CLICK)
         return json.loads(reply)
 
     async def set_settings(self, key: str, value):
-        reply = await self.iface.call_set_settings(key, json.dumps(value))
+        reply = await self.iface.call_set_settings(key, json.dumps(value), flags=CLICK)
         return json.loads(reply)

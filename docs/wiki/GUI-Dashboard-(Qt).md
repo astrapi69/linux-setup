@@ -231,6 +231,12 @@ period (the report, a check) do not ask again. A cancelled prompt ends the
 call with `AccessDenied` and nothing runs; a cancelled first prompt shows no
 plan.
 
+A prompt appears only for a call a person started: a click, or opening the
+window, which loads the last run. A call nobody clicked, such as a refresh
+of the view on a timer, puts no prompt on the screen: it is served while
+polkit keeps the authorization, and otherwise ends at once with
+`AccessDenied`. See [Who may be asked for a password](#who-may-be-asked-for-a-password).
+
 ## 🔌 D-Bus interface (overview)
 
 Which polkit action each method asks for before it does anything (the
@@ -246,6 +252,41 @@ allowed in an active local session only):
 
 A refused or cancelled authentication ends the call with `AccessDenied`;
 the GUI shows it as an error card. Contract: `backend/dbus-interfaces/org.astrapi.LinuxSetup1.xml`.
+
+### Who may be asked for a password
+
+The daemon lets polkit show a password prompt only for a call whose D-Bus
+message carries the header flag `ALLOW_INTERACTIVE_AUTHORIZATION` (0x4,
+D-Bus Specification 0.43: the caller "is prepared to wait for interactive
+authorization", and "This flag should not be set by default by client
+implementations"). For such a call it passes `AllowUserInteraction` to
+polkit's `CheckAuthorization`; for any other it passes no flag. A call
+without the flag is served when polkit still keeps the caller's
+authorization, and otherwise ends at once with `AccessDenied`, the error of
+a refused prompt; no prompt appears. A prompt needs an authentication agent,
+which a desktop session runs.
+
+- **The GUI** sets the flag on every call a click starts, and on the load
+  of the last run when the window opens. Its client has one call without
+  the flag, `refresh_latest`, for a refresh nobody clicked.
+- **busctl** sets the flag unless told not to: `--allow-interactive-authorization=`
+  "Defaults to "yes"" (busctl(1), systemd 259).
+
+  ```bash
+  busctl call org.astrapi.LinuxSetup1 /org/astrapi/LinuxSetup1 org.astrapi.LinuxSetup1 GetLatest
+  ```
+
+- **gdbus** sets it only with `--interactive` ("Allow interactive
+  authorization", off by default; glib 2.88.0, `gio/gdbus-tool.c`):
+
+  ```bash
+  gdbus call --system --dest org.astrapi.LinuxSetup1 --object-path /org/astrapi/LinuxSetup1 \
+    --method org.astrapi.LinuxSetup1.GetLatest --interactive
+  ```
+
+A client written before this change that does not set the flag is no
+longer prompted: it gets `AccessDenied` unless the authorization is kept.
+The CLI does not go through the daemon.
 
 A method that starts a script runs it beside the daemon's event loop, so
 the daemon answers other calls while it runs. One run at a time changes
