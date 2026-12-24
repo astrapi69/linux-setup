@@ -95,15 +95,71 @@ def _what_a_click_does(src):
 
 
 def test_what_a_click_on_a_read_only_button_does():
-    # PIN: each starts its action at once, whatever the setting
-    # consent.preview_readonly says (issue #88).
+    # Turned by issue #88: each goes through _start_read_only, which asks
+    # first while consent.preview_readonly is on, with its own action.
     assert _what_a_click_does(MAIN_WINDOW) == {
-        "btn_audit": ("at once", "run_audit"),
-        "btn_full_audit": ("at once", "run_audit"),
-        "btn_processes": ("at once", "run_process_check"),
-        "btn_aide": ("at once", "run_aide_check"),
-        "btn_compliance": ("at once", "run_compliance_scan"),
+        "btn_audit": ("asks first", "run_audit", "quick_audit"),
+        "btn_full_audit": ("asks first", "run_audit", "full_audit"),
+        "btn_processes": ("asks first", "run_process_check", "process_check"),
+        "btn_aide": ("asks first", "run_aide_check", "aide_check"),
+        "btn_compliance": ("asks first", "run_compliance_scan", "compliance_scan"),
     }
+
+
+def _button_labels(src):
+    """{button attribute: its text}, for a text written out or an audit action's label."""
+    from gui import audit_actions
+
+    labels = {}
+    for node in ast.walk(_methods(ast.parse(src))["__init__"]):
+        if (isinstance(node, ast.Assign) and len(node.targets) == 1
+                and _self_attr(node.targets[0]) and isinstance(node.value, ast.Call)
+                and ast.unparse(node.value.func).endswith("QPushButton")):
+            arg = node.value.args[0]
+            if isinstance(arg, ast.Constant):
+                labels[_self_attr(node.targets[0])] = arg.value
+            else:
+                labels[_self_attr(node.targets[0])] = {
+                    "audit_actions.QUICK.label": audit_actions.QUICK.label,
+                    "audit_actions.FULL.label": audit_actions.FULL.label,
+                }[ast.unparse(arg)]
+    return labels
+
+
+def test_each_preview_dialog_is_titled_as_the_button_that_opens_it():
+    from gui import consent_logic
+
+    labels = _button_labels(MAIN_WINDOW)
+    for button, (_how, _method, action) in _what_a_click_does(MAIN_WINDOW).items():
+        assert consent_logic.READ_ONLY[action].title == labels[button]
+
+
+def test_the_preview_is_asked_for_at_each_click_and_only_for_a_read_only_action():
+    tree = ast.parse(MAIN_WINDOW)
+    methods = _methods(tree)
+    start = methods["_start_read_only"]
+    # A sync slot: the modal dialog must not run in an async task (#122).
+    assert isinstance(start, ast.FunctionDef)
+    # The settings are read at the click, not kept from an earlier one.
+    gates = [c for c in _calls(start) if ast.unparse(c.func) == "consent_logic.asks_first"]
+    assert [ast.unparse(c) for c in gates] == [
+        "consent_logic.asks_first(action, self.client.user_settings())"]
+    # The dialog is shown only behind that gate, and a no returns before the start.
+    gate = start.body[-2]
+    assert isinstance(gate, ast.If) and gate.test is gates[0]
+    assert any(isinstance(c.func, ast.Attribute) and c.func.attr == "question"
+               for c in _calls(gate))
+    assert isinstance(gate.body[-1], ast.If) and isinstance(gate.body[-1].body[-1], ast.Return)
+    assert ast.unparse(start.body[-1]) == "asyncio.create_task(start())"
+    # No other place of the GUI asks the gate.
+    for path in sorted((REPO_ROOT / "gui").glob("*.py")):
+        if path.name == "consent_logic.py":
+            continue
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        for method in _methods(tree).values():
+            if path.name == "main_window.py" and method.name == "_start_read_only":
+                continue
+            assert "asks_first" not in ast.unparse(method), f"{path.name}: {method.name}"
 
 
 def test_the_read_only_actions_call_no_client_method_that_changes_the_machine():

@@ -29,6 +29,11 @@ repository root; `gui` and `backend` are packages and are imported from there.)
 
 ## 🧭 Buttons — full reference
 
+Run Quick Audit, Run Full Audit, Check Processes, AIDE Check and Compliance
+Scan change no configuration. While **Preview before read-only actions** is
+on (Settings, General tab, on by default), each first shows what will run
+and asks; switched off, each starts at once.
+
 ### Run Quick Audit
 Audit via the daemon (`Audit`, polkit authentication): packages,
 services, Falco rules, sysctl/SSH baselines, automatic updates, AppArmor, AIDE database,
@@ -148,9 +153,18 @@ Stored in `~/.config/linux-setup/settings.json`, applied immediately.
 | Refresh interval (s) | 5–3600 | 60 | GUI refresh cadence |
 | Open report after a run | bool | off | auto-open latest.md after runs |
 | Enable notifications | bool | on | desktop notifications |
-| Preview before read-only actions | bool | on | preview step for read-only actions |
+| Preview before read-only actions | bool | on | on: Run Quick Audit, Run Full Audit, Check Processes, AIDE Check and Compliance Scan first say what will run and ask; off: they start at once |
 
-Root-change consent (preview + confirm + polkit) is **not disableable**.
+**Preview before read-only actions** is read at each click, so a change
+saved here counts from the next click, without a restart. The dialog
+names the script the daemon runs as root, the profile of an audit and
+what the run writes (an audit writes the run's log, JSON and reports, and
+installs `jq` if it is missing); *Yes* starts it, *No* starts nothing.
+
+Root-change consent (preview + confirm + polkit) is **not disableable**:
+Apply Fix, Apply All Fixes, Apply All Safe Fixes, a restore from Backups
+and a change on the System tab always show what they change and ask,
+whatever any setting says.
 
 ### System tab (root-level, via daemon)
 Stored in `/etc/linux-setup/settings.json`. Reading them (`GetSettings`)

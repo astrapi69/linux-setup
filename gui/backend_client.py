@@ -4,6 +4,8 @@ import json
 from dbus_next.aio import MessageBus
 from dbus_next import BusType
 
+from backend.storage.settings import user_store
+
 SERVICE = "org.astrapi.LinuxSetup1"
 OBJ_PATH = "/org/astrapi/LinuxSetup1"
 IFACE = "org.astrapi.LinuxSetup1"
@@ -71,3 +73,16 @@ class BackendClient:
     async def set_settings(self, key: str, value):
         reply = await self.iface.call_set_settings(key, json.dumps(value))
         return json.loads(reply)
+
+    def user_settings(self):
+        """The user settings as their file holds them now (issue #88).
+
+        Read anew at each call, so a change saved in Settings counts from
+        the next action on. No D-Bus call: the user settings are the user's
+        own file. None when they cannot be read; the callers then keep to
+        each setting's default.
+        """
+        try:
+            return user_store().as_dict()
+        except Exception:
+            return None

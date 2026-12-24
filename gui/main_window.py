@@ -7,7 +7,7 @@ import os
 import pwd
 import subprocess
 from PySide6 import QtWidgets, QtCore, QtGui
-from . import audit_actions, consent, findings_logic
+from . import audit_actions, consent, consent_logic, findings_logic
 from .backend_client import BackendClient
 
 
@@ -74,14 +74,18 @@ class MainWindow(QtWidgets.QWidget):
         btn_row2.addWidget(self.btn_settings)
         self.main_layout.addLayout(btn_row2)
 
-        # Connect buttons
-        self.btn_audit.clicked.connect(
-            lambda: asyncio.create_task(self.run_audit(audit_actions.QUICK)))
-        self.btn_full_audit.clicked.connect(
-            lambda: asyncio.create_task(self.run_audit(audit_actions.FULL)))
-        self.btn_processes.clicked.connect(lambda: asyncio.create_task(self.run_process_check()))
-        self.btn_aide.clicked.connect(lambda: asyncio.create_task(self.run_aide_check()))
-        self.btn_compliance.clicked.connect(lambda: asyncio.create_task(self.run_compliance_scan()))
+        # Connect buttons. An action that changes nothing asks first only
+        # while the user wants that (consent.preview_readonly, issue #88).
+        self.btn_audit.clicked.connect(lambda: self._start_read_only(
+            "quick_audit", lambda: self.run_audit(audit_actions.QUICK)))
+        self.btn_full_audit.clicked.connect(lambda: self._start_read_only(
+            "full_audit", lambda: self.run_audit(audit_actions.FULL)))
+        self.btn_processes.clicked.connect(
+            lambda: self._start_read_only("process_check", self.run_process_check))
+        self.btn_aide.clicked.connect(
+            lambda: self._start_read_only("aide_check", self.run_aide_check))
+        self.btn_compliance.clicked.connect(
+            lambda: self._start_read_only("compliance_scan", self.run_compliance_scan))
         self.btn_backups.clicked.connect(lambda: asyncio.create_task(self.open_backups()))
         self.btn_harden.clicked.connect(lambda: asyncio.create_task(self.apply_all_safe()))
         self.btn_apply_all_fixes.clicked.connect(self._apply_all_fixes)
@@ -295,6 +299,23 @@ class MainWindow(QtWidgets.QWidget):
             return settings.user_store().get("profile.default")
         except Exception:
             return "desktop"
+
+    def _start_read_only(self, action, start):
+        """Start an action that changes nothing (issue #88).
+
+        consent_logic decides whether it first shows what will run and
+        asks; the user settings are read at each click. Sync slot: the
+        modal dialog must not run in an async task (issue #122).
+        """
+        if consent_logic.asks_first(action, self.client.user_settings()):
+            answer = QtWidgets.QMessageBox.question(
+                self, consent_logic.READ_ONLY[action].title,
+                consent_logic.read_only_preview(action, self._default_profile()),
+            )
+            if answer != QtWidgets.QMessageBox.StandardButton.Yes:
+                self.status_label.setText("Cancelled, nothing was run.")
+                return
+        asyncio.create_task(start())
 
     async def run_process_check(self):
         self._begin_action("Checking running processes")
