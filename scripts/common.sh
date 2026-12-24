@@ -250,3 +250,31 @@ backup_drop_unchanged() {
     rm -f -- "$backup"
   fi
 }
+
+# write_defaults_file <repo> <log_dir> [<profile>]: write
+# /etc/default/linux-setup, the EnvironmentFile= of security-check.service,
+# root-owned with mode 0644, one KEY="value" line per key. The unit's
+# ExecStart reads LOG_DIR, verify-security-json.sh reads LS_PROFILE; LS_REPO
+# names the tree the file was written from. Only harden passes a profile,
+# because only harden applies one. Works as root and, through sudo, as a
+# normal user (install-security.sh calls sudo itself).
+write_defaults_file() {
+  local tmp rc=0
+  tmp="$(mktemp)" || return 1
+  {
+    printf 'LS_REPO="%s"\n' "$1"
+    printf 'LOG_DIR="%s"\n' "$2"
+    if [[ -n "${3:-}" ]]; then
+      printf 'LS_PROFILE="%s"\n' "$3"
+    fi
+  } > "$tmp" || rc=$?
+  if [[ "$rc" -eq 0 ]]; then
+    if [[ ${EUID:-$(id -u)} -eq 0 ]]; then
+      install -m 0644 -o root -g root "$tmp" /etc/default/linux-setup || rc=$?
+    else
+      sudo install -m 0644 -o root -g root "$tmp" /etc/default/linux-setup || rc=$?
+    fi
+  fi
+  rm -f -- "$tmp"
+  return "$rc"
+}

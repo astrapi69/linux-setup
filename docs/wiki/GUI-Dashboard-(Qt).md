@@ -213,6 +213,17 @@ method does anything: `ProcessCheck`, `AideCheck`, `ComplianceScan`,
 cancelled authentication ends the call with `AccessDenied`; the GUI shows
 it as an error card. Contract: `backend/dbus-interfaces/org.astrapi.LinuxSetup1.xml`.
 
+A method that starts a script runs it beside the daemon's event loop, so
+the daemon answers other calls while it runs. One run at a time changes
+the system or writes a run's files: `Audit`, `Harden`, `Fix`,
+`RestoreBackup` and `SetSettings` share one guard, and `ProcessCheck`,
+`AideCheck`, `ComplianceScan`, `ListBackups` and `Preview` each run once
+at a time. A call that finds its kind of run in progress ends at once,
+after its authorization, with `org.astrapi.LinuxSetup1.Error.InProgress`
+and starts nothing; the GUI shows its text as an error card. After a
+harden run the guard stays taken until the daemon has asked systemd for
+its restart.
+
 > **PySide6** needs a working Qt platform plugin (xcb on X11/Wayland).
 
 ## 🛠️ Troubleshooting

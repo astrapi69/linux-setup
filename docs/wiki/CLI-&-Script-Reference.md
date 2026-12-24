@@ -6,7 +6,7 @@
 |------------|----------|
 | `audit [--profile P] [--quick]` | Read-only checks + Lynis + chkrootkit (left out with `--quick`) + process snapshot + report |
 | `plan [--profile P] [--json]` | Read-only preview of what harden would do (no root) |
-| `harden [--profile P] [--yes]` | Provision the baseline; interactive consent unless `--yes`/non-TTY |
+| `harden [--profile P] [--yes]` | Provision the baseline; interactive consent unless `--yes`, without a terminal only with `--yes` |
 | `fix <id> [--yes]` | Targeted fix (e.g. `ssh.password_auth_enabled`, `firewall.disabled`) |
 | `processes [--json]` | Process snapshot check (suspicious executables, listeners, …) |
 | `compliance [--profile ID] [--json]` | OpenSCAP CIS/STIG scan (opt-in) |
@@ -74,9 +74,14 @@ Fixes", CLI `fix <id>`); all others are informational:
 
 ## Consent on the CLI (issue #86)
 
-- `plan` is the read-only preview.
+- `plan` is the read-only preview; it exits with code 1 when the preview
+  failed (the error goes to stderr, `--json` still prints the document).
 - `harden`/`fix` on interactive terminals show the plan and ask confirmation
-  before applying; `--yes` skips for automation, non-TTY runs proceed.
+  before applying; `--yes` skips the prompt for automation. Without a
+  terminal on standard input (a pipe, cron, a systemd unit) and without
+  `--yes` they apply nothing and exit with code 2.
+- When the preview of `harden` failed, the error goes to stderr, nothing is
+  asked or applied, and the exit code is 1.
 - After the run an outcome report is printed before the JSON meta.
 
 ➡️ For GUI usage, see [🖥️ GUI Dashboard (Qt)](GUI-Dashboard-(Qt).md)
