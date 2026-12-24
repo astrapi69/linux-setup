@@ -10,7 +10,9 @@
 #   the read authorization since #213), and nothing changes when the
 #   consent is declined (drive.py gui --scenario consent).
 # AC-4.14: the GUI shows the last run's state on start, and a quick audit
-#   started from it ends in a report the GUI shows; with the firewall off
+#   started from it (after the preview of what it runs, which the GUI shows
+#   by default; the driver answers Yes) ends in a report the GUI shows; with
+#   the firewall off
 #   before, the report has a fixable finding and its Apply Fix control
 #   (AC-4.11, the control shown per finding; drive.py gui --scenario
 #   authorized).
@@ -78,6 +80,10 @@ teardown_file() {
   acc_note "- GUI with authorization, after Run Quick Audit: $(jq -r '.status_after_audit' "$ACC_DIR/state/gui-authorized.json")"
   [ "$rc" -eq 0 ]
   jq -e '.errors == []' "$ACC_DIR/state/gui-authorized.json"
+  # Before the audit the GUI showed what it runs and asked (the default of
+  # consent.preview_readonly); the driver answered Yes.
+  jq -e '.readonly_preview_title == "Run Quick Audit"' "$ACC_DIR/state/gui-authorized.json"
+  jq -e '.readonly_preview_text | contains("provision-security.sh audit --quick")' "$ACC_DIR/state/gui-authorized.json"
   jq -e '.status_on_start | contains("Last run:")' "$ACC_DIR/state/gui-authorized.json"
   jq -e '.status_after_audit | contains("Last run:") and contains("audit")' "$ACC_DIR/state/gui-authorized.json"
   # The audit the GUI started is a run of its own.

@@ -709,7 +709,8 @@ def cmd_gui(args):
         modal = QtWidgets.QApplication.activeModalWidget()
         step = state["step"]
         # A message box nobody expects: record its text, close it with OK.
-        if isinstance(modal, QtWidgets.QMessageBox) and step not in ("wait_confirm",):
+        # The read-only preview is expected in its own step.
+        if isinstance(modal, QtWidgets.QMessageBox) and step not in ("wait_confirm", "wait_readonly"):
             out["message_boxes"].append(f"{modal.windowTitle()}: {modal.text()}")
             ok = modal.button(QtWidgets.QMessageBox.StandardButton.Ok)
             if ok is not None:
@@ -801,7 +802,30 @@ def cmd_gui(args):
             out["status_before_audit"] = status_text(state["window"])
             if not click_when_enabled("Run Quick Audit"):
                 return
-            go("wait_audit")
+            go("wait_readonly")
+        elif step == "wait_readonly":
+            # An action that changes nothing first shows what it runs and
+            # asks, while the user setting consent.preview_readonly is on,
+            # its default (gui/consent_logic.py): a question box titled as
+            # the button. The default is the path a user gets: answer Yes.
+            if isinstance(modal, QtWidgets.QMessageBox) and modal.windowTitle() == "Run Quick Audit":
+                out["readonly_preview_title"] = modal.windowTitle()
+                out["readonly_preview_text"] = modal.text()
+                yes = modal.button(QtWidgets.QMessageBox.StandardButton.Yes)
+                if yes is None:
+                    out["errors"].append("read-only preview without Yes")
+                    QtCore.QTimer.singleShot(0, modal.reject)
+                    next_block()
+                    return
+                QtCore.QTimer.singleShot(0, yes.click)
+                go("wait_audit")
+            elif isinstance(modal, QtWidgets.QMessageBox):
+                # Another box: recorded and closed as the catch-all does.
+                out["message_boxes"].append(f"{modal.windowTitle()}: {modal.text()}")
+                QtCore.QTimer.singleShot(0, modal.reject)
+            elif elapsed() > 30:
+                out["errors"].append("no read-only preview within 30 s; status: " + status_text(state["window"]))
+                go("wait_audit")
         elif step == "wait_audit":
             text = status_text(state["window"])
             # Done when no label shows the hourglass of a pending action and
