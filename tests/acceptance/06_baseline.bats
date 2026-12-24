@@ -37,7 +37,9 @@ profile_has() {
   else
     grep -q '^Default: deny (incoming), allow (outgoing)' <<< "$status_out"
   fi
-  grep -Eq '^(OpenSSH|22/tcp) +ALLOW IN +Anywhere' <<< "$status_out"
+  # ufw status verbose names an application rule by its port and the
+  # profile in parentheses: "22/tcp (OpenSSH)   ALLOW IN   Anywhere".
+  grep -Eq '^(22/tcp( \(OpenSSH\))?|OpenSSH) +ALLOW IN +Anywhere$' <<< "$status_out"
   [ "$(systemctl is-enabled ufw.service)" = enabled ]
 }
 
@@ -158,7 +160,9 @@ profile_has() {
 @test "AC-2.13: exactly one timer runs the daily check, and its service runs from the root-owned tree" {
   local timer service count=0 found=()
   while read -r timer; do
-    service="$(systemctl show -p Unit --value "$timer")"
+    # A template (name@.timer) is no unit of its own.
+    [[ "$timer" != *@.timer ]] || continue
+    service="$(systemctl show -p Unit --value "$timer")" || continue
     [ -n "$service" ] || continue
     if grep -q 'verify-security' < <(systemctl cat "$service" 2> /dev/null); then
       count=$((count + 1))

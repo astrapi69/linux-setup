@@ -25,7 +25,8 @@ plan_of() {
     echo "plan --profile $profile exited with $rc" >&2
     return "$rc"
   fi
-  path="$(sed -n 's/.*Plan written to \(.*\) ([0-9]* actions)$/\1/p' "$log" | tail -n 1)"
+  # The log colours its lines (ANSI escapes); they are taken off first.
+  path="$(sed -e 's/\x1b\[[0-9;]*m//g' "$log" | sed -n 's/.*Plan written to \(.*\) ([0-9]* actions)$/\1/p' | tail -n 1)"
   if [ -z "$path" ]; then
     echo "plan --profile $profile names no plan file" >&2
     return 1
