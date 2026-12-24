@@ -2,7 +2,8 @@
 
 The GUI runs **without root privileges**. Everything it shows or changes
 goes through the D-Bus daemon (`org.astrapi.LinuxSetup1`), which asks
-polkit to authenticate the caller for every call except the version: for
+polkit to authenticate the caller for every call except the version and
+the output of the caller's own run: for
 the action `org.astrapi.linux-setup.read` when the call reads or checks,
 for `org.astrapi.linux-setup.manage` when it changes the system (see the
 D-Bus interface overview below); system changes also go through the consent flow below. Loading the last run when the window
@@ -21,12 +22,20 @@ repository root; `gui` and `backend` are packages and are imported from there.)
 
 ## 🪟 Window layout
 
-- **Status line** (top): current action / result summary.
+- **Status line** (top): while an action runs, its name, the time since
+  its start and the step the script is at, for example
+  `Running quick audit (1:05): Running Lynis audit`; after it, the result
+  summary.
 - **Output log** (monospace, read-only): shell-like output of every
   action, timestamped — the same text the commands print on a terminal.
+  For audit, harden and fix it appears while the script writes it, see
+  [Output while a run goes on](#output-while-a-run-goes-on).
 - **Finding cards** (scrollable): severity-colored cards per finding,
   each with a **Details** toggle and, for fixable findings, **Apply Fix**.
-- **Button rows** (bottom): all actions, described below.
+  The output log and the cards share the window: drag the border between
+  them to give either more room.
+- **Button rows** (bottom): all actions, described below. While an action
+  runs, the buttons that start one are disabled.
 
 ## 🧭 Buttons — full reference
 
@@ -36,7 +45,8 @@ services, Falco rules, sysctl/SSH baselines, automatic updates, AppArmor, AIDE d
 plus Lynis and the process snapshot check. As a quick audit it leaves the
 chkrootkit run out; **Run Full Audit** runs it. Uses
 your **default profile** from Settings. The shell output streams into the
-output log; findings render as cards. It changes no configuration: it
+output log while the audit runs, and the status line names the step it is
+at; findings render as cards when it has ended. It changes no configuration: it
 writes the run's log, JSON and reports, and installs `jq` first if it is
 missing.
 
@@ -48,9 +58,9 @@ can block, issue #147), so a full audit takes up to about two minutes
 longer than a quick one. The daemon gives any run 30 minutes, and the GUI
 waits for its answer without a time limit. chkrootkit adds no finding
 cards: its output goes to the run's log
-(`/var/log/linux-setup/provision-security_<time>.log`), whose last 200
-lines the output log shows. Profile, finding cards and status line as for
-the quick audit. Nothing is changed.
+(`/var/log/linux-setup/provision-security_<time>.log`), which the output
+log shows as the run writes it. Profile, finding cards and status line as
+for the quick audit. Nothing is changed.
 
 ### Check Processes
 Snapshot analysis of running processes (`ProcessCheck`): executables in
@@ -109,9 +119,10 @@ scanner: Lynis and chkrootkit belong to the audit, see
 
 ### Apply All Fixes
 Applies every **fixable** finding currently shown, sequentially:
-consent dialog lists them → polkit → each fix runs in turn and is
-reported as applied or not applied; the firewall fix backs up the UFW
-files it changes, as harden does.
+consent dialog lists them → polkit → each fix runs in turn, its output
+in the output log while it runs and the status line naming which fix of
+how many, and is reported as applied or not applied; the firewall fix
+backs up the UFW files it changes, as harden does.
 If none are fixable, an info dialog explains that
 informational findings have no automatic fix.
 
@@ -135,7 +146,8 @@ Opens the settings dialog — see the full field reference below.
 - **Apply Fix**: only for the documented fixable set:
   `ssh.password_auth_enabled`, `firewall.disabled`, `lynis.KRNL-5830`.
   Each fix asks consent first; the consent dialog says what it changes
-  and whether it makes a backup.
+  and whether it makes a backup. While the fix runs, its output appears in
+  the output log.
 - All other findings (process, sysctl, SSH baseline, updates, AppArmor,
   USBGuard, AIDE, compliance) are informational — remediation via the
   [Hardening Guide](Hardening-Guide.md) or harden.
@@ -249,11 +261,13 @@ allowed in an active local session only):
 | Action | Methods |
 |--------|---------|
 | none | `Version` (tells only the version) |
+| none, answers only the caller of a run | `RunOutput` (the output of the caller's own run, which the caller's authorization for that run covers; see [Output while a run goes on](#output-while-a-run-goes-on)) |
 | `org.astrapi.linux-setup.read` | `Preview`, `GetLatest`, `GetSettings`, `ListBackups`, `ReadBackup`, `Audit`, `ProcessCheck`, `AideCheck`, `ComplianceScan` |
 | `org.astrapi.linux-setup.manage` (implies read) | `Harden` (plan-bound), `Fix`, `RestoreBackup`, `SetSettings` |
 
 A refused or cancelled authentication ends the call with `AccessDenied`;
-the GUI shows it as an error card. Contract: `backend/dbus-interfaces/org.astrapi.LinuxSetup1.xml`.
+the GUI shows it as an error card and writes the error's name and text
+into the output log. Contract: `backend/dbus-interfaces/org.astrapi.LinuxSetup1.xml`.
 
 A method that starts a script runs it beside the daemon's event loop, so
 the daemon answers other calls while it runs. One run at a time changes
@@ -262,9 +276,53 @@ the system or writes a run's files: `Audit`, `Harden`, `Fix`,
 `AideCheck`, `ComplianceScan`, `ListBackups` and `Preview` each run once
 at a time. A call that finds its kind of run in progress ends at once,
 after its authorization, with `org.astrapi.LinuxSetup1.Error.InProgress`
-and starts nothing; the GUI shows its text as an error card. After a
+and starts nothing; the GUI shows its text as an error card and writes
+the error's name and text into the output log, as it does for every call
+that fails. While one of its calls is pending, the GUI disables the
+buttons that start a run, so it does not start a second one itself. After a
 harden run the guard stays taken until the daemon has asked systemd for
 its restart.
+
+## Output while a run goes on
+
+While a call that starts a run is pending, the GUI asks the daemon once a
+second (`RunOutput`, with the byte offset up to which it has read) for
+what the run has written to its log since, and appends it to the output
+log. One answer holds at most 64 KiB, cut at the end of a line, so no
+line and no character is split; when an answer is full, the GUI asks again
+at once. Terminal escape sequences (colors, cursor moves, window titles)
+are removed, and of a line that a carriage return rewrites (a progress
+counter) the last state is shown. The status line shows the action, the
+time since its start and the step the script is at: the last line it
+logged as a step (`== text` from `provision-security.sh`,
+`[YYYY-MM-DD HH:MM:SS] text` from the scripts that use `common.sh`).
+
+When the call has ended, the GUI fetches what is left, so every line of the
+run's log appears once and in order, also for a run shorter than a second.
+When the GUI could read nothing while the run went on (a daemon that does
+not know `RunOutput` yet, until it is restarted after an update, or a
+daemon that went away), it shows what the call's answer carries, as
+before: for audit, harden and fix the last 200 lines of the run's log,
+without the lines it has shown already. A harden restarts the daemon two
+seconds after its answer, which ends the record of the run; the GUI asks
+for the rest right after the answer, and what it cannot read any more it
+takes from the answer the same way.
+
+`RunOutput` answers only the connection that started the run: the daemon
+knows its caller by the unique name the bus gives each connection and
+never gives to another one. Any other caller gets the same answer as a
+caller without a run, so it cannot tell whether somebody else's run is in
+progress. The daemon keeps the record of a caller's latest run after the
+run has ended, until the same caller starts its next run, for at most 256
+callers. `RunOutput` asks polkit for nothing: the authorization the caller
+gave for the action covers the action's output, which the answer of the
+action returns anyway, and a check on every poll would run into the end of
+polkit's retention time (`auth_admin_keep`) in the middle of a long run.
+
+Audit (quick and full), harden and fix, from a finding card and from
+Apply All Fixes, show their output while they run. The process check, the
+AIDE check, the compliance scan, the preview and the restore show theirs
+when they have ended.
 
 > **PySide6** needs a working Qt platform plugin (xcb on X11/Wayland).
 

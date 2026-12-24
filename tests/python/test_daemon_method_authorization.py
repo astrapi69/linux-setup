@@ -1,8 +1,11 @@
 """Which methods of the daemon ask for the caller's authorization, and for
 which polkit action.
 
-Version tells only the version and asks for nothing. Every other method the
-service exports asks for the caller's authorization
+Version tells only the version and asks for nothing. RunOutput asks for
+nothing either: it answers only the caller of a run with that run's output,
+which the caller's authorization for the run covers (issue #221;
+test_run_output.py binds that it tells no other caller anything). Every
+other method the service exports asks for the caller's authorization
 (auth.require_authorization) before it does anything, and does nothing when
 it is refused: the methods that read, Preview among them, for
 org.astrapi.linux-setup.read; the methods that change the system for
@@ -36,7 +39,7 @@ from backend.storage import settings
 REPO_ROOT = Path(__file__).resolve().parents[2]
 CONTRACT = REPO_ROOT / "backend" / "dbus-interfaces" / "org.astrapi.LinuxSetup1.xml"
 
-WITHOUT_AUTHORIZATION = {"Version"}
+WITHOUT_AUTHORIZATION = {"Version", "RunOutput"}
 
 READ = "org.astrapi.linux-setup.read"
 MANAGE = "org.astrapi.linux-setup.manage"
@@ -60,11 +63,12 @@ ASKS_FOR = {
     "Fix": MANAGE,
     "RestoreBackup": MANAGE,
     "SetSettings": MANAGE,
+    "RunOutput": None,
 }
 
 # One argument per D-Bus type the methods take. A method that takes another
 # type needs an entry here; the test says which.
-SAMPLE_ARGS = {"s": "desktop", "b": True}
+SAMPLE_ARGS = {"s": "desktop", "b": True, "t": 0}
 
 PLAN = {"mode": "plan", "profile": "desktop", "actions": []}
 
