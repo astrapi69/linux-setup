@@ -20,6 +20,7 @@ Before `harden`, `fix` or an installer overwrites it, a copy is made of:
 | `/etc/ufw/ufw.conf`, `/etc/default/ufw`, `/etc/ufw/user.rules`, `/etc/ufw/user6.rules` | enabling UFW, its default policies and its rules (only the files UFW really changed) |
 | `/etc/falco/falco_rules.local.yaml` | `install-falco.sh` |
 | `/etc/aide/aide.conf` | `install-aide.sh` |
+| `/etc/systemd/system/linux-setup-audit.timer`, `/etc/systemd/system/linux-setup-audit.service`, `/usr/bin/linux-setup-backend`, `/usr/bin/linux-setupd` | `harden`, which removes the units and launchers of an earlier layout (see Scheduling & Automation); a restore only puts the file back, it does not enable or start a unit, and the next `audit` reports the file again |
 
 A file whose content the step leaves as it is gets no backup, so running
 `harden` again does not pile up copies of the same content.
