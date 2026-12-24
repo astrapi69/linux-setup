@@ -165,11 +165,12 @@ action_show_summary() {
     return
   fi
 
-  # Build a quick summary using jq (with symbols)
+  # Build a quick summary using jq (with symbols). join is jq's own: a
+  # def join(xs) here called itself, and with any list that was not empty
+  # jq ran out of memory and the box said "Failed to parse JSON with jq.".
   local summary
   summary="$(
     jq -r '
-      def join(xs): (xs | join(" "));
       "OS: \(.os)  |  PM: \(.package_manager)",
       "",
       (if (.packages.missing|length)>0 then "❌ Missing packages: " + ((.packages.missing) | join(" ")) else "✅ Packages OK" end),
@@ -620,6 +621,97 @@ action_restore() {
   rm -rf -- "$work"
 }
 
+# action_last_run: the last run as the CLI's latest reports it, in the
+# words the CLI prints after a run (format_applied of backend/core/texts.py).
+# As root: the JSON of a run started in a terminal (make audit, this TUI) is
+# only in /var/log/linux-setup, which harden makes readable for root and
+# the group adm only.
+action_last_run() {
+  local work rc=0
+  work="$(mktemp -d)"
+  sudo "${CLI[@]}" latest > "$work/latest.json" 2> "$work/error" || rc=$?
+  if [[ "$rc" -ne 0 ]]; then
+    file_box "Last run (FAILED, exit code $rc)" "$work/error"
+    rm -rf -- "$work"
+    return 0
+  fi
+  if ! backend_py '
+import json
+from backend.core.texts import format_applied
+with open(sys.argv[1], encoding="utf-8") as f:
+    doc = json.load(f)
+state = doc.get("state") if isinstance(doc, dict) else None
+if not isinstance(state, dict):
+    print(doc.get("error") or doc.get("info") or "No run recorded yet.")
+else:
+    print("The last run, as the CLI'"'"'s latest reports it (" + str(state.get("ts", "?")) + "):")
+    print()
+    print(format_applied(state))
+' "$work/latest.json" > "$work/view" 2>&1; then
+    file_box "Last run (not readable)" "$work/view"
+    rm -rf -- "$work"
+    return 0
+  fi
+  file_box "Last run" "$work/view"
+  rm -rf -- "$work"
+}
+
+# action_settings: the user settings as the CLI's config list prints them
+# (key = value as JSON). A picked one gets a new value through the CLI's
+# config set, which checks it against the settings schema and refuses, with
+# exit code 2 and the reason, what does not fit. The key is one of the
+# list; the typed value reaches the CLI as one argument. The settings are
+# the user's own (~/.config/linux-setup), so nothing here runs as root.
+action_settings() {
+  local work rc=0 line key value keys=() values=() menu=() choice current="" i new
+  work="$(mktemp -d)"
+  "${CLI[@]}" config list > "$work/list" 2> "$work/error" || rc=$?
+  if [[ "$rc" -ne 0 ]]; then
+    file_box "Settings (FAILED, exit code $rc)" "$work/error"
+    rm -rf -- "$work"
+    return 0
+  fi
+  while IFS= read -r line; do
+    [[ "$line" == *" = "* ]] || continue
+    key="${line%% = *}"
+    value="${line#* = }"
+    keys+=("$key")
+    values+=("$value")
+    # The item starts with "=", so that no value can look like an option
+    # of whiptail or dialog.
+    menu+=("$key" "= $value")
+  done < "$work/list"
+  if ((${#keys[@]} == 0)); then
+    file_box "Settings: none listed" "$work/list"
+    rm -rf -- "$work"
+    return 0
+  fi
+  choice=$("$WHIPTAIL_BIN" --title "Settings" --menu "Your settings (linux-setup config list). Pick one to change it:" 18 90 8 "${menu[@]}" 3>&1 1>&2 2>&3) || { rm -rf -- "$work"; return 0; }
+  for i in "${!keys[@]}"; do
+    if [[ "${keys[i]}" == "$choice" ]]; then
+      current="${values[i]}"
+      break
+    fi
+  done
+  if [[ -z "$current" ]]; then
+    "$WHIPTAIL_BIN" --title "Not a setting of the list" --msgbox "Not a setting of the list, nothing was changed." 10 70 || true
+    rm -rf -- "$work"
+    return 0
+  fi
+  new=$("$WHIPTAIL_BIN" --title "Settings" --inputbox "New value of $choice, as JSON (true, false, a number, \"a string\"; a word without quotes is a string):" 12 90 "$current" 3>&1 1>&2 2>&3) || { rm -rf -- "$work"; return 0; }
+  rc=0
+  # "--": a value that starts with "-" (-h, -5) is the value, not an option
+  # of the CLI.
+  "${CLI[@]}" config set -- "$choice" "$new" > "$work/output" 2>&1 || rc=$?
+  [[ -s "$work/output" ]] || printf '(no output)\n' > "$work/output"
+  case "$rc" in
+    0) file_box "Setting changed" "$work/output" ;;
+    2) file_box "Setting refused (exit code 2)" "$work/output" ;;
+    *) file_box "Settings (FAILED, exit code $rc)" "$work/output" ;;
+  esac
+  rm -rf -- "$work"
+}
+
 # Sourcing this file (tests/bats/tui_unit_name.bats does) defines the
 # functions above without starting the menu loop.
 [[ "${BASH_SOURCE[0]}" == "$0" ]] || return 0
@@ -630,7 +722,8 @@ while true; do
     "verify"     "Run pre-install security verification (JSON)" \
     "audit"      "Full audit as root (checks, Lynis, chkrootkit, processes)" \
     "audit-quick" "Quick audit as root (the full audit without chkrootkit)" \
-    "summary"    "Show last JSON summary (pretty)" \
+    "summary"    "Summary of the last run (linux-setup latest, as root)" \
+    "verify-summary" "Summary of the last verification JSON (pretty)" \
     "apply"      "Apply fixes (install missing packages, enable/start services)" \
     "plan"       "Preview what harden would change, for a profile (no root)" \
     "install"    "Install full security stack (harden, after its preview)" \
@@ -644,13 +737,16 @@ while true; do
     "aide"       "AIDE check as root: files against the AIDE baseline" \
     "rollback"   "List config backups (as root)" \
     "restore"    "Restore a config backup onto its file (as root)" \
+    "settings"   "Your settings: list them, change one (linux-setup config)" \
     "exit"       "Quit" 3>&1 1>&2 2>&3) || exit 0
 
   case "$CHOICE" in
     verify)   action_verify_security ;;
     audit)    action_audit full ;;
     audit-quick) action_audit quick ;;
-    summary)  action_show_summary ;;
+    summary)  action_last_run ;;
+    verify-summary) action_show_summary ;;
+    settings) action_settings ;;
     apply)    action_apply_install_cmd; action_enable_start_services ;;
     plan)     action_preview ;;
     install)  action_install_stack ;;

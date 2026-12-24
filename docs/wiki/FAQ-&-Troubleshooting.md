@@ -81,9 +81,12 @@ This simply means the **first report has not been generated yet**.
    Check the logs directly:
 
    ```bash
-   ls -lt /var/log/linux-setup/ | head
-   sudo tail -n 50 /var/log/linux-setup/security_check_*.log
+   sudo ls -lt /var/log/linux-setup/ | head
+   sudo sh -c 'tail -n 50 /var/log/linux-setup/security_check_*.log'
    ```
+
+   The directory is readable for root and the group adm only, so the
+   listing and the pattern run as root.
 
 #### 💡 Tip
 
