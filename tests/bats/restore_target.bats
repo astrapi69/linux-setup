@@ -100,6 +100,19 @@ restore() {
   [ "$(cat "$AUTO")" = "from-backup" ]
 }
 
+@test "PIN: a backup name with a number after the stamp is refused" {
+  local name
+  for name in 20auto-upgrades_2026-01-01_000000.1 20auto-upgrades_2026-01-01_000000.12; do
+    echo "case: $name"
+    fresh
+    printf 'from-backup\n' > "$BACKUPS/$name"
+    restore "$name" "$AUTO"
+    [ "$status" -eq 2 ]
+    [[ "$(cat "$ERR")" == "Restore refused: the backup was not taken of /etc/apt/apt.conf.d/20auto-upgrades ("* ]]
+    nothing_written "$name"
+  done
+}
+
 # Nothing was written: the marker, the other listed file and the place
 # outside the list are as fresh left them, no apply step ran, and the
 # target is still the file, or in the case of a link the link, it was.
@@ -134,6 +147,11 @@ nothing_written() {
     "the backup name ..|..|$AUTO|$by_name" \
     "a backup name that does not exist|20auto-upgrades_2026-01-03_000000|$AUTO|no such backup in $BACKUPS" \
     "a backup whose name only begins like one of the target|20auto-upgrades_2026-01-01_000000.bak|$AUTO|$not_its" \
+    "a backup name with the number 0 after the stamp|20auto-upgrades_2026-01-01_000000.0|$AUTO|$not_its" \
+    "a backup name with a leading zero in the number|20auto-upgrades_2026-01-01_000000.01|$AUTO|$not_its" \
+    "a backup name with a dot and no number|20auto-upgrades_2026-01-01_000000.|$AUTO|$not_its" \
+    "a backup name with a number and a letter|20auto-upgrades_2026-01-01_000000.1a|$AUTO|$not_its" \
+    "a backup name with the number after an underscore|20auto-upgrades_2026-01-01_000000_1|$AUTO|$not_its" \
     "a backup of one listed file onto another|sshd_config_2026-01-01_000000|$AUTO|$not_its" \
     "a target outside the list|20auto-upgrades_2026-01-01_000000|$MARKER|$not_listed" \
     "a target outside the list that does not exist yet|20auto-upgrades_2026-01-01_000000|$ELSEWHERE|$not_listed" \

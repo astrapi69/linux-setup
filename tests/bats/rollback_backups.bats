@@ -48,6 +48,26 @@ teardown() {
   [ -z "$output" ]
 }
 
+# A date that gives every call the same second, 2026-01-01 00:00:00.
+same_second() {
+  printf '#!/usr/bin/env bash\necho 2026-01-01_000000\n' > "$STUB/date"
+  chmod +x "$STUB/date"
+}
+
+@test "PIN: two backups of one file in one second leave one file, the second copy" {
+  same_second
+  printf 'first\n' > "$FIXTURE/conf"
+  PATH="$STUB:$PATH" LS_BACKUP_DIR="$BACKUPS" run backup_config "$FIXTURE/conf"
+  [ "$status" -eq 0 ]
+  [ "$output" = "$BACKUPS/conf_2026-01-01_000000" ]
+  printf 'second\n' > "$FIXTURE/conf"
+  PATH="$STUB:$PATH" LS_BACKUP_DIR="$BACKUPS" run backup_config "$FIXTURE/conf"
+  [ "$status" -eq 0 ]
+  [ "$output" = "$BACKUPS/conf_2026-01-01_000000" ]
+  [ "$(ls -A "$BACKUPS")" = "conf_2026-01-01_000000" ]
+  [ "$(cat "$BACKUPS/conf_2026-01-01_000000")" = "second" ]
+}
+
 @test "rollback.sh --list shows available backups" {
   mkdir -p "$BACKUPS"
   printf 'a\n' > "$BACKUPS/sshd_config_2026-01-01_000000"
