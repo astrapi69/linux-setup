@@ -7,7 +7,7 @@
 | `security-check.timer` / `security-check.service` | Daily @ 07:00 (+ up to 10m randomized delay) | `/usr/local/lib/linux-setup/scripts/verify-security.sh` (root-owned install, issue #63) |
 | `aide-check.timer` / `aide-check.service` | Weekly, Sun 04:00 (+ up to 30m delay, idle IO) | `/usr/local/lib/linux-setup/scripts/check-aide.sh` (installed by `install-aide.sh`) |
 
-The unit files live in `security/systemd/` (single source of truth) and are
+The `security-check` unit files live in `security/systemd/` (single source of truth) and are
 installed identically by `provision-security.sh harden`, `install-security.sh`
 and `install-security-timer.sh`. The executed scripts are copied to
 `/usr/local/lib/linux-setup/scripts/` (root:root) so the timer never runs
