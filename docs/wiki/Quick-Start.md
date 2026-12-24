@@ -1,6 +1,6 @@
 # ⚡ Quick Start Guide — *Harden Your Linux in 5 Minutes*
 
-> **Goal:** Turn any fresh Linux install into a secure, auditable system with a single command.
+> **Goal:** Turn a fresh Ubuntu or Debian install into a secure, auditable system with a single command.
 
 ---
 
@@ -25,7 +25,8 @@ bash scripts/provision-security.sh plan --profile desktop
 
 ## ⚙️ Step 3 — Run the Provisioner
 
-Idempotent and safe to re-run; every config change is backed up first:
+Idempotent and safe to re-run; the config files listed in
+[Rollback & Recovery](Rollback-&-Recovery.md) are backed up before they change:
 
 ```bash
 sudo bash scripts/provision-security.sh harden --profile desktop
