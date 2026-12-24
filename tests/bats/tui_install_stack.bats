@@ -1,7 +1,8 @@
 #!/usr/bin/env bats
 # The TUI's install entry (action_install_stack in scripts/linux-setup-ui.sh)
 # runs provision-security.sh harden, the one way linux-setup installs its
-# security stack, as root through sudo and after a yes. harden runs for
+# security stack, as root through sudo, after the CLI's preview of its plan
+# for the picked profile and a yes. harden runs for
 # minutes: its output goes to the terminal while it runs, and a box at the
 # end says how the run ended and holds the output.
 #
@@ -40,6 +41,10 @@ setup() {
 #!/usr/bin/env bash
 { printf 'provision-security.sh'; printf ' [%s]' "$@"; printf '\n'; } >> "$STUB_CALLS"
 if [ "${1:-}" = plan ]; then
+  if [ "${STUB_PLAN_EXIT:-0}" -ne 0 ]; then
+    echo "stand-in: the plan failed" >&2
+    exit "$STUB_PLAN_EXIT"
+  fi
   printf '{"mode": "plan", "profile": "%s", "actions": [{"type": "config", "target": "/etc/stand-in.conf", "action": "create"}]}\n' "${3:-desktop}" > "$LS_PLAN_OUT"
   exit 0
 fi
@@ -108,37 +113,64 @@ run_tui() {
 @test "install runs provision-security.sh harden as root through sudo after a yes" {
   run_tui install yes
   [ "$status" -eq 0 ]
-  grep -qxF "sudo [bash] [$TREE/scripts/provision-security.sh] [harden]" "$STUB_CALLS"
-  grep -qxF "provision-security.sh [harden]" "$STUB_CALLS"
+  grep -qxF "sudo [bash] [$TREE/scripts/provision-security.sh] [harden] [--profile] [desktop]" "$STUB_CALLS"
+  grep -qxF "provision-security.sh [harden] [--profile] [desktop]" "$STUB_CALLS"
   # harden is the one command that runs as root.
   [ "$(grep -c '^sudo ' "$STUB_CALLS")" -eq 1 ]
 }
 
-@test "install runs nothing when the answer is no" {
+@test "install runs nothing as root and no harden when the answer is no" {
   run_tui install no
   [ "$status" -eq 0 ]
-  run grep -E '^(sudo|provision-security\.sh) ' "$STUB_CALLS"
+  run grep -E '^sudo |^provision-security\.sh \[harden\]' "$STUB_CALLS"
   [ "$status" -ne 0 ]
 }
 
-@test "the question before the run names harden, its effect on SSH login and the preview" {
+@test "the question before the run names harden with its profile, its effect on SSH login and the preview" {
   run_tui install no
   run grep -F -- '[--yesno]' "$STUB_CALLS"
   [ "$status" -eq 0 ]
-  [[ "$output" == *"provision-security.sh harden"* ]]
+  [[ "$output" == *"provision-security.sh harden --profile desktop"* ]]
   [[ "$output" == *"password login and root login over SSH"* ]]
-  [[ "$output" == *"provision-security.sh plan"* ]]
+  [[ "$output" == *"the plan of the preview"* ]]
 }
 
-@test "install asks its question first: no preview is made or shown before it" {
+@test "install shows the CLI's plan for its profile before its question" {
   run_tui install no
   [ "$status" -eq 0 ]
-  # The first call after the main menu is the question.
-  sed -n 2p "$STUB_CALLS" | grep -qF -- '[--yesno]'
-  run grep -F -- '[--textbox]' "$STUB_CALLS"
+  grep -qxF "provision-security.sh [plan] [--profile] [desktop]" "$STUB_CALLS"
+  # The preview box comes before the question.
+  local preview question
+  preview="$(grep -n -F -- '[--textbox]' "$STUB_CALLS" | head -n 1 | cut -d: -f1)"
+  question="$(grep -n -F -- '[--yesno]' "$STUB_CALLS" | head -n 1 | cut -d: -f1)"
+  [ -n "$preview" ]
+  [ -n "$question" ]
+  [ "$preview" -lt "$question" ]
+  grep -qF '[--title] [Preview of harden, profile desktop] [--textbox]' "$STUB_CALLS"
+  grep -qxF "Profile: desktop" "$STUB_BOXES/0"
+  grep -qF "[create] /etc/stand-in.conf" "$STUB_BOXES/0"
+}
+
+@test "a preview that failed asks nothing and runs nothing as root" {
+  export STUB_PLAN_EXIT=4
+  run_tui install yes
+  [ "$status" -eq 0 ]
+  grep -qF '[--title] [Preview of harden, profile desktop (FAILED, exit code 1)] [--textbox]' "$STUB_CALLS"
+  grep -qF "Preview failed: plan failed (rc=4)" "$STUB_BOXES/0"
+  run grep -F -- '[--yesno]' "$STUB_CALLS"
   [ "$status" -ne 0 ]
-  run grep -F 'provision-security.sh [plan]' "$STUB_CALLS"
+  run grep -E '^sudo |^provision-security\.sh \[harden\]' "$STUB_CALLS"
   [ "$status" -ne 0 ]
+  grep -qF 'Nothing was installed' "$STUB_CALLS"
+}
+
+@test "install previews and runs harden with the profile picked under plan" {
+  run_tui plan server install yes
+  [ "$status" -eq 0 ]
+  [ "$(grep -c -xF "provision-security.sh [plan] [--profile] [server]" "$STUB_CALLS")" -eq 2 ]
+  grep -qxF "sudo [bash] [$TREE/scripts/provision-security.sh] [harden] [--profile] [server]" "$STUB_CALLS"
+  run grep -F -- '[--yesno]' "$STUB_CALLS"
+  [[ "$output" == *"provision-security.sh harden --profile server"* ]]
 }
 
 @test "the output of the run shows on the terminal while it runs" {
@@ -159,9 +191,10 @@ run_tui() {
     # The TUI goes on after the run and ends at the next menu.
     [ "$status" -eq 0 ]
     [ "$(grep -c -F -- '[--menu]' "$STUB_CALLS")" -eq 2 ]
-    [ -f "$STUB_BOXES/0" ]
-    [ ! -e "$STUB_BOXES/1" ]
-    first="$(head -n 1 "$STUB_BOXES/0")"
+    # Box 0 is the preview, box 1 the run's.
+    [ -f "$STUB_BOXES/1" ]
+    [ ! -e "$STUB_BOXES/2" ]
+    first="$(head -n 1 "$STUB_BOXES/1")"
     if [ "$code" -eq 0 ]; then
       [ "$first" = "Finished: exit code 0." ]
       grep -qF '[--title] [Install Security Stack: finished] [--textbox]' "$STUB_CALLS"
@@ -169,9 +202,9 @@ run_tui() {
       [[ "$first" == "FAILED: exit code 3."* ]]
       grep -qF '[--title] [Install Security Stack (FAILED, exit code 3)] [--textbox]' "$STUB_CALLS"
     fi
-    grep -qx '== stand-in: installing packages' "$STUB_BOXES/0"
-    grep -qx 'stand-in: a line on standard error' "$STUB_BOXES/0"
-    run grep -c $'\033' "$STUB_BOXES/0"
+    grep -qx '== stand-in: installing packages' "$STUB_BOXES/1"
+    grep -qx 'stand-in: a line on standard error' "$STUB_BOXES/1"
+    run grep -c $'\033' "$STUB_BOXES/1"
     [ "$output" = 0 ]
   done
 }

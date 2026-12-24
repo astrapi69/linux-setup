@@ -109,7 +109,7 @@ For SSH or server environments:
 bash scripts/linux-setup-ui.sh
 ```
 
-Verification, installs, services, Falco validation, process check, compliance scan, backup list, all without a GUI.
+Verification, full and quick audit, the preview of harden and harden after it, installs, services, Falco validation, process check, compliance scan, backup list, all without a GUI.
 
 ---
 
