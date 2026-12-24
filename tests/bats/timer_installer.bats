@@ -100,6 +100,53 @@ run_installer() {
   grep -qx 'systemctl enable --now security-check.timer' "$CALLS"
 }
 
+# PIN: what the installer does with a profile that harden recorded. harden
+# --profile minimal writes LS_PROFILE="minimal", and verify-security-json.sh
+# reads that key to decide whether Falco is expected.
+@test "a profile recorded in the environment file: the installer rewrites the file without it" {
+  printf 'LS_REPO="/srv/an-earlier-tree"\nLOG_DIR="/var/log/linux-setup"\nLS_PROFILE="minimal"\n' \
+    | sudo tee "$DEFAULTS" > /dev/null
+  run_installer
+  [ "$status" -eq 0 ]
+  # LS_REPO and LOG_DIR are this run's.
+  grep -qx "LS_REPO=\"$REPO_ROOT\"" "$DEFAULTS"
+  grep -qx 'LOG_DIR="/var/log/linux-setup"' "$DEFAULTS"
+  # The profile is gone: the daily check expects Falco again.
+  run grep '^LS_PROFILE=' "$DEFAULTS"
+  [ "$status" -ne 0 ]
+}
+
+@test "a recorded value that is not a profile name is not written again" {
+  printf 'LS_REPO="/srv/an-earlier-tree"\nLOG_DIR="/var/log/linux-setup"\nLS_PROFILE="-minimal"\n' \
+    | sudo tee "$DEFAULTS" > /dev/null
+  run_installer
+  [ "$status" -eq 0 ]
+  run grep '^LS_PROFILE=' "$DEFAULTS"
+  [ "$status" -ne 0 ]
+}
+
+# PIN: what the installer does with a security.env that is there. harden and
+# the GUI's Mail recipient write CHKROOTKIT_MAIL_TO into it.
+@test "an existing security.env: the installer replaces it with the template" {
+  sudo install -d -m 0755 /etc/linux-setup
+  printf '# set by the administrator\nCHKROOTKIT_MAIL_TO="admin@example.org"\n' \
+    | sudo tee /etc/linux-setup/security.env > /dev/null
+  sudo chmod 0600 /etc/linux-setup/security.env
+  run_installer
+  [ "$status" -eq 0 ]
+  # The recipient is gone.
+  sudo cmp "$REPO_ROOT/security/config/security.env" /etc/linux-setup/security.env
+  [ "$(stat -c '%a %U %G' /etc/linux-setup/security.env)" = "644 root root" ]
+}
+
+@test "a missing security.env is installed from the template" {
+  sudo rm -f /etc/linux-setup/security.env
+  run_installer
+  [ "$status" -eq 0 ]
+  sudo cmp "$REPO_ROOT/security/config/security.env" /etc/linux-setup/security.env
+  [ "$(stat -c '%a %U %G' /etc/linux-setup/security.env)" = "644 root root" ]
+}
+
 @test "the daily check the installer leaves can start" {
   run_installer
   [ "$status" -eq 0 ]
