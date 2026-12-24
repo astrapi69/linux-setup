@@ -4,12 +4,17 @@ set -euo pipefail
 # install-jq.sh — Install jq (lightweight JSON processor)
 # Uses init_scripts.sh for OS detection and logging.
 
-# Source init (defines $OS, info/warning/error, etc.)
+# Source init (defines $OS, info/warning/error, etc.). init_scripts.sh and
+# the scripts it runs are found in the working directory, so the script works
+# from its own directory, as the TUI does: started from elsewhere, for
+# example as bash scripts/install-jq.sh from the checkout's root, it found
+# nothing.
+cd -- "$(dirname -- "${BASH_SOURCE[0]}")"
 if [[ -f "./init_scripts.sh" ]]; then
   # shellcheck disable=SC1091
   source ./init_scripts.sh
 else
-  echo "[ERROR] init_scripts.sh not found in current directory." >&2
+  echo "[ERROR] init_scripts.sh not found next to this script." >&2
   exit 1
 fi
 

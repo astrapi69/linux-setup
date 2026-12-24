@@ -120,8 +120,8 @@ detect-os: ## Detect the operating system
 install-timer: ## Install the canonical security-check timer (systemd)
 	sudo bash $(SCRIPTS)/install-security-timer.sh
 
-install-stack: ## Install the full security stack
-	sudo bash $(SCRIPTS)/install-security.sh
+# harden is the one way linux-setup installs its security stack.
+install-stack: harden ## Install the full security stack (the same as make harden)
 
 gui: ## Start the Qt GUI dashboard (poetry run linux-setup-gui)
 	poetry run linux-setup-gui
