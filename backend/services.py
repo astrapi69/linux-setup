@@ -271,9 +271,8 @@ def run_provision(mode: str, profile: str = "", quick: bool=False, extra_env=Non
     if mode != "fix" and profile:
         check_profile_name(profile)
     _ensure_dirs()
-    report_md = _report_path()
 
-    script = pathlib.Path(__file__).resolve().parents[1] / "scripts" / "provision-security.sh"
+    script =pathlib.Path(__file__).resolve().parents[1] / "scripts" / "provision-security.sh"
     if not script.exists():
         return False, {"error": "provision-security.sh not found", "script": str(script)}
 
