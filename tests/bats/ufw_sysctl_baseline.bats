@@ -59,7 +59,9 @@ EOF
   chmod +x "$STUB/tee"
   printf '#!/usr/bin/env bash\nexec "$@"\n' > "$STUB/sudo"
   chmod +x "$STUB/sudo"
-  printf '#!/usr/bin/env bash\necho "sshd $*" >> "%s"\nexit 0\n' "$CALLS" > "$STUB/sshd"
+  # sshd -T prints a configuration that names no port, so the rule for SSH
+  # can be added and UFW is enabled.
+  printf '#!/usr/bin/env bash\necho "sshd $*" >> "%s"\nif [ "$1" = -T ]; then echo "permitrootlogin no"; fi\nexit 0\n' "$CALLS" > "$STUB/sshd"
   chmod +x "$STUB/sshd"
 
   # ufw: "--force enable" makes it active and keeps the file as UFW would

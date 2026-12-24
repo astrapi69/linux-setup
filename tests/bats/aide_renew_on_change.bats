@@ -24,10 +24,14 @@ setup() {
   LOCK="$STUB/aide.lock"
   HOLDER=""
   local cmd
-  for cmd in apt-get ufw systemctl rkhunter chkrootkit lynis sshd curl gpg; do
+  for cmd in apt-get ufw systemctl rkhunter chkrootkit lynis curl gpg; do
     printf '#!/usr/bin/env bash\necho "%s $*" >> "%s"\nexit 0\n' "$cmd" "$CALLS" > "$STUB/$cmd"
     chmod +x "$STUB/$cmd"
   done
+  # sshd -T prints a configuration that names no port, so the rule for SSH
+  # is the OpenSSH profile and harden goes through the firewall step.
+  printf '#!/usr/bin/env bash\necho "sshd $*" >> "%s"\nif [ "$1" = -T ]; then echo "permitrootlogin no"; fi\nexit 0\n' "$CALLS" > "$STUB/sshd"
+  chmod +x "$STUB/sshd"
   # apt changes the package database when $STUB/change-package exists, and
   # sysctl a watched file when $STUB/change-watched exists: a change of
   # this run.

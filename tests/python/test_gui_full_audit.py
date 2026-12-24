@@ -19,6 +19,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from dbus_next import MessageFlag
 
 from backend import auth
 from backend import services as backend
@@ -232,9 +233,13 @@ def test_the_quick_flag_reaches_the_script(quick, monkeypatch, tmp_path):
     svc = linux_setupd.LinuxSetupService(bus=None)
 
     class Iface:
-        """Stands in for the dbus-next proxy: hands the arguments to the daemon."""
+        """Stands in for the dbus-next proxy: hands the arguments to the daemon.
 
-        async def call_audit(self, profile, quick_flag):
+        Its signature is the proxy's (dbus_next/aio/proxy_object.py,
+        method_fn(*args, flags=MessageFlag.NONE)).
+        """
+
+        async def call_audit(self, profile, quick_flag, flags=MessageFlag.NONE):
             return await svc.Audit.__wrapped__(svc, profile, quick_flag)
 
     client = BackendClient()

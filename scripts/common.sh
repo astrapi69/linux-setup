@@ -506,3 +506,112 @@ write_defaults_file() {
   rm -f -- "$tmp"
   return "$rc"
 }
+
+# ufw writes these itself (ufw/backend.py, backend_iptables.py), so what a
+# step that runs ufw changes in them cannot be compared beforehand. Before
+# the step, backup_config_ufw_files backs up each of them that is there and
+# keeps the backups' paths in UFW_BACKUPS (empty for a missing file); after
+# it, backup_drop_unchanged_ufw_files removes the backups of the files the
+# step left as they were. harden's firewall step, the fix firewall.disabled,
+# install-ufw.sh and install-firewall.sh run ufw between the two. Both work
+# as root and, through sudo, as a normal user (the installers call sudo
+# themselves): a normal user hands the step to a root shell that sources
+# this file again, as backup_config_if_changed does, since ufw keeps its
+# rules files readable by root only.
+UFW_FILES=(/etc/ufw/ufw.conf /etc/default/ufw /etc/ufw/user.rules /etc/ufw/user6.rules)
+UFW_BACKUPS=()
+backup_config_ufw_files() {
+  local f
+  UFW_BACKUPS=()
+  if [[ ${EUID:-$(id -u)} -ne 0 ]]; then
+    local envarg=() out
+    [[ -z "${LS_BACKUP_DIR:-}" ]] || envarg=(LS_BACKUP_DIR="$LS_BACKUP_DIR")
+    # One line per file, each after a "+", so that the empty path of a
+    # missing file is a line too.
+    out="$(sudo env "${envarg[@]+"${envarg[@]}"}" \
+      bash -c 'source "$1" && backup_config_ufw_files && printf "+%s\n" "${UFW_BACKUPS[@]}"' _ "${BASH_SOURCE[0]}")" || return 1
+    while IFS= read -r f; do
+      UFW_BACKUPS+=("${f#+}")
+    done <<< "$out"
+    return 0
+  fi
+  for f in "${UFW_FILES[@]}"; do
+    UFW_BACKUPS+=("$(backup_config "$f")") || return 1
+  done
+}
+
+backup_drop_unchanged_ufw_files() {
+  if [[ ${EUID:-$(id -u)} -ne 0 ]]; then
+    sudo bash -c 'source "$1" && shift && UFW_BACKUPS=("$@") && backup_drop_unchanged_ufw_files' \
+      _ "${BASH_SOURCE[0]}" "${UFW_BACKUPS[@]+"${UFW_BACKUPS[@]}"}"
+    return
+  fi
+  local i
+  for i in "${!UFW_FILES[@]}"; do
+    backup_drop_unchanged "${UFW_BACKUPS[$i]:-}" "${UFW_FILES[$i]}"
+  done
+}
+
+# sshd_effective_config: read the SSH server's effective configuration into
+# SSHD_CONFIG, one lowercase keyword and its value per line (sshd(8)), and
+# succeed only when sshd printed one. Every caller reads it here.
+#
+# sshd -T first. It prints the configuration only after the checks sshd
+# runs before it starts, among them that the privilege separation directory
+# exists (sshd.c, OpenSSH 9.6p1, lines 1981-2001); the SSH service creates
+# that directory when it starts, so where the service has not run yet,
+# sshd -T prints nothing. Then sshd -G: it prints the same configuration
+# through the same function before those checks and before it loads the
+# host keys (lines 1815-1816 and 1522-1535), and it needs no root. -G came
+# with OpenSSH 9.3 (release notes of 9.3); an older sshd, such as 8.9 of
+# Ubuntu 22.04, rejects it and prints nothing on standard output.
+#
+# SSHD_CONFIG_FROM names the command that printed the configuration.
+# SSHD_CONFIG_ERROR holds the first line sshd -T wrote to standard error
+# when it printed nothing, from a second run of it that keeps only that
+# stream, so that nothing is written to a file. The function changes
+# nothing on the system: the audit and plan stay read-only.
+SSHD_CONFIG=""
+SSHD_CONFIG_FROM=""
+SSHD_CONFIG_ERROR=""
+sshd_effective_config() {
+  SSHD_CONFIG=""
+  SSHD_CONFIG_FROM=""
+  SSHD_CONFIG_ERROR=""
+  SSHD_CONFIG="$(sshd -T 2>/dev/null)" || SSHD_CONFIG=""
+  if [[ -n "$SSHD_CONFIG" ]]; then
+    SSHD_CONFIG_FROM="sshd -T"
+    return 0
+  fi
+  SSHD_CONFIG_ERROR="$(sshd -T 2>&1 >/dev/null)" || true
+  SSHD_CONFIG_ERROR="${SSHD_CONFIG_ERROR%%$'\n'*}"
+  SSHD_CONFIG="$(sshd -G 2>/dev/null)" || SSHD_CONFIG=""
+  if [[ -n "$SSHD_CONFIG" ]]; then
+    SSHD_CONFIG_FROM="sshd -G"
+    return 0
+  fi
+  return 1
+}
+
+# ensure_sshd_runtime_dir: create the privilege separation directory that
+# sshd -t and sshd -T need before they accept the configuration, as the
+# distribution does when the SSH service starts: owner root, mode 0755
+# (RuntimeDirectory=sshd and RuntimeDirectoryMode=0755 in ssh.service, and
+# check_privsep_dir in /etc/init.d/ssh, of openssh-server). So a validation
+# judges the configuration, not whether the service runs. For the modes
+# that change the system (harden and the fixes), as root. Whatever is at
+# the path already stays as it is, and the directory is never removed: a
+# running sshd needs it for every new connection. Nothing to do without an
+# SSH server. LS_SSHD_RUNTIME_DIR is the test seam for the path; sshd itself
+# always checks /run/sshd.
+ensure_sshd_runtime_dir() {
+  local dir="${LS_SSHD_RUNTIME_DIR:-/run/sshd}"
+  command -v sshd >/dev/null 2>&1 || return 0
+  [[ ! -e "$dir" && ! -L "$dir" ]] || return 0
+  if install -d -m 0755 -o root -g root "$dir"; then
+    log "Created $dir (owner root, mode 0755), which sshd needs to check its configuration; the SSH service creates it when it starts"
+  else
+    warn "Could not create $dir; sshd cannot check its configuration without it"
+  fi
+  return 0
+}
