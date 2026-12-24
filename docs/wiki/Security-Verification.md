@@ -131,6 +131,18 @@ echo '#!/bin/bash' > /tmp/test.sh && chmod +x /tmp/test.sh
 journalctl -u falco-modern-bpf.service -S -5m --no-pager | grep "Executable-looking file" || true
 ```
 
+**Read the alerts:**
+
+The verification reads the alerts of priority warning and above that Falco
+wrote to the journal of its running unit since the run before, and reports
+them as one finding, `falco.alerts` (see
+[Audit & Reporting](Audit-&-Reporting.md#falco-alerts)). Its solution is the
+command that lists them, for example:
+
+```bash
+sudo journalctl --unit=falco-modern-bpf.service --since="2026-12-23 06:50:00 UTC" --priority=warning
+```
+
 ---
 
 ## 📊 Run a Security Report Manually
@@ -239,8 +251,11 @@ bash scripts/install-security.sh
 - Packages and key binaries (apt/pacman)
 - Services: falco units, auditd, fail2ban, security-check.timer
 - Falco local rules validation (`falco --validate`)
+- **Falco alerts** of priority warning and above since the run before, from
+  the journal of the running Falco unit (→ one `falco.alerts` finding: high
+  when one is critical or above, otherwise medium)
 - **sysctl baseline** vs `sysctl-hardening.conf` (deviations → `sysctl.*` findings)
-- **SSH effective config** via `sshd -T` (deviations → `ssh.*` findings)
+- **SSH effective config** via `sshd -T` (deviations → `ssh.*` findings; keyboard-interactive login together with PAM → `ssh.kbd_interactive_with_pam`, see SSH baseline in the [Hardening Guide](Hardening-Guide.md))
 - **Automatic updates** via `apt-config` (`updates.*` findings)
 - **AppArmor** via `aa-status` (disabled → high, complain-mode → medium)
 - **USBGuard** (optional): installed-but-not-running → finding
