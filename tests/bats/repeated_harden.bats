@@ -117,10 +117,28 @@ EOF
   # A tree left by another test file would hide what the first harden of a
   # test installs.
   sudo rm -rf "$LS_BASE"
+  # The weekly schedule writes its override where systemd reads it; what
+  # was there is put back after the test. security.env goes into the temp
+  # directory (LS_SECURITY_ENV).
+  OVERRIDE=/etc/systemd/system/security-check.timer.d/override.conf
+  OVERRIDE_DIR_NEW=""
+  sudo test -d "${OVERRIDE%/*}" || OVERRIDE_DIR_NEW=yes
+  if sudo test -f "$OVERRIDE"; then
+    sudo cp -a "$OVERRIDE" "$STUB/override.saved"
+  fi
+  SEC_ENV="$STUB/linux-setup/security.env"
 }
 
 teardown() {
   [ -n "${STUB:-}" ] || return 0
+  if [ -f "$STUB/override.saved" ]; then
+    sudo cp -a "$STUB/override.saved" "$OVERRIDE"
+  else
+    sudo rm -f "$OVERRIDE"
+  fi
+  if [ -n "$OVERRIDE_DIR_NEW" ]; then
+    sudo rmdir "${OVERRIDE%/*}" 2>/dev/null || true
+  fi
   sudo rm -f /usr/share/polkit-1/actions/org.astrapi.linux-setup.policy
   sudo rm -f /etc/dbus-1/system.d/org.astrapi.LinuxSetup1.conf
   sudo rm -f /etc/systemd/system/linux-setupd.service
@@ -133,7 +151,7 @@ teardown() {
 # none is given).
 run_harden() {
   run sudo env PATH="$STUB:$PATH" LS_BACKUP_DIR="$BACKUPS" \
-    LS_SETTINGS_FILE="$STUB/settings.json" LS_UFW_CONF="$STUB/ufw.conf" \
+    LS_SETTINGS_FILE="$STUB/settings.json" LS_SECURITY_ENV="$SEC_ENV" LS_UFW_CONF="$STUB/ufw.conf" \
     LS_VERIFY_BASELINE="$STUB/verify-baseline.sh" LS_VERIFY_PROCESSES="$STUB/verify-processes.sh" \
     bash "${1:-$REPO_ROOT}/scripts/provision-security.sh" harden
   if [ "$status" -ne 0 ]; then
@@ -327,4 +345,44 @@ ufw_as_hardened() {
   [ "$(calls '^ufw --force enable$')" -eq 1 ]
   [ "$(calls '^ufw default deny incoming$')" -eq 1 ]
   [ "$(calls '^ufw default ')" -eq 1 ]
+}
+
+# --- System settings that are set: the timer override and security.env
+
+# Inode, modification and status change time of <path>.
+stamp() {
+  sudo stat -c '%i %y %z' "$1"
+}
+
+@test "PIN: a second harden with the weekly schedule and a mail recipient writes the timer override and security.env again, without a backup" {
+  printf '{"timer.schedule": "weekly-sun-03:00", "mail.recipient": "admin@example.org"}\n' > "$STUB/settings.json"
+  run_harden
+  sudo grep -qxF 'OnCalendar=Sun *-*-* 03:00:00' "$OVERRIDE"
+  sudo grep -qF 'admin@example.org' "$SEC_ENV"
+  local override_before env_before backups_before
+  override_before="$(stamp "$OVERRIDE")"
+  env_before="$(stamp "$SEC_ENV")"
+  backups_before="$(sudo find "$BACKUPS" -type f | wc -l)"
+  sleep 1
+  run_harden
+  [ "$(stamp "$OVERRIDE")" != "$override_before" ]
+  [ "$(stamp "$SEC_ENV")" != "$env_before" ]
+  [ "$(sudo find "$BACKUPS" -type f | wc -l)" -eq "$backups_before" ]
+}
+
+@test "a harden with the weekly schedule writes an override of other content and security.env without the address, after a backup each" {
+  printf '{"timer.schedule": "weekly-sun-03:00", "mail.recipient": "admin@example.org"}\n' > "$STUB/settings.json"
+  run_harden
+  printf '[Timer]\nOnCalendar=daily\n' | sudo tee "$OVERRIDE" > /dev/null
+  printf 'CHKROOTKIT_MAIL_TO=""\n' | sudo tee "$SEC_ENV" > /dev/null
+  local override_backups env_backups
+  override_backups="$(backup_count override.conf)"
+  env_backups="$(backup_count security.env)"
+  : > "$CALLS"
+  run_harden
+  sudo grep -qxF 'OnCalendar=Sun *-*-* 03:00:00' "$OVERRIDE"
+  sudo grep -qF 'admin@example.org' "$SEC_ENV"
+  [ "$(backup_count override.conf)" -eq $((override_backups + 1)) ]
+  [ "$(backup_count security.env)" -eq $((env_backups + 1)) ]
+  [ "$(calls '^systemctl try-restart security-check\.timer$')" -eq 1 ]
 }
