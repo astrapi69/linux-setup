@@ -6,6 +6,18 @@ previous document or the new one, never a part of one, and a process that
 has the previous one open keeps reading it. A write that fails leaves the
 previous document as it was and no new file behind.
 
+The new file is flushed and synced (os.fsync) before the rename, and the
+directory is synced after it: fsync(2) says that an fsync() of a file
+"does not necessarily ensure that the entry in the directory containing
+the file has also reached disk. For that an explicit fsync() on a file
+descriptor for the directory is also needed." So when write_whole returns,
+the data of the new document and its name in the directory have been
+synced to the disk; until then a crash can leave the previous document in
+place. A platform that cannot open a directory (no os.O_DIRECTORY, as on
+Windows) syncs the file only. An error of the directory's fsync is raised
+although the new document is already in place: a reader finds it, but it
+may not survive a crash, and the caller reports it as any other error.
+
 The new file is created as open() created the document before (mode "x":
 O_CREAT and O_EXCL, 0666 less the umask): the GUI reads
 REPORT_DIR/latest.md as the user (issue #130). A system file that a
@@ -44,6 +56,21 @@ def write_whole(path, text, keep_owner_and_mode=False):
         except OSError:
             pass
         raise
+    _sync_directory(directory)
+
+
+def _sync_directory(directory):
+    """fsync the directory, so that the name a rename gave a file in it is
+    on disk. Skipped where a directory cannot be opened (no os.O_DIRECTORY);
+    an error of the open or of the fsync is raised."""
+    flag = getattr(os, "O_DIRECTORY", None)
+    if flag is None:
+        return
+    fd = os.open(directory or os.curdir, os.O_RDONLY | flag)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
 
 
 def _take_owner_and_mode(fd, path):
