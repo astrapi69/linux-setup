@@ -27,9 +27,20 @@ jobs:
           mapfile -t scripts < <(git ls-files '*.sh')
           for s in "${scripts[@]}"; do bash -n "$s"; done
 
-  bats:
-    name: bats smoke tests
+  # The bats suite takes about a quarter of an hour on one runner, and its
+  # root tests change the system they run on, so they cannot run side by
+  # side on one machine. It runs in parts instead, each on a runner of its
+  # own. The matrix only numbers the parts for their names: which files a
+  # part runs follows from its index and the number of jobs, so every file
+  # has a job whatever the list below holds.
+  bats-parts:
+    name: bats part ${{ matrix.part }} of ${{ strategy.job-total }}
     runs-on: ubuntu-latest
+    strategy:
+      # Every part reports: one red part does not cancel what the others find.
+      fail-fast: false
+      matrix:
+        part: [1, 2, 3, 4]
     steps:
       - uses: actions/checkout@v4
         with:
@@ -43,36 +54,43 @@ jobs:
         id: select
         env:
           EVENT_NAME: ${{ github.event_name }}
+          PART_INDEX: ${{ strategy.job-index }}
+          PARTS: ${{ strategy.job-total }}
         run: |
           # A pull request that changes only Markdown files runs the bats
           # files that read documentation. Every other pull request, every
           # push to develop or main and every run started by hand runs them
           # all, so the whole suite still runs on the merged result.
           if [ "$EVENT_NAME" = "pull_request" ]; then
-            bash tests/select-bats-files.sh HEAD^1 HEAD > "$RUNNER_TEMP/bats-files"
+            bash tests/select-bats-files.sh HEAD^1 HEAD > "$RUNNER_TEMP/bats-selection"
           else
-            bash tests/select-bats-files.sh > "$RUNNER_TEMP/bats-files"
+            bash tests/select-bats-files.sh > "$RUNNER_TEMP/bats-selection"
           fi
-          cat "$RUNNER_TEMP/bats-files"
-          if [ "$(cat "$RUNNER_TEMP/bats-files")" = "tests/bats" ]; then
+          cat "$RUNNER_TEMP/bats-selection"
+          if [ "$(cat "$RUNNER_TEMP/bats-selection")" = "tests/bats" ]; then
             echo "whole-suite=true" >> "$GITHUB_OUTPUT"
           fi
+          # This job's share of them.
+          bash tests/split-bats-files.sh "$((PART_INDEX + 1))" "$PARTS" \
+            < "$RUNNER_TEMP/bats-selection" > "$RUNNER_TEMP/bats-files"
+          cat "$RUNNER_TEMP/bats-files"
       - name: Run bats
         run: |
           mapfile -t files < "$RUNNER_TEMP/bats-files"
           if [ "${#files[@]}" -eq 0 ]; then
-            echo "No bats file reads documentation: nothing to run."
+            echo "No bats file for this part: nothing to run."
             exit 0
           fi
           bats "${files[@]}"
       - name: Check the AIDE configuration with aide itself
-        if: steps.select.outputs.whole-suite == 'true'
+        # Once per run of the whole suite: in the first part, after its files.
+        if: strategy.job-index == 0 && steps.select.outputs.whole-suite == 'true'
         run: |
           # One case needs the real aide and is skipped in the suite above,
-          # where aide is not installed. It is installed only here, after the
-          # suite: the root tests run harden with a stand-in apt, and with a
-          # real aide in PATH each of those runs would go on to initialise an
-          # AIDE database, a scan of the runner's file system
+          # where aide is not installed. It is installed only here, after
+          # this part's files: the root tests run harden with a stand-in apt,
+          # and with a real aide in PATH each of those runs would go on to
+          # initialise an AIDE database, a scan of the runner's file system
           # (scripts/install-aide.sh). Without the recommended packages, so
           # that no mail server comes with it.
           sudo apt-get install -y --no-install-recommends aide
@@ -87,6 +105,23 @@ jobs:
             echo "A case of aide019_compat.bats was skipped although aide is installed."
             exit 1
           fi
+
+  # The branch protection of develop and main requires the check of this
+  # name. It answers for all parts: it runs whatever became of them, and it
+  # is green only when every part succeeded. A part that failed, was
+  # cancelled or was skipped makes it red.
+  bats:
+    name: bats smoke tests
+    needs: bats-parts
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - name: Every part of the bats suite succeeded
+        env:
+          PARTS_RESULT: ${{ needs.bats-parts.result }}
+        run: |
+          echo "bats parts: $PARTS_RESULT"
+          [ "$PARTS_RESULT" = "success" ]
 
   python:
     name: python tests

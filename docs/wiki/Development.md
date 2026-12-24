@@ -55,6 +55,16 @@ the CI workflow run it; do not set `GITHUB_ACTIONS` by hand on a machine you
 use. A new bats test that needs `sudo`, runs a repository script as root or
 writes outside its own temporary directory must start with the same guard line.
 
+In CI the bats suite runs in four parts, each on a runner of its own (the
+jobs `bats part 1 of 4` to `bats part 4 of 4`): the root tests change the
+system they run on, so they cannot run side by side on one machine.
+`tests/split-bats-files.sh` deals the files to the parts, largest file first,
+so every file is in exactly one part and the parts are about even; a new bats
+file needs no entry anywhere. The check `bats smoke tests`, which the branch
+protection requires, is green only when every part succeeded. Because the
+parts run on separate machines, a bats file must not rely on what another
+file left behind.
+
 A pull request that changes only Markdown files (`*.md`) does not wait for the
 root tests: its bats job runs only the bats files that read documentation,
 which are the ones that name `docs/` or the path of a Markdown file
@@ -66,12 +76,13 @@ below `docs/`.
 
 One case needs the real `aide`: the configuration check in
 `tests/bats/aide019_compat.bats`, which is skipped where `aide` is missing.
-When the whole suite runs, CI installs `aide` after it and runs that file
-once more, and fails if a case still skips. `aide` is not installed before
-the suite: the root tests run harden with a stand-in `apt`, and with a real
-`aide` in `PATH` each of those runs would go on to initialise an AIDE
-database. The Falco rules check (`tests/bats/falco_rules_valid.bats`) stays
-skipped in CI; Falco is not installed there.
+When the whole suite runs, the first of the four parts installs `aide` after
+its own files and runs that file once more, and fails if a case still skips.
+`aide` is not installed before them: the root tests run harden with a
+stand-in `apt`, and with a real `aide` in `PATH` each of those runs would go
+on to initialise an AIDE database. The Falco rules check
+(`tests/bats/falco_rules_valid.bats`) stays skipped in CI; Falco is not
+installed there.
 
 ## GUI development
 
