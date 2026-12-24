@@ -261,7 +261,7 @@ def _backed_up_files():
 
 
 def list_backups():
-    """List config backups (issue #78, decision E5).
+    """List config backups (issue #78).
 
     "backups": the names rollback.sh --list prints; a line that is no
     backup name, such as the script's message when there is no backup

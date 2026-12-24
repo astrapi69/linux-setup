@@ -1,4 +1,4 @@
-"""The restore target of each backup, as the GUI gets it (decision E5).
+"""The restore target of each backup, as the GUI gets it.
 
 list_backups (the daemon's ListBackups) runs rollback.sh --list and returns
 its backup names as "backups" and, as "targets", for each backup of a file

@@ -1,4 +1,4 @@
-"""What the backup browser lists and restores (issues #78, #128; decision E5).
+"""What the backup browser lists and restores (issues #78, #128).
 
 Qt-free, so that it is testable without PySide6. The daemon's ListBackups
 document names the backups ("backups") and, for each backup of a file that
