@@ -17,12 +17,15 @@ setup() {
   OUT="$STUB/report.json"
   : > "$STUB/sysctl-baseline.conf"
   local cmd
-  # Every unit is installed and running, every package installed, no SSH
-  # server configuration, no sysctl key to compare.
-  for cmd in systemctl sshd sysctl apt-get; do
+  # Every unit is installed and running, every package installed, an SSH
+  # server whose configuration meets the baseline, no sysctl key to
+  # compare.
+  for cmd in systemctl sysctl apt-get; do
     printf '#!/usr/bin/env bash\nexit 0\n' > "$STUB/$cmd"
     chmod +x "$STUB/$cmd"
   done
+  printf '#!/usr/bin/env bash\nprintf "permitrootlogin no\\npasswordauthentication no\\nmaxauthtries 3\\nx11forwarding no\\n"\n' > "$STUB/sshd"
+  chmod +x "$STUB/sshd"
   cat > "$STUB/dpkg" <<'EOF'
 #!/usr/bin/env bash
 if [ "$1" = "-s" ]; then

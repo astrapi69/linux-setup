@@ -22,8 +22,8 @@ NON_EMPTY_FINDING_FIELDS = ("id", "source")
 
 # Fields some producers add: detail and solution (Lynis, the AIDE and
 # OpenSCAP checks, the Falco alerts of verify-security-json.sh), detail (the
-# baseline check's ssh.kbd_interactive_with_pam), pid, comm and exe (the
-# process check).
+# baseline check's ssh.kbd_interactive_with_pam and ssh.config_unreadable),
+# pid, comm and exe (the process check).
 OPTIONAL_FINDING_FIELDS = {
     "detail": str,
     "solution": str,

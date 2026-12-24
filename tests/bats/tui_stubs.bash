@@ -117,6 +117,32 @@ tui_teardown() {
   rm -rf "$STUB"
 }
 
+# tui_cli_stand_in: replace the CLI in the copy (backend/linux_setup_cli.py)
+# with a stand-in, for the commands that need root (latest, fix). It logs
+# its arguments as "cli [arg]...", prints what $STUB/cli/<command>.out and
+# .err hold and exits with .rc (0 without). The rest of the backend stays
+# the real one.
+tui_cli_stand_in() {
+  mkdir -p "$STUB/cli"
+  cat > "$TREE/backend/linux_setup_cli.py" <<'EOF'
+import os
+import sys
+
+with open(os.environ["STUB_CALLS"], "a", encoding="utf-8") as log:
+    log.write("cli" + "".join(f" [{a}]" for a in sys.argv[1:]) + "\n")
+base = os.path.join(os.environ["STUB"], "cli", sys.argv[1] if len(sys.argv) > 1 else "")
+for suffix, stream in ((".out", sys.stdout), (".err", sys.stderr)):
+    if os.path.exists(base + suffix):
+        with open(base + suffix, encoding="utf-8") as f:
+            stream.write(f.read())
+rc = 0
+if os.path.exists(base + ".rc"):
+    with open(base + ".rc", encoding="utf-8") as f:
+        rc = int(f.read())
+sys.exit(rc)
+EOF
+}
+
 # run_tui <answer>...: start the TUI copy; the answers go, in order, to the
 # menus, input boxes and yes/no boxes it shows. At the next menu without an
 # answer the TUI ends, as on Cancel.
