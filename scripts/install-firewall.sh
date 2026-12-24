@@ -1,6 +1,10 @@
 #!/usr/bin/env bash
 # scripts/install-firewall.sh
-# Installs and configures UFW and Fail2ban.
+# Installs UFW and Fail2ban, sets UFW's default policies (deny incoming,
+# allow outgoing), allows 22/tcp and enables both. The Fail2ban jail of
+# linux-setup is harden's (provision-security.sh), installed as
+# /etc/fail2ban/jail.d/linux-setup.local; this installer installs no jail
+# file of its own beside it.
 
 set -euo pipefail
 
@@ -18,16 +22,8 @@ sudo ufw default allow outgoing
 sudo ufw allow 22/tcp comment 'Allow SSH' || true
 sudo ufw --force enable
 
-# Configure Fail2ban
-log "Configuring Fail2ban..."
+# Enable Fail2ban
+log "Enabling Fail2ban..."
 sudo systemctl enable --now fail2ban 2>/dev/null || true
-
-# Copy custom jail configuration if it exists
-if [ -f "$DIR/../security/config/fail2ban/jail.local" ]; then
-    sudo mkdir -p /etc/fail2ban/jail.d
-    sudo cp "$DIR/../security/config/fail2ban/jail.local" /etc/fail2ban/jail.d/
-    sudo systemctl restart fail2ban 2>/dev/null || true
-    log "✅ Custom Fail2ban configuration deployed."
-fi
 
 log "✅ Firewall (UFW) and Fail2ban installed and configured."
