@@ -10,6 +10,13 @@ from backend import linux_setupd
 from backend.storage import settings
 
 
+@pytest.fixture(autouse=True)
+def backup_dir(tmp_path, monkeypatch):
+    # A setting may back up the file it rewrites: never into the system's
+    # backup directory from a test.
+    monkeypatch.setenv("LS_BACKUP_DIR", str(tmp_path / "backups"))
+
+
 def test_updates_auto_writes_periodic_config(tmp_path, monkeypatch):
     target = tmp_path / "20auto-upgrades"
     monkeypatch.setenv("LS_APT_PERIODIC_FILE", str(target))
@@ -36,7 +43,13 @@ def test_mail_recipient_replaces_and_appends(tmp_path, monkeypatch):
 def test_timer_schedule_writes_and_removes_override(tmp_path, monkeypatch):
     override_dir = tmp_path / "security-check.timer.d"
     monkeypatch.setenv("LS_TIMER_OVERRIDE_DIR", str(override_dir))
-    monkeypatch.setattr(backend.subprocess, "run", lambda *a, **k: None)
+    # A systemctl that does nothing, so that no unit of the test machine is
+    # reloaded; every other command runs.
+    stub = tmp_path / "bin"
+    stub.mkdir()
+    (stub / "systemctl").write_text("#!/usr/bin/env bash\nexit 0\n", encoding="utf-8")
+    (stub / "systemctl").chmod(0o755)
+    monkeypatch.setenv("PATH", f"{stub}:{os.environ['PATH']}")
     backend.apply_system_setting("timer.schedule", "weekly-sun-03:00")
     override = override_dir / "override.conf"
     assert override.exists()

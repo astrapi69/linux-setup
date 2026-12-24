@@ -86,7 +86,8 @@ Opens the backup browser:
 1. Lists backups **with their full path** in `/var/backups/linux-setup/`.
    Backups are created **automatically** before harden, the SSH fix, the
    firewall fix, `install-aide.sh`, `install-auditd.sh`, `install-falco.sh`,
-   `install-firewall.sh` or `install-ufw.sh` changes one of the files listed in
+   `install-firewall.sh`, `install-ufw.sh` or a change of a System setting
+   changes one of the files listed in
    [Rollback & Recovery](Rollback-&-Recovery.md); you never need to
    create them yourself. With no backup yet, the browser names harden,
    each fix that makes a backup and each of these installers.
@@ -171,6 +172,14 @@ require explicit confirmation, then polkit (`SetSettings`), and are
 | Mail recipient | empty or one e-mail address | empty | `CHKROOTKIT_MAIL_TO` in `/etc/linux-setup/security.env`, read only by `etc/cron.daily/chkrootkit.sh`, which linux-setup does not install |
 | Process allowlist | list of paths/comms | [] | merged into verify-processes.sh allowlist; a comm holds only for the executable of that file name in a root-only directory |
 | Expected listeners | list of comms | [] | merged into the expected listener set; holds only for the executable of that file name in a root-only directory |
+
+Before a change rewrites `20auto-upgrades`, the timer override or
+`security.env`, or removes the timer override, the daemon copies the file
+to `/var/backups/linux-setup/` when it is there and its content changes, as
+`harden` does, and then puts the new file in place whole, with the owner
+and mode the file had. The Backups button restores such a copy; the stored
+setting stays as it is, see
+[A restored settings file and the stored setting](Rollback-&-Recovery.md#a-restored-settings-file-and-the-stored-setting).
 
 The mail recipient is empty (no mail) or one e-mail address: ASCII letters,
 digits, `.`, `_`, `+` and `-` before exactly one `@` (the first a letter or
