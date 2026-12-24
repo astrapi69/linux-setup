@@ -255,6 +255,67 @@ ufw_sysctl_overrides() {
   ufw_sysctl_filter list
 }
 
+# The files of an earlier layout (EARLIER_LAYOUT_FILES, common.sh) that are
+# still there, one per line: a regular file or a link at one of those fixed
+# paths, nothing else.
+earlier_layout_present() {
+  local f
+  for f in "${EARLIER_LAYOUT_FILES[@]}"; do
+    if [[ -L "$f" || -f "$f" ]]; then
+      printf '%s\n' "$f"
+    fi
+  done
+}
+
+# remove_earlier_layout - stop and disable the units of an earlier layout,
+# back up and remove each of its files that is there, and reload systemd
+# once when a unit file went. Does nothing and says nothing when none is
+# there. A file it could not remove stays; record_earlier_layout reports it.
+remove_earlier_layout() {
+  local present f u removed_unit=false
+  present="$(earlier_layout_present)"
+  [[ -n "$present" ]] || return 0
+  log "Removing the units and launchers of an earlier layout"
+  for u in "${EARLIER_LAYOUT_UNITS[@]}"; do
+    if [[ -L "/etc/systemd/system/$u" || -f "/etc/systemd/system/$u" ]]; then
+      systemctl disable --now "$u" || warn "Could not stop and disable $u"
+    fi
+  done
+  while IFS= read -r f; do
+    if backup_config "$f" >/dev/null && rm -f -- "$f"; then
+      log "Removed $f (backed up)"
+      case "$f" in /etc/systemd/system/*) removed_unit=true ;; esac
+    else
+      warn "Could not back up and remove $f"
+    fi
+  done <<< "$present"
+  if [[ "$removed_unit" == "true" ]]; then
+    systemctl daemon-reload
+  fi
+}
+
+# record_earlier_layout - the findings about an earlier layout: its files
+# that are still there (an audit changes nothing; after harden, what it
+# could not remove) and its code tree, which only the user removes.
+record_earlier_layout() {
+  local present
+  present="$(earlier_layout_present | paste -sd' ' -)"
+  if [[ -n "$present" ]]; then
+    json_append "findings" "$(jq -n -c --arg files "$present" --arg backups "${LS_BACKUP_DIR:-/var/backups/linux-setup}" \
+      '{id: "setup.earlier_units_present",
+        title: ("Units and launchers of an earlier linux-setup layout are installed: " + $files),
+        severity: "high", status: "unfixed", source: "setup",
+        solution: ("Run harden: it stops and disables the earlier units, backs up each of these files to " + $backups + " and removes it.")}')"
+  fi
+  if [[ -e "$EARLIER_LAYOUT_TREE" || -L "$EARLIER_LAYOUT_TREE" ]]; then
+    json_append "findings" "$(jq -n -c --arg tree "$EARLIER_LAYOUT_TREE" \
+      '{id: "setup.earlier_tree_present",
+        title: ("The code of an earlier linux-setup layout is still in " + $tree),
+        severity: "medium", status: "unfixed", source: "setup",
+        solution: ("Nothing of linux-setup starts from " + $tree + " once harden has removed the units and launchers of the earlier layout. Review the directory and remove it yourself when nothing in it is needed any more.")}')"
+  fi
+}
+
 # --- plan mode (issue #86): read-only preview of what harden would do.
 # Emits a JSON action plan for the GUI/CLI consent flow; changes nothing.
 if [[ "$MODE" == "plan" ]]; then
@@ -330,6 +391,12 @@ if [[ "$MODE" == "plan" ]]; then
     fi
   done
   plan_add timer security-check.timer install-enable "daily 07:00, root-owned scripts"
+  while IFS= read -r f; do
+    case "$f" in
+      /etc/systemd/system/*) plan_add file "$f" remove "unit of an earlier layout: stopped, disabled, backed up, removed" ;;
+      *) plan_add file "$f" remove "launcher of an earlier layout: backed up, removed" ;;
+    esac
+  done < <(earlier_layout_present)
 
   # Read without root: a file this user cannot read plans as no change
   # instead of ending the plan (set -e), harden reads it as root.
@@ -868,6 +935,10 @@ EOF
   systemctl daemon-reload
   systemctl enable --now security-check.timer
 
+  # The units and launchers of an earlier layout (common.sh) go; the
+  # baseline below is taken after this.
+  remove_earlier_layout
+
   # --- services
   log "Enabling services"
   systemctl enable --now auditd fail2ban apparmor
@@ -929,6 +1000,11 @@ fi
 # --- Firewall state (read-only): an audit records it as harden does.
 if [[ "$MODE" == "audit" ]]; then
   record_ufw_state
+fi
+
+# --- Earlier layout: what an audit finds, and what harden left of it.
+if [[ "$MODE" == "audit" || "$MODE" == "harden" ]]; then
+  record_earlier_layout
 fi
 
 # --- Baseline check (read-only; audit and harden modes only)
