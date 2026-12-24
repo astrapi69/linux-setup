@@ -31,10 +31,12 @@ setup() {
 
   # The stand-in for the installer logs its name, its arguments and its
   # working directory, prints a line and a line on standard error, and
-  # exits with $STUB_EXIT.
+  # exits with $STUB_EXIT. Without arguments printf(1) would still print
+  # its format once, as " []", so the arguments are logged only when there
+  # are some.
   cat > "$TREE/scripts/install-security.sh" <<'EOF'
 #!/usr/bin/env bash
-{ printf 'install-security.sh'; printf ' [%s]' "$@"; printf ' in %s\n' "$PWD"; } >> "$STUB_CALLS"
+{ printf 'install-security.sh'; [ "$#" -eq 0 ] || printf ' [%s]' "$@"; printf ' in %s\n' "$PWD"; } >> "$STUB_CALLS"
 echo "stand-in: installing packages"
 echo "stand-in: a line on standard error" >&2
 exit "$STUB_EXIT"
