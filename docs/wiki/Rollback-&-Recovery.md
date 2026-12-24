@@ -129,7 +129,10 @@ copied, one line on stderr says why, and the command exits with 2.
 
 Restoring an `sshd_config` validates with `sshd -t` first: on failure the
 previous state is kept and the command exits non-zero; on success the SSH
-service is reloaded.
+unit the host has, `ssh.service` or `sshd.service`, is reloaded where it
+runs. Where neither runs, nothing is reloaded and sshd reads the restored
+file when it starts. A reload that fails makes the command exit 1 and
+say so on stderr; the restored file stays in place.
 
 A restore also applies the file it copied back, chosen by the target path:
 
@@ -138,7 +141,7 @@ A restore also applies the file it copied back, chosen by the target path:
 | `/etc/sysctl.d/99-linux-setup.conf` | `sysctl --system` |
 | `/etc/fail2ban/jail.d/linux-setup.local` | `fail2ban-client reload` |
 | `/etc/audit/rules.d/linux-setup.rules` | `augenrules --load` |
-| `/etc/ssh/sshd_config`, `/etc/ssh/sshd_config.d/00-linux-setup.conf` | `sshd -t`, then the SSH service is reloaded |
+| `/etc/ssh/sshd_config`, `/etc/ssh/sshd_config.d/00-linux-setup.conf` | `sshd -t`, then `systemctl reload` of `ssh.service` or `sshd.service`, whichever runs |
 | `/etc/systemd/system/security-check.timer.d/override.conf` | `systemctl daemon-reload`, then `systemctl try-restart security-check.timer`, as a change of the Timer schedule does |
 
 The command prints a line `Applied: ...` when it ran. If it fails, the

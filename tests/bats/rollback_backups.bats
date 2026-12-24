@@ -154,14 +154,15 @@ same_second() {
   [ "$output" = "current-good" ]
 }
 
-@test "rollback.sh reloads sshd after a successful sshd_config restore" {
+@test "rollback.sh reloads the SSH unit after a successful sshd_config restore" {
   mkdir -p "$BACKUPS" "$FIXTURE/etc/ssh"
   printf 'good\n' > "$BACKUPS/sshd_config_2026-01-01_000000"
   printf 'old\n' > "$FIXTURE/etc/ssh/sshd_config"
   run env PATH="$STUB:$PATH" LS_BACKUP_DIR="$BACKUPS" LS_RESTORE_ROOT="$FIXTURE" bash "$REPO_ROOT/scripts/rollback.sh" \
     --restore sshd_config_2026-01-01_000000 "$FIXTURE/etc/ssh/sshd_config"
   [ "$status" -eq 0 ]
-  grep -q "systemctl reload sshd" "$CALLS"
+  # The stub systemctl says every unit runs, so ssh.service is reloaded.
+  grep -qx "systemctl reload ssh.service" "$CALLS"
 }
 
 @test "provision SSH fix uses the backup helper" {

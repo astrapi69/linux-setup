@@ -60,8 +60,8 @@ restore() {
   local entry file apply name
   # <listed file>|<the calls of the apply step, each followed by a comma>
   for entry in \
-    "/etc/ssh/sshd_config|sshd -t,systemctl reload sshd," \
-    "/etc/ssh/sshd_config.d/00-linux-setup.conf|sshd -t,systemctl reload sshd," \
+    "/etc/ssh/sshd_config|sshd -t,systemctl is-active --quiet ssh.service,systemctl reload ssh.service," \
+    "/etc/ssh/sshd_config.d/00-linux-setup.conf|sshd -t,systemctl is-active --quiet ssh.service,systemctl reload ssh.service," \
     "/etc/sysctl.d/99-linux-setup.conf|sysctl --system," \
     "/etc/fail2ban/jail.d/linux-setup.local|fail2ban-client reload," \
     "/etc/audit/rules.d/linux-setup.rules|augenrules --load," \
@@ -108,7 +108,7 @@ restore() {
   for entry in \
     "20auto-upgrades_2026-01-01_000000.1|$AUTO|" \
     "20auto-upgrades_2026-01-01_000000.12|$AUTO|" \
-    "sshd_config_2026-01-01_000000.1|$SSHD|sshd -t,systemctl reload sshd,"; do
+    "sshd_config_2026-01-01_000000.1|$SSHD|sshd -t,systemctl is-active --quiet ssh.service,systemctl reload ssh.service,"; do
     IFS='|' read -r name target apply <<< "$entry"
     echo "case: $name"
     fresh

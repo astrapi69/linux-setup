@@ -332,6 +332,7 @@ echo
 echo "== Checking SSH baseline =="
 ssh_deviations=()
 ssh_kbd_interactive_with_pam=0
+ssh_unit=""
 if command -v sshd >/dev/null 2>&1; then
   SSHD_EFFECTIVE="$(sshd -T 2>/dev/null || true)"
   if [[ -n "$SSHD_EFFECTIVE" ]]; then
@@ -357,6 +358,9 @@ if command -v sshd >/dev/null 2>&1; then
     use_pam="$(printf '%s\n' "$SSHD_EFFECTIVE" | awk '$1 == "usepam" {print $2; exit}')"
     if [[ "$kbd_interactive" == "yes" && "$use_pam" == "yes" ]]; then
       ssh_kbd_interactive_with_pam=1
+      # The finding says how to reload sshd: with the SSH unit this host has
+      # (ssh_unit_name, common.sh), or in words where systemd has none.
+      ssh_unit="$(ssh_unit_name || true)"
       err "sshd kbdinteractiveauthentication=yes with usepam=yes: password login through PAM stays possible (set KbdInteractiveAuthentication no)"
     fi
   else
@@ -536,6 +540,7 @@ printf '%s' "$falco_rules_validation" > "$TMPDIR/falco_val.txt"
 printf '%s' "$aide_missing_db" > "$TMPDIR/aide_missing_db.txt"
 printf '%s' "$firewall_inactive" > "$TMPDIR/firewall_inactive.txt"
 printf '%s' "$ssh_kbd_interactive_with_pam" > "$TMPDIR/ssh_kbd_interactive_with_pam.txt"
+printf '%s' "$ssh_unit" > "$TMPDIR/ssh_unit.txt"
 printf '%s' "$AIDE_REPORT" > "$TMPDIR/aide_report_path.txt"
 printf '%s' "$COMPLIANCE_REPORT" > "$TMPDIR/compliance_report_path.txt"
 printf '%s' "$install_cmd"            > "$TMPDIR/install_cmd.txt"
@@ -726,6 +731,12 @@ def falco_alerts_findings():
 
 falco_alerts = falco_alerts_findings()
 
+# How to reload sshd: with the SSH unit systemd has loaded on this host,
+# ssh.service or sshd.service, and in words where it has neither.
+ssh_unit = read_str("ssh_unit.txt")
+ssh_reload = (f"sudo systemctl reload {ssh_unit}" if ssh_unit in ("ssh.service", "sshd.service")
+              else "reload sshd")
+
 doc = {
   "os":               read_str("distro.txt"),
   "package_manager":  read_str("pm.txt"),
@@ -782,7 +793,7 @@ doc = {
                  "Set KbdInteractiveAuthentication no in the sshd configuration: sshd takes "
                  "the first value it reads, and on Debian and Ubuntu the files in "
                  "/etc/ssh/sshd_config.d/ are read before /etc/ssh/sshd_config. Then run "
-                 "sudo sshd -t, reload sshd and confirm with sudo sshd -T. Ubuntu's shipped "
+                 f"sudo sshd -t, {ssh_reload} and confirm with sudo sshd -T. Ubuntu's shipped "
                  "/etc/ssh/sshd_config sets KbdInteractiveAuthentication no."),
       "severity": "medium",
       "status": "unfixed",

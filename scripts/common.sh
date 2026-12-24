@@ -308,6 +308,62 @@ backup_drop_unchanged() {
   fi
 }
 
+# The systemd unit that runs sshd has one of two names: ssh.service on
+# Debian and Ubuntu, sshd.service on Fedora, Arch and others. Debian's
+# ssh.service names sshd.service as an alias in its [Install] section, but
+# systemd creates an alias link only when the unit is enabled
+# (systemd.unit(5), Alias=), and Ubuntu starts sshd through ssh.socket by
+# default since 22.10, with ssh.service not enabled. The package itself
+# links sshd.service to ssh.service only from openssh 1:9.9p1-3ubuntu1
+# (its changelog). So the callers below ask for both names.
+
+# ssh_unit_name: print the SSH unit systemd has loaded on this host,
+# ssh.service or sshd.service, and fail when it has loaded neither
+# (systemctl show prints LoadState=not-found for a unit without a unit file).
+ssh_unit_name() {
+  local unit state
+  for unit in ssh.service sshd.service; do
+    state="$(systemctl show -p LoadState --value "$unit" 2>/dev/null)" || continue
+    if [[ "$state" == loaded ]]; then
+      printf '%s\n' "$unit"
+      return 0
+    fi
+  done
+  return 1
+}
+
+# reload_ssh_unit: make a running sshd read its configuration again, through
+# the SSH unit that runs it here, ssh.service or sshd.service, whichever is
+# active (systemctl is-active is true only for a unit that runs,
+# systemctl(1)); where sshd.service is an alias of ssh.service, the one
+# unit is reloaded once. The unit's reload sends sshd SIGHUP
+# (ExecReload= of ssh.service), on which sshd rereads its configuration
+# (sshd(8)); open sessions keep running.
+# Where neither unit runs, there is no sshd to tell and nothing is
+# reloaded: sshd reads its configuration when it starts (sshd(8)), and
+# with socket activation ssh.socket starts ssh.service at the next
+# connection, so that start reads the changed files.
+# It never starts, stops or restarts sshd. It fails with one line on stderr
+# when the reload of a running unit fails, and when systemctl is missing,
+# since then it cannot tell whether a reload was needed.
+reload_ssh_unit() {
+  local unit
+  if ! command -v systemctl >/dev/null 2>&1; then
+    printf 'systemctl not found: sshd was not reloaded; reload it by hand so that it reads the changed configuration\n' >&2
+    return 1
+  fi
+  for unit in ssh.service sshd.service; do
+    if systemctl is-active --quiet "$unit"; then
+      if systemctl reload "$unit"; then
+        return 0
+      fi
+      printf 'systemctl reload %s failed; reload it with sudo systemctl reload %s once the cause is fixed\n' "$unit" "$unit" >&2
+      return 1
+    fi
+  done
+  return 0
+}
+
 # write_defaults_file <repo> <log_dir> [<profile>]: write
 # /etc/default/linux-setup, the EnvironmentFile= of security-check.service,
 # root-owned with mode 0644, one KEY="value" line per key. The unit's

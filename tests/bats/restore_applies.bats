@@ -154,11 +154,13 @@ restore() {
   [ ! -s "$CALLS" ]
 }
 
-@test "an sshd_config restore still validates and reloads sshd and applies nothing else" {
+@test "an sshd_config restore still validates and reloads the SSH unit and applies nothing else" {
   restore sshd_config_2026-01-01_000000 "$FIXTURE/etc/ssh/sshd_config"
   [ "$status" -eq 0 ]
   run cat "$CALLS"
   [ "${lines[0]}" = "sshd -t [target=good]" ]
-  [ "${lines[1]}" = "systemctl reload sshd [target=good]" ]
-  [ "${#lines[@]}" -eq 2 ]
+  # The stub systemctl says every unit runs, so ssh.service is reloaded.
+  [ "${lines[1]}" = "systemctl is-active --quiet ssh.service [target=good]" ]
+  [ "${lines[2]}" = "systemctl reload ssh.service [target=good]" ]
+  [ "${#lines[@]}" -eq 3 ]
 }

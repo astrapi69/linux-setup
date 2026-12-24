@@ -1,14 +1,17 @@
 #!/usr/bin/env bats
-# PIN: how harden, the SSH fix and the rollback reload sshd before the
-# change: each calls systemctl reload sshd, by that name, whatever the SSH
-# unit of the host is called. harden goes on whatever systemctl answers and
-# records nothing about it; the fix and the rollback end with the exit code
-# of systemctl when it fails. The change turns these cases.
+# harden, the SSH fix and the rollback reload the SSH unit the host has:
+# ssh.service on Debian and Ubuntu, sshd.service on Fedora, Arch and
+# others, whichever of the two runs. Where neither runs they reload
+# nothing: sshd reads its configuration when it starts (sshd(8)). A reload
+# that fails is reported as each of them reports its other failures:
+# harden goes on and records a finding, the fix is not applied and puts
+# sshd_config back, the rollback exits 1 and leaves the restored file in
+# place. None of them starts, stops or restarts sshd.
 #
-# systemctl is the stand-in of ssh_reload_host.bash. The cases of the
-# rollback need no root. The cases of harden and of the fix run as root on
-# the disposable CI runner, as jail_reload.bats and ssh_fix_effective.bats
-# do, and are skipped everywhere else.
+# systemctl is the stand-in of ssh_reload_host.bash. The cases of
+# reload_ssh_unit and of the rollback need no root. The cases of harden and
+# of the fix run as root on the disposable CI runner, as jail_reload.bats
+# and ssh_fix_effective.bats do, and are skipped everywhere else.
 
 load ssh_reload_host
 
@@ -41,6 +44,80 @@ teardown() {
   fi
 }
 
+# --- reload_ssh_unit and ssh_unit_name (scripts/common.sh) -------------------
+
+# reload <kind>: reload_ssh_unit on a host of that kind (ssh_host).
+reload() {
+  ssh_host "$1"
+  # shellcheck source=../../scripts/common.sh
+  source "$REPO_ROOT/scripts/common.sh"
+  PATH="$STUB:$PATH" run reload_ssh_unit
+}
+
+@test "reload_ssh_unit reloads ssh.service where that unit runs sshd" {
+  reload ssh-runs
+  [ "$status" -eq 0 ]
+  [ "$(ssh_reloads "$CALLS")" = "systemctl reload ssh.service" ]
+  [ -z "$(ssh_unit_changes "$CALLS")" ]
+}
+
+@test "reload_ssh_unit reloads sshd.service where that unit runs sshd" {
+  reload sshd-runs
+  [ "$status" -eq 0 ]
+  [ "$(ssh_reloads "$CALLS")" = "systemctl reload sshd.service" ]
+  [ -z "$(ssh_unit_changes "$CALLS")" ]
+}
+
+@test "reload_ssh_unit reloads ssh.service once where sshd.service is its alias" {
+  reload ssh-alias-runs
+  [ "$status" -eq 0 ]
+  [ "$(ssh_reloads "$CALLS")" = "systemctl reload ssh.service" ]
+  [ -z "$(ssh_unit_changes "$CALLS")" ]
+}
+
+@test "reload_ssh_unit reloads nothing where sshd does not run" {
+  reload ssh-socket-only
+  [ "$status" -eq 0 ]
+  [ -z "$output" ]
+  [ -z "$(ssh_reloads "$CALLS")" ]
+  [ -z "$(ssh_unit_changes "$CALLS")" ]
+}
+
+@test "reload_ssh_unit fails with a line that names the unit when its reload fails" {
+  reload ssh-reload-fails
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"systemctl reload ssh.service failed; reload it with sudo systemctl reload ssh.service once the cause is fixed"* ]]
+  [ "$(ssh_reloads "$CALLS")" = "systemctl reload ssh.service" ]
+  [ -z "$(ssh_unit_changes "$CALLS")" ]
+}
+
+@test "reload_ssh_unit fails where systemctl is missing" {
+  mkdir "$STUB/empty"
+  run env PATH="$STUB/empty" /bin/bash -c 'source "$1" && reload_ssh_unit' _ "$REPO_ROOT/scripts/common.sh"
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"systemctl not found: sshd was not reloaded; reload it by hand so that it reads the changed configuration"* ]]
+}
+
+@test "ssh_unit_name names the SSH unit systemd has loaded" {
+  # shellcheck source=../../scripts/common.sh
+  source "$REPO_ROOT/scripts/common.sh"
+  local entry kind expected
+  for entry in ssh-runs:ssh.service ssh-alias-runs:ssh.service ssh-socket-only:ssh.service sshd-runs:sshd.service; do
+    kind="${entry%%:*}"
+    expected="${entry#*:}"
+    echo "case: $kind"
+    ssh_host "$kind"
+    PATH="$STUB:$PATH" run ssh_unit_name
+    [ "$status" -eq 0 ]
+    [ "$output" = "$expected" ]
+  done
+  # A host where systemd has loaded neither.
+  : > "$STUB/units.loaded"
+  PATH="$STUB:$PATH" run ssh_unit_name
+  [ "$status" -eq 1 ]
+  [ -z "$output" ]
+}
+
 # --- the rollback (scripts/rollback.sh) ---------------------------------------
 
 # restore_sshd <kind>: rollback.sh --restore of a backup of sshd_config on a
@@ -57,26 +134,38 @@ restore_sshd() {
     bash "$REPO_ROOT/scripts/rollback.sh" --restore sshd_config_2026-01-01_000000 "$TARGET"
 }
 
-@test "PIN: a restore of sshd_config reloads sshd by that name where sshd.service runs" {
+@test "a restore of sshd_config reloads ssh.service where that unit runs sshd" {
+  restore_sshd ssh-runs
+  [ "$status" -eq 0 ]
+  [ "$(cat "$TARGET")" = "from-backup" ]
+  [ "$(ssh_reloads "$CALLS")" = "systemctl reload ssh.service" ]
+  [ -z "$(ssh_unit_changes "$CALLS")" ]
+  [[ "$output" == *"Restored $STUB/backups/sshd_config_2026-01-01_000000 -> $TARGET"* ]]
+}
+
+@test "a restore of sshd_config reloads sshd.service where that unit runs sshd" {
   restore_sshd sshd-runs
   [ "$status" -eq 0 ]
   [ "$(cat "$TARGET")" = "from-backup" ]
-  [ "$(ssh_reloads "$CALLS")" = "systemctl reload sshd" ]
+  [ "$(ssh_reloads "$CALLS")" = "systemctl reload sshd.service" ]
+  [ -z "$(ssh_unit_changes "$CALLS")" ]
 }
 
-@test "PIN: a restore of sshd_config reloads sshd by that name where ssh.service runs, and ends with the exit code of systemctl" {
-  restore_sshd ssh-runs
-  [ "$status" -eq 5 ]
-  [ "$(cat "$TARGET")" = "from-backup" ]
-  [ "$(ssh_reloads "$CALLS")" = "systemctl reload sshd" ]
-  [[ "$output" == *"Failed to reload sshd.service: Unit sshd.service not found."* ]]
-  [[ "$output" != *"Restored "* ]]
-}
-
-@test "PIN: a restore of sshd_config reloads sshd by that name where no SSH unit runs" {
+@test "a restore of sshd_config reloads nothing where sshd does not run" {
   restore_sshd ssh-socket-only
-  [ "$status" -eq 5 ]
-  [ "$(ssh_reloads "$CALLS")" = "systemctl reload sshd" ]
+  [ "$status" -eq 0 ]
+  [ "$(cat "$TARGET")" = "from-backup" ]
+  [ -z "$(ssh_reloads "$CALLS")" ]
+  [ -z "$(ssh_unit_changes "$CALLS")" ]
+}
+
+@test "a restore of sshd_config whose reload fails exits 1 and leaves the restored file in place" {
+  restore_sshd ssh-reload-fails
+  [ "$status" -eq 1 ]
+  [ "$(cat "$TARGET")" = "from-backup" ]
+  [[ "$output" == *"The SSH unit could not be reloaded: the restored file $TARGET is left in place but is not applied"* ]]
+  [ "$(ssh_reloads "$CALLS")" = "systemctl reload ssh.service" ]
+  [ -z "$(ssh_unit_changes "$CALLS")" ]
 }
 
 # --- harden and the SSH fix (scripts/provision-security.sh, as root) ----------
@@ -123,24 +212,80 @@ EOF
   fi
 }
 
-# run_root <args>...: provision-security.sh as root with the stand-ins.
-run_root() {
+# run_mode <args>...: provision-security.sh as root with the stand-ins; the
+# path of this run's JSON in JSON, taken from the run's own output.
+run_mode() {
   run sudo env PATH="$STUB:$PATH" LS_BACKUP_DIR="$STUB/backups" \
     LS_SETTINGS_FILE="$STUB/settings.json" LS_SSHD_CONFIG_D="$STUB/sshd_config.d" \
     bash "$REPO_ROOT/scripts/provision-security.sh" "$@"
+  JSON="$(printf '%s\n' "$output" | grep -oE '/var/log/linux-setup/provision-security_[0-9_-]+\.json' | tail -n 1)"
+  [ -n "$JSON" ]
 }
 
-@test "PIN: harden reloads sshd by that name where ssh.service runs, and records nothing when systemctl fails" {
+# finding <id>: the findings of the run's JSON with that id, as a JSON list.
+finding() {
+  sudo jq -c --arg id "$1" '[.findings[]? | select(.id == $id)]' "$JSON"
+}
+
+# key <name>: a top-level key of the run's JSON, "absent" when not written.
+key() {
+  sudo jq -r --arg k "$1" 'if has($k) then .[$k] else "absent" end' "$JSON"
+}
+
+@test "harden reloads ssh.service after sshd -t where that unit runs sshd" {
   as_root
   ssh_host ssh-runs
-  run_root harden
+  run_mode harden
   [ "$status" -eq 0 ]
   sudo test -f "$DROPIN"
-  [ "$(ssh_reloads "$CALLS")" = "systemctl reload sshd" ]
-  local json
-  json="$(printf '%s\n' "$output" | grep -oE '/var/log/linux-setup/provision-security_[0-9_-]+\.json' | tail -n 1)"
-  [ -n "$json" ]
-  [ "$(sudo jq -c '[.findings[]? | select(.id | startswith("ssh."))]' "$json")" = "[]" ]
+  [ "$(ssh_reloads "$CALLS")" = "systemctl reload ssh.service" ]
+  local t_line reload_line
+  t_line="$(grep -n '^sshd -t' "$CALLS" | head -n 1 | cut -d: -f1)"
+  reload_line="$(grep -n '^systemctl reload ssh.service$' "$CALLS" | head -n 1 | cut -d: -f1)"
+  [ "$t_line" -lt "$reload_line" ]
+  [ -z "$(ssh_unit_changes "$CALLS")" ]
+  [ "$(finding ssh.baseline_not_reloaded)" = "[]" ]
+}
+
+@test "harden reloads sshd.service where that unit runs sshd" {
+  as_root
+  ssh_host sshd-runs
+  run_mode harden
+  [ "$status" -eq 0 ]
+  [ "$(ssh_reloads "$CALLS")" = "systemctl reload sshd.service" ]
+  [ -z "$(ssh_unit_changes "$CALLS")" ]
+  [ "$(finding ssh.baseline_not_reloaded)" = "[]" ]
+}
+
+@test "harden installs the drop-in and reloads nothing where sshd does not run" {
+  as_root
+  ssh_host ssh-socket-only
+  run_mode harden
+  [ "$status" -eq 0 ]
+  sudo test -f "$DROPIN"
+  [ -z "$(ssh_reloads "$CALLS")" ]
+  [ -z "$(ssh_unit_changes "$CALLS")" ]
+  [ "$(finding ssh.baseline_not_reloaded)" = "[]" ]
+}
+
+@test "harden reports a reload of the SSH unit that fails as a warning and a finding and goes on" {
+  as_root
+  ssh_host ssh-reload-fails
+  run_mode harden
+  [ "$status" -eq 0 ]
+  sudo test -f "$DROPIN"
+  [[ "$output" == *"The SSH unit could not be reloaded: the SSH baseline drop-in is installed but takes effect only when sshd is reloaded or restarted"* ]]
+  local found
+  found="$(finding ssh.baseline_not_reloaded)"
+  [ "$(jq 'length' <<<"$found")" -eq 1 ]
+  [ "$(jq -r '.[0].title' <<<"$found")" = "The SSH baseline drop-in was installed, but the SSH unit could not be reloaded (systemctl reload failed)" ]
+  [ "$(jq -r '.[0].severity' <<<"$found")" = "high" ]
+  [ "$(jq -r '.[0].status' <<<"$found")" = "unfixed" ]
+  [ "$(jq -r '.[0].source' <<<"$found")" = "ssh" ]
+  [ -z "$(ssh_unit_changes "$CALLS")" ]
+  # The run went on to its end.
+  grep -q '^systemctl enable --now auditd fail2ban apparmor$' "$CALLS"
+  [ "$(sudo jq -r '.finished // empty' "$JSON")" != "" ]
 }
 
 # fix_host <kind>: the host for the SSH fix, with an sshd_config that has
@@ -152,18 +297,43 @@ fix_host() {
   printf 'PasswordAuthentication yes\n' | sudo tee /etc/ssh/sshd_config >/dev/null
 }
 
-@test "PIN: the SSH fix reloads sshd by that name where ssh.service runs, and ends with the exit code of systemctl" {
+@test "the SSH fix reloads ssh.service where that unit runs sshd" {
   fix_host ssh-runs
-  run_root fix --fix ssh.password_auth_enabled
-  [ "$status" -eq 5 ]
-  [ "$(ssh_reloads "$CALLS")" = "systemctl reload sshd" ]
-  [[ "$output" == *"Failed to reload sshd.service: Unit sshd.service not found."* ]]
+  run_mode fix --fix ssh.password_auth_enabled
+  [ "$status" -eq 0 ]
+  [ "$(key fix_applied)" = "true" ]
+  [ "$(ssh_reloads "$CALLS")" = "systemctl reload ssh.service" ]
+  [ -z "$(ssh_unit_changes "$CALLS")" ]
   [ "$(sudo cat /etc/ssh/sshd_config)" = "PasswordAuthentication no" ]
 }
 
-@test "PIN: the SSH fix reloads sshd by that name where sshd.service runs" {
+@test "the SSH fix reloads sshd.service where that unit runs sshd" {
   fix_host sshd-runs
-  run_root fix --fix ssh.password_auth_enabled
+  run_mode fix --fix ssh.password_auth_enabled
   [ "$status" -eq 0 ]
-  [ "$(ssh_reloads "$CALLS")" = "systemctl reload sshd" ]
+  [ "$(key fix_applied)" = "true" ]
+  [ "$(ssh_reloads "$CALLS")" = "systemctl reload sshd.service" ]
+  [ -z "$(ssh_unit_changes "$CALLS")" ]
+}
+
+@test "the SSH fix is applied without a reload where sshd does not run" {
+  fix_host ssh-socket-only
+  run_mode fix --fix ssh.password_auth_enabled
+  [ "$status" -eq 0 ]
+  [ "$(key fix_applied)" = "true" ]
+  [ -z "$(ssh_reloads "$CALLS")" ]
+  [ -z "$(ssh_unit_changes "$CALLS")" ]
+  [ "$(sudo cat /etc/ssh/sshd_config)" = "PasswordAuthentication no" ]
+}
+
+@test "the SSH fix whose reload fails is not applied and puts sshd_config back" {
+  fix_host ssh-reload-fails
+  run_mode fix --fix ssh.password_auth_enabled
+  [ "$status" -eq 0 ]
+  [ "$(key fix_applied)" = "false" ]
+  [ "$(key fix_note)" = "absent" ]
+  [ "$(key fix_error)" = "The SSH unit could not be reloaded (systemctl reload failed); sshd_config was put back" ]
+  [ "$(sudo cat /etc/ssh/sshd_config)" = "PasswordAuthentication yes" ]
+  [ "$(ssh_reloads "$CALLS")" = "systemctl reload ssh.service" ]
+  [ -z "$(ssh_unit_changes "$CALLS")" ]
 }

@@ -18,7 +18,9 @@ set -euo pipefail
 # line on stderr says why, and the exit code is 2.
 #
 # Restoring an sshd_config validates with sshd -t and reverts on failure;
-# after a successful sshd_config restore the service is reloaded.
+# after a successful sshd_config restore the SSH unit the host has
+# (ssh.service or sshd.service) is reloaded where it runs, and a reload
+# that fails makes the restore exit 1 with the restored file in place.
 # LS_BACKUP_DIR overrides the backup location, LS_RESTORE_ROOT stands in
 # for / in front of each listed file (test seams).
 #
@@ -122,7 +124,13 @@ case "${1:-}" in
           [[ -n "$PREV" ]] && rm -f -- "$PREV"
           exit 1
         fi
-        systemctl reload sshd
+        # The SSH unit the host has (reload_ssh_unit, common.sh); a reload
+        # that fails ends the restore as a failed apply step does.
+        if ! reload_ssh_unit; then
+          [[ -n "$PREV" ]] && rm -f -- "$PREV"
+          echo "The SSH unit could not be reloaded: the restored file $TARGET is left in place but is not applied" >&2
+          exit 1
+        fi
         ;;
     esac
     [[ -n "$PREV" ]] && rm -f -- "$PREV"

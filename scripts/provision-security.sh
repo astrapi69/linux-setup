@@ -859,7 +859,12 @@ EOF
     backup_config_if_changed /etc/ssh/sshd_config.d/00-linux-setup.conf "${CFG_DIR}/ssh/00-linux-setup.conf"
     install -C -D -m 0644 -o root -g root "${CFG_DIR}/ssh/00-linux-setup.conf" /etc/ssh/sshd_config.d/00-linux-setup.conf
     if sshd -t; then
-      systemctl reload sshd || true
+      # The SSH unit the host has (reload_ssh_unit, common.sh). A failed
+      # reload is a finding, not the end of the run, as for the jail above.
+      if ! reload_ssh_unit; then
+        warn "The SSH unit could not be reloaded: the SSH baseline drop-in is installed but takes effect only when sshd is reloaded or restarted"
+        json_append "findings" '{"id":"ssh.baseline_not_reloaded","title":"The SSH baseline drop-in was installed, but the SSH unit could not be reloaded (systemctl reload failed)","severity":"high","status":"unfixed","source":"ssh"}'
+      fi
     else
       warn "sshd -t failed with baseline drop-in; removing it again"
       rm -f /etc/ssh/sshd_config.d/00-linux-setup.conf
@@ -1345,12 +1350,20 @@ if [[ "$MODE" == "fix" && -n "$TARGET" ]]; then
       else
         # Applied only when the effective configuration has password login
         # off: a drop-in can keep it on whatever sshd_config says. sshd is
-        # reloaded only then.
+        # reloaded only then, through the SSH unit the host has
+        # (reload_ssh_unit, common.sh); a reload that fails puts
+        # sshd_config back, as the other failures of the fix do.
         SSHD_PW_AUTH="$(sshd_effective_password_auth)"
         if [[ "$SSHD_PW_AUTH" == "no" ]]; then
-          systemctl reload sshd
-          json_add "fix_applied" "true"
-          json_add "fix_note" "SSH password auth disabled"
+          if reload_ssh_unit; then
+            json_add "fix_applied" "true"
+            json_add "fix_note" "SSH password auth disabled"
+          else
+            warn "The SSH unit could not be reloaded; keeping previous config"
+            restore_sshd_config "$SSHD_BAK"
+            json_add "fix_applied" "false"
+            json_add "fix_error" "The SSH unit could not be reloaded (systemctl reload failed); sshd_config was put back"
+          fi
         else
           SSHD_PW_ERROR="$(sshd_password_auth_error "$SSHD_PW_AUTH")"
           warn "$SSHD_PW_ERROR; keeping previous config"
