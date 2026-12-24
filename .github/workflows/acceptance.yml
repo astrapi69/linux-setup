@@ -28,6 +28,37 @@ concurrency:
 env:
   # The workflow-only variable of the guard (tests/acceptance/helpers.bash).
   LINUX_SETUP_ACCEPTANCE: disposable-runner
+  # A fresh Ubuntu has none of the toolchains the runner image ships below
+  # /usr and /opt (Android SDK, .NET, the tool cache, browsers, ...). AIDE
+  # watches both trees and hashes every file in each harden: on the full
+  # image 1,051,316 entries and 2686 s for one baseline (run 51579897053,
+  # server job). Each job removes the biggest of them before its first
+  # case, so that harden meets a machine closer to a fresh install; the
+  # number of files below /usr and /opt before and after goes to the step
+  # summary. A directory that a package owns (dpkg -S) is kept.
+  REMOVE_TOOLCHAINS: |
+    set -euo pipefail
+    count() { sudo find /usr /opt -xdev 2> /dev/null | wc -l || true; }
+    before="$(count)"
+    removed=()
+    for d in /usr/local/lib/android /usr/share/dotnet /opt/hostedtoolcache /usr/local/.ghcup /opt/ghc \
+      /usr/share/swift /usr/local/share/powershell /usr/local/share/chromium /usr/local/lib/node_modules \
+      /opt/microsoft /opt/google /opt/az /usr/share/miniconda /usr/local/aws-cli /usr/local/share/vcpkg \
+      /usr/local/julia* /usr/local/graalvm /usr/share/kotlinc /usr/share/sbt; do
+      if dpkg -S -- "$d" > /dev/null 2>&1; then
+        echo "kept $d: a package owns it ($(dpkg -S -- "$d" | head -n 1))"
+      elif sudo test -e "$d"; then
+        echo "removing $d ($(sudo du -sh -- "$d" | cut -f1))"
+        sudo rm -rf -- "$d"
+        removed+=("$d")
+      fi
+    done
+    after="$(count)"
+    mkdir -p "$RUNNER_TEMP/acceptance"
+    printf -- '- runner image toolchains removed before the first case: %s; files below /usr and /opt: %s before, %s after\n' \
+      "${removed[*]:-none}" "$before" "$after" >> "$RUNNER_TEMP/acceptance/notes.md"
+    echo "files below /usr and /opt: $before before, $after after"
+    df -h /
 
 defaults:
   run:
@@ -42,6 +73,8 @@ jobs:
       ACCEPTANCE_PROFILE: desktop
     steps:
       - uses: actions/checkout@v4
+      - name: Remove the runner image's toolchains (not part of a fresh Ubuntu)
+        run: bash -c "$REMOVE_TOOLCHAINS"
       # The run's own tool. It comes first because every case runs in it;
       # its apt-get update refreshes the package lists harden reads.
       - name: Install bats (the run's own tool)
@@ -80,6 +113,8 @@ jobs:
       ACCEPTANCE_PROFILE: server
     steps:
       - uses: actions/checkout@v4
+      - name: Remove the runner image's toolchains (not part of a fresh Ubuntu)
+        run: bash -c "$REMOVE_TOOLCHAINS"
       - name: Install bats (the run's own tool)
         run: sudo apt-get update && sudo apt-get install -y bats
       - name: Fresh machine, plan, SSH, harden, baseline
@@ -113,6 +148,8 @@ jobs:
       ACCEPTANCE_PROFILE: minimal
     steps:
       - uses: actions/checkout@v4
+      - name: Remove the runner image's toolchains (not part of a fresh Ubuntu)
+        run: bash -c "$REMOVE_TOOLCHAINS"
       - name: Install bats (the run's own tool)
         run: sudo apt-get update && sudo apt-get install -y bats
       - name: Fresh machine, plan, SSH, harden, baseline
@@ -146,6 +183,8 @@ jobs:
       ACCEPTANCE_PROFILE: desktop
     steps:
       - uses: actions/checkout@v4
+      - name: Remove the runner image's toolchains (not part of a fresh Ubuntu)
+        run: bash -c "$REMOVE_TOOLCHAINS"
       - name: Install bats (the run's own tool)
         run: sudo apt-get update && sudo apt-get install -y bats
       - name: Fresh machine, audit, SSH, harden, baseline, audit after harden
