@@ -60,13 +60,32 @@ fi
 LOG_FILE="$LOG_DIR/provision-security_${TS}.log"
 JSON_FILE="$LOG_DIR/provision-security_${TS}.json"
 
-# Determine a suitable user home for the human-readable report
-# If running via sudo, HOME is /root. Prefer the invoking user’s home.
-if [[ -n "${SUDO_USER:-}" && "$HOME" = "/root" ]]; then
-  USER_HOME="$(getent passwd "$SUDO_USER" | cut -d: -f6)"
-  : "${USER_HOME:="/root"}"
-else
-  USER_HOME="$HOME"
+# The human-readable report goes to the home of the invoking user. Through
+# sudo, HOME is /root and SUDO_USER names that user; the daemon sets both
+# the same way for its caller. SUDO_USER counts only when it names an
+# account here other than root: REPORT_UID and REPORT_GID then hold that
+# account's ids, and a process with them writes the report (see
+# write_report_copy). Without such a user they stay empty and the report
+# goes to $HOME, written by root, and only when that home is root's alone
+# (see root_only_dir).
+USER_HOME="$HOME"
+REPORT_USER=""
+REPORT_UID=""
+REPORT_GID=""
+if [[ -n "${SUDO_USER:-}" && "$SUDO_USER" != "root" ]] \
+  && report_pw="$(getent passwd -- "$SUDO_USER")"; then
+  IFS=: read -r pw_name _ pw_uid pw_gid _ pw_home _ <<< "$report_pw"
+  # getent also answers a number with the account of that uid; only the
+  # entry of exactly this name with a home of its own counts.
+  if [[ "$pw_name" == "$SUDO_USER" && "$pw_uid" =~ ^[0-9]+$ && "$pw_uid" != 0 \
+    && "$pw_gid" =~ ^[0-9]+$ && "$pw_home" == /* ]]; then
+    REPORT_USER="$pw_name"
+    REPORT_UID="$pw_uid"
+    REPORT_GID="$pw_gid"
+    if [[ "$HOME" == "/root" ]]; then
+      USER_HOME="$pw_home"
+    fi
+  fi
 fi
 
 SUMMARY_MD="$USER_HOME/linux-setup-report/latest.md"
@@ -74,10 +93,7 @@ SUMMARY_MD="$USER_HOME/linux-setup-report/latest.md"
 # plan mode is read-only and runs without root: no log dirs, no report
 # writes, no output tee (issue #86).
 if [[ "$MODE" != "plan" ]]; then
-  mkdir -p "$LOG_DIR" "$(dirname "$SUMMARY_MD")"
-
-  # Ensure the user can read the report directory/file
-  chown -R "${SUDO_USER:-root}":"${SUDO_USER:-root}" "$(dirname "$SUMMARY_MD")" || true
+  mkdir -p "$LOG_DIR"
 
   # Record all output (stdout + stderr) to both console and log file
   if [[ /dev/stdout -ef "$LOG_FILE" ]]; then
@@ -93,15 +109,18 @@ if [[ "$MODE" != "plan" ]]; then
   echo '{}' > "$JSON_FILE"
 fi
 
-# Helper: set JSON key (supports dotted paths via jq)
+# Helper: set one top-level key of the run JSON to a string value. The key
+# must be a plain identifier (a letter or "_", then letters, digits or "_");
+# there is no dotted path. Any other key is refused with an error on stderr
+# and status 1, and the JSON stays as it was.
 json_set() {
   local key="$1" value="$2"
-  jq --arg k "$key" --arg v "$value" '
-    def setpathdot($path; $value):
-      reduce ($path | split("."))[] as $key
-        (.; setpath([$key]; $value));
-    setpathdot($k; $v)
-  ' "$JSON_FILE" > "${JSON_FILE}.tmp" && mv "${JSON_FILE}.tmp" "$JSON_FILE"
+  if [[ ! "$key" =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]]; then
+    printf 'json_set: the key must be a plain identifier (a letter or _, then letters, digits or _), not "%s"\n' "$key" >&2
+    return 1
+  fi
+  jq --arg k "$key" --arg v "$value" '.[$k] = $v' \
+    "$JSON_FILE" > "${JSON_FILE}.tmp" && mv "${JSON_FILE}.tmp" "$JSON_FILE"
 }
 
 # Helper: append to JSON array
@@ -236,6 +255,67 @@ ufw_sysctl_overrides() {
   ufw_sysctl_filter list
 }
 
+# The files of an earlier layout (EARLIER_LAYOUT_FILES, common.sh) that are
+# still there, one per line: a regular file or a link at one of those fixed
+# paths, nothing else.
+earlier_layout_present() {
+  local f
+  for f in "${EARLIER_LAYOUT_FILES[@]}"; do
+    if [[ -L "$f" || -f "$f" ]]; then
+      printf '%s\n' "$f"
+    fi
+  done
+}
+
+# remove_earlier_layout - stop and disable the units of an earlier layout,
+# back up and remove each of its files that is there, and reload systemd
+# once when a unit file went. Does nothing and says nothing when none is
+# there. A file it could not remove stays; record_earlier_layout reports it.
+remove_earlier_layout() {
+  local present f u removed_unit=false
+  present="$(earlier_layout_present)"
+  [[ -n "$present" ]] || return 0
+  log "Removing the units and launchers of an earlier layout"
+  for u in "${EARLIER_LAYOUT_UNITS[@]}"; do
+    if [[ -L "/etc/systemd/system/$u" || -f "/etc/systemd/system/$u" ]]; then
+      systemctl disable --now "$u" || warn "Could not stop and disable $u"
+    fi
+  done
+  while IFS= read -r f; do
+    if backup_config "$f" >/dev/null && rm -f -- "$f"; then
+      log "Removed $f (backed up)"
+      case "$f" in /etc/systemd/system/*) removed_unit=true ;; esac
+    else
+      warn "Could not back up and remove $f"
+    fi
+  done <<< "$present"
+  if [[ "$removed_unit" == "true" ]]; then
+    systemctl daemon-reload
+  fi
+}
+
+# record_earlier_layout - the findings about an earlier layout: its files
+# that are still there (an audit changes nothing; after harden, what it
+# could not remove) and its code tree, which only the user removes.
+record_earlier_layout() {
+  local present
+  present="$(earlier_layout_present | paste -sd' ' -)"
+  if [[ -n "$present" ]]; then
+    json_append "findings" "$(jq -n -c --arg files "$present" --arg backups "${LS_BACKUP_DIR:-/var/backups/linux-setup}" \
+      '{id: "setup.earlier_units_present",
+        title: ("Units and launchers of an earlier linux-setup layout are installed: " + $files),
+        severity: "high", status: "unfixed", source: "setup",
+        solution: ("Run harden: it stops and disables the earlier units, backs up each of these files to " + $backups + " and removes it.")}')"
+  fi
+  if [[ -e "$EARLIER_LAYOUT_TREE" || -L "$EARLIER_LAYOUT_TREE" ]]; then
+    json_append "findings" "$(jq -n -c --arg tree "$EARLIER_LAYOUT_TREE" \
+      '{id: "setup.earlier_tree_present",
+        title: ("The code of an earlier linux-setup layout is still in " + $tree),
+        severity: "medium", status: "unfixed", source: "setup",
+        solution: ("Nothing of linux-setup starts from " + $tree + " once harden has removed the units and launchers of the earlier layout. Review the directory and remove it yourself when nothing in it is needed any more.")}')"
+  fi
+}
+
 # --- plan mode (issue #86): read-only preview of what harden would do.
 # Emits a JSON action plan for the GUI/CLI consent flow; changes nothing.
 if [[ "$MODE" == "plan" ]]; then
@@ -311,6 +391,12 @@ if [[ "$MODE" == "plan" ]]; then
     fi
   done
   plan_add timer security-check.timer install-enable "daily 07:00, root-owned scripts"
+  while IFS= read -r f; do
+    case "$f" in
+      /etc/systemd/system/*) plan_add file "$f" remove "unit of an earlier layout: stopped, disabled, backed up, removed" ;;
+      *) plan_add file "$f" remove "launcher of an earlier layout: backed up, removed" ;;
+    esac
+  done < <(earlier_layout_present)
 
   # Read without root: a file this user cannot read plans as no change
   # instead of ending the plan (set -e), harden reads it as root.
@@ -849,6 +935,10 @@ EOF
   systemctl daemon-reload
   systemctl enable --now security-check.timer
 
+  # The units and launchers of an earlier layout (common.sh) go; the
+  # baseline below is taken after this.
+  remove_earlier_layout
+
   # --- services
   log "Enabling services"
   systemctl enable --now auditd fail2ban apparmor
@@ -910,6 +1000,11 @@ fi
 # --- Firewall state (read-only): an audit records it as harden does.
 if [[ "$MODE" == "audit" ]]; then
   record_ufw_state
+fi
+
+# --- Earlier layout: what an audit finds, and what harden left of it.
+if [[ "$MODE" == "audit" || "$MODE" == "harden" ]]; then
+  record_earlier_layout
 fi
 
 # --- Baseline check (read-only; audit and harden modes only)
@@ -1189,7 +1284,10 @@ if [[ "$MODE" == "fix" && -n "$TARGET" ]]; then
 fi
 
 # --- Generate user-friendly Markdown report
-cat > "$SUMMARY_MD" <<EOF
+# Root writes it beside the run's log and JSON; write_report_copy puts the
+# copy at $SUMMARY_MD.
+REPORT_MD="$LOG_DIR/provision-security_${TS}.md"
+cat > "$REPORT_MD" <<EOF
 # Linux-Setup Security Report
 **Generated:** $(date)
 **Distro:** $(source /etc/os-release; echo "$NAME $VERSION_ID")
@@ -1211,10 +1309,80 @@ $(jq -r '.findings[] | "- **[\(.severity | ascii_upcase)]** \(.title) (\(.id))"'
 > 💡 Open this report anytime with: \`xdg-open "$SUMMARY_MD"\`
 EOF
 
+# root_only_dir <path> - true when <path> and every directory above it up to
+# / is a directory, not a link, owned by uid 0 and writable by neither its
+# group nor others, so that no other account can put a link there or swap a
+# directory on the way down. An absolute path without "." or ".." parts is
+# required. bash's -L tests a link itself and -d its target (help test);
+# stat without -L reports on a link itself (GNU coreutils, "stat
+# invocation"), and is reached only for a path that is no link.
+root_only_dir() {
+  local p="$1" st re='^0 ([0-7]+)$' two='//' one='/'
+  [[ "$p" == /* ]] || return 1
+  while [[ "$p" == *//* ]]; do p="${p//"$two"/"$one"}"; done
+  while [[ "$p" == */ && "$p" != / ]]; do p="${p%/}"; done
+  [[ "$p/" != */../* && "$p/" != */./* ]] || return 1
+  while :; do
+    [[ ! -L "$p" && -d "$p" ]] || return 1
+    st="$(stat -c '%u %a' -- "$p")" || return 1
+    [[ "$st" =~ $re ]] || return 1
+    (( (8#${BASH_REMATCH[1]} & 8#022) == 0 )) || return 1
+    [[ "$p" != / ]] || return 0
+    p="$(dirname -- "$p")"
+  done
+}
+
+# write_report_copy - put the copy of $REPORT_MD at $SUMMARY_MD.
+# With an invoking user the copy is that user's own file (editors open it
+# read-write, issue #130), and root does nothing below that user's home: a
+# process with the user's uid, gid and groups, no capabilities and an
+# environment of PATH alone creates the directory and writes the file,
+# reading the report from its standard input. setpriv(1) changes the ids without
+# a PAM session, which runuser(1) recommends when none is needed. The
+# file is written under a temporary name and renamed onto latest.md, so
+# whatever stood at that name is replaced, not written through. timeout
+# bounds a home that does not answer. Without an invoking user root writes
+# the copy itself, the same way, and only below a home that is root's
+# alone ($HOME is the caller's to set): the home and, when it is there, the
+# report directory must pass root_only_dir, else no copy is written. What
+# failed goes to stderr, in one line.
+write_report_copy() {
+  local dir tmp
+  dir="$(dirname -- "$SUMMARY_MD")"
+  if [[ -z "$REPORT_UID" ]]; then
+    if ! root_only_dir "$USER_HOME"; then
+      echo "the home $USER_HOME is not a directory that only root may change" >&2
+      return 1
+    fi
+    if [[ -e "$dir" || -L "$dir" ]] && ! root_only_dir "$dir"; then
+      echo "$dir is not a directory that only root may change" >&2
+      return 1
+    fi
+    tmp="$dir/.latest.md.new"
+    mkdir -p -- "$dir" && rm -f -- "$tmp" && cat -- "$REPORT_MD" > "$tmp" \
+      && mv -f -T -- "$tmp" "$SUMMARY_MD" && return 0
+    rm -f -- "$tmp"
+    return 1
+  fi
+  timeout 60 setpriv --reuid="$REPORT_UID" --regid="$REPORT_GID" --init-groups --inh-caps=-all \
+    -- /usr/bin/env -i PATH=/usr/bin:/bin /bin/sh -c '
+      cd / && mkdir -p -- "$1" || exit 1
+      tmp="$1/.latest.md.new"
+      rm -f -- "$tmp" && cat > "$tmp" && mv -f -T -- "$tmp" "$2" && exit 0
+      rm -f -- "$tmp"
+      exit 1' sh "$dir" "$SUMMARY_MD" < "$REPORT_MD"
+}
+
 log "Report: $SUMMARY_MD"
-# The report must be owned by the invoking user: editors/viewers open it
-# read-write and would get EACCES on a root-owned file (issue #130).
-chown "${SUDO_USER:-root}":"${SUDO_USER:-root}" "$SUMMARY_MD" || true
+# A copy that could not be written is a finding, not the end of the run:
+# the report stays in the log directory.
+if ! copy_error="$(write_report_copy 2>&1 >/dev/null)"; then
+  warn "The report could not be written to $SUMMARY_MD${REPORT_USER:+ as $REPORT_USER}; it is in $REPORT_MD${copy_error:+ ($copy_error)}"
+  json_append "findings" "$(jq -n -c --arg path "$SUMMARY_MD" --arg kept "$REPORT_MD" \
+    '{id: "report.copy_failed",
+      title: ("The report could not be written to " + $path + ", it is in " + $kept),
+      severity: "low", status: "unfixed", source: "report"}')"
+fi
 # Last JSON write: a run JSON without `finished` is a run still going or one
 # that died. The backend's GetLatest shows only finished runs.
 json_set "finished" "$(date -Iseconds)"

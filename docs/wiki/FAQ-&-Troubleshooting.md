@@ -115,28 +115,117 @@ xdg-open ~/linux-setup-report/latest.md
 
 ### 🚨 chkrootkit reports basename/date/dirname/echo/env as INFECTED
 
-**Known false positive on modern coreutils — not an infection.**
+**Known false positive of the Rust coreutils, not an infection.**
 
-chkrootkit greps the binaries' strings for the unanchored pattern
-`bash` (part of `GENERIC_ROOTKIT_LABEL`). Modern coreutils embed
-calendar/locale data containing the Ethiopic month name "**Bashans**"
-(`…bashans…`), which matches `bash`. That is why exactly these coreutils
-binaries get flagged.
+#### Why it happens
 
-Verify your system is clean (authoritative package checksums):
+chkrootkit runs `strings -a` on each of these binaries and greps the
+output for `GENERIC_ROOTKIT_LABEL`:
 
-```bash
-dpkg -V coreutils        # no output = all files match the package
-# inspect what actually matched:
-strings -a /usr/bin/basename | grep -E 'bash|elite$|vejeta|\.ark|iroffer'
-# cross-check with the second scanner:
-sudo rkhunter --check --sk --rwo
+```
+^/bin/.*sh$|bash|elite$|vejeta|\.ark|iroffer
 ```
 
-If `dpkg -V` reports differences (`??5??????` lines), treat it seriously
-and investigate. If it is silent and the matched strings are calendar
-data, it is this false positive. Do not suppress chkrootkit output —
-verify instead.
+The `bash` alternative is **unanchored**: it matches anywhere in a line.
+The Rust coreutils (the uutils project, Debian/Ubuntu package
+`rust-coreutils`) embed calendar data that holds the Coptic month name
+"**Bashans**" (`…bashans…`), which matches `bash`. chkrootkit checks
+exactly five coreutils binaries against this label, so exactly these
+five get flagged:
+
+```
+Checking `basename'... INFECTED
+Checking `date'... INFECTED
+Checking `dirname'... INFECTED
+Checking `echo'... INFECTED
+Checking `env'... INFECTED
+```
+
+The matched strings are calendar data, e.g.:
+
+```
+toutbabahatourkiahktoubaamshirbaramhatbaramoudabashansba
+```
+
+The GNU coreutils binaries (checked with version 9.7) contain no line
+that matches the label. If `basename`, `date`, `dirname`, `echo` and
+`env` come from the GNU coreutils on your system, this explanation does
+not apply: investigate.
+
+#### Find the package the binaries come from
+
+On Ubuntu with the Rust coreutils, `/usr/bin/basename` and the others
+are **symlinks** to `/usr/lib/cargo/bin/coreutils/*`, hard links of one
+multi-call program. The symlinks belong to the package
+`coreutils-from-uutils`, the program to `rust-coreutils`, and `coreutils`
+is a meta package without these files. Verifying `coreutils` then checks
+the wrong package. Find the real owner first:
+
+```bash
+readlink -f /usr/bin/date                # the file that runs
+dpkg -S "$(readlink -f /usr/bin/date)"   # its package, e.g. rust-coreutils
+```
+
+Checked on Ubuntu 26.04 (rust-coreutils 0.10.0, chkrootkit 0.58b,
+2026-12-23): all eight lines of the program that match the label are
+Coptic calendar data; the GNU coreutils 9.7 binaries match none.
+
+#### Verify your system
+
+1. **Package checksums** (quick, local):
+
+   ```bash
+   dpkg -V rust-coreutils   # no output = all files match the dpkg database
+   ```
+
+   This compares the files with the checksums in the local dpkg
+   database. dpkg(1) calls it "only an integrity check" and not a
+   security verification: whoever could change the binaries as root
+   could change that database as well.
+
+2. **Byte comparison with the package from the archive** (independent of
+   the local dpkg database, the stronger check):
+
+   ```bash
+   P=$(dpkg -S /usr/lib/cargo/bin/coreutils/date | cut -d: -f1)
+   V=$(dpkg -s "$P" | grep -m1 '^Version:' | cut -d' ' -f2)
+   cd "$(mktemp -d)"
+   apt-get download "$P=$V"
+   dpkg-deb -x "$P"_*.deb extracted
+   for b in basename date dirname echo env; do
+     a=$(sha256sum /usr/lib/cargo/bin/coreutils/$b | cut -d' ' -f1)
+     c=$(sha256sum extracted/usr/lib/cargo/bin/coreutils/$b | cut -d' ' -f1)
+     [ "$a" = "$c" ] && echo "OK $b" || echo "MISMATCH $b: investigate"
+   done
+   ```
+
+   `apt-get download` fetches the package of the installed version from
+   the archive, and apt checks its authenticity as for an install.
+
+3. **Inspect what actually matched:**
+
+   ```bash
+   strings -a /usr/bin/date | grep -E '^/bin/.*sh$|bash|elite$|vejeta|\.ark|iroffer'
+   # calendar data like …bashans… = this false positive
+   ```
+
+4. **Cross-check with the second scanner:**
+
+   ```bash
+   sudo rkhunter --check --sk --rwo
+   ```
+
+#### When to take it seriously
+
+- `dpkg -V` prints a line for one of these files (a `5` in the third
+  column, as in `??5??????`, means its checksum differs), or
+- the byte comparison reports MISMATCH, or
+- the matched strings look like code or paths, not calendar data, or
+- the five binaries come from the GNU coreutils.
+
+Then investigate immediately (isolated host, known-good media). If the
+checksums match and the strings are calendar data, it is this false
+positive. **Do not suppress chkrootkit output; verify instead.**
 
 ---
 

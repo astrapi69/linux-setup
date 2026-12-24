@@ -97,13 +97,29 @@ SERVICES=(
 
 BINARIES=(falco lynis rkhunter chkrootkit ufw fail2ban-client auditctl ss lsof mail)
 
-# The files linux-setup backs up before it changes them (issue #70): every
-# path the scripts pass to backup_config or backup_config_if_changed, the
-# default where a script takes the path from a variable. A restore
-# (rollback.sh) copies a backup back onto one of these only, and only a
-# backup of that file. backup_config names a backup by the file's name and
-# the time, so no two of these may share a file name. A test compares this
-# list with the scripts.
+# What an earlier layout of this project put on a system outside its code
+# tree: a weekly audit timer and its service, and the two launchers in
+# /usr/bin that its units started (issue #69 removed the design from the
+# repository). harden stops and disables the units, then backs up and
+# removes exactly these files; audit and plan name them. The tree itself
+# (EARLIER_LAYOUT_TREE) is reported only: the user removes it.
+EARLIER_LAYOUT_UNITS=(linux-setup-audit.timer linux-setup-audit.service)
+EARLIER_LAYOUT_FILES=(
+  /etc/systemd/system/linux-setup-audit.timer
+  /etc/systemd/system/linux-setup-audit.service
+  /usr/bin/linux-setup-backend
+  /usr/bin/linux-setupd
+)
+EARLIER_LAYOUT_TREE=/opt/linux-setup
+
+# The files linux-setup backs up before it changes or removes them (issue
+# #70): every path the scripts pass to backup_config or
+# backup_config_if_changed, the default where a script takes the path from
+# a variable, and the files of an earlier layout that harden removes. A
+# restore (rollback.sh) copies a backup back onto one of these only, and
+# only a backup of that file. backup_config names a backup by the file's
+# name and the time, so no two of these may share a file name. A test
+# compares this list with the scripts.
 BACKED_UP_FILES=(
   /etc/ssh/sshd_config
   /etc/ssh/sshd_config.d/00-linux-setup.conf
@@ -118,6 +134,7 @@ BACKED_UP_FILES=(
   /etc/ufw/user6.rules
   /etc/falco/falco_rules.local.yaml
   /etc/aide/aide.conf
+  "${EARLIER_LAYOUT_FILES[@]}"
 )
 
 # is_profile_name <value>: true when the value is a profile name. A profile
