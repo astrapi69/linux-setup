@@ -298,8 +298,8 @@ A system set up from an earlier checkout meets these changes of behaviour:
 - **GUI, start and dialogs**: the GUI ended with a qasync error when the daemon was not running, and when a
   dialog opened inside a running task; it now says how to install and start the daemon, and its dialogs
   open outside the tasks (#122, PRs #116, #123).
-- **GUI, closing the window**: `linux-setup-gui` could end with a qasync error and exit status 1 when its
-  window was closed. It now ends when the window is closed, without the error (PR #251).
+- **GUI, closing the window**: `linux-setup-gui` could end with a qasync error and an exit status other
+  than 0 when its window was closed. It now ends when the window is closed, without the error (PR #251).
 - **Daemon, polkit**: polkit was defined but never asked (#62, PR #82), and the daemon sent the subject of
   polkit's `CheckAuthorization` in a form the D-Bus library cannot send, so every call that asks polkit
   ended in `AccessDenied` on a real system (PR #237).
@@ -398,6 +398,10 @@ A system set up from an earlier checkout meets these changes of behaviour:
   nothing it answers "cannot tell" even where `sshd -G` would print the configuration.
 - On a host where the SSH baseline is applied, every harden still renews the AIDE baseline, because the
   install of the SSH drop-in counts as a change of the run.
+- `make test` ended with an error on a machine that harden had run on (measured once, after
+  `harden --profile desktop` on Ubuntu 24.04): cases of `plan_mode.bats`, `verify_firewall.bats` and
+  `verify_processes.bats` failed there, while the same cases pass in CI. The Quick Start lists `make test`
+  among its make targets, below its harden step.
 
 ## [0.1.0] - previous
 
