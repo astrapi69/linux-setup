@@ -96,7 +96,7 @@ Features:
 
 * 🔍 Audit, process check, AIDE check, compliance scan — findings as severity cards
 * 🛠️ Apply fixes / harden with the consent flow (harden bound to the previewed plan)
-* 🔄 Backups browser: inspect and restore the backups of the SSH, sysctl, Fail2ban and audit rule files (a restored SSH file is validated with `sshd -t`); other backups are restored with the CLI
+* 🔄 Backups browser: inspect and restore the backups of every file `rollback.sh` restores (a restored SSH file is validated with `sshd -t`)
 * ⚙️ Settings dialog (user + system level)
 * 📄 Open the latest Markdown report
 
