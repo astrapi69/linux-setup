@@ -2,11 +2,11 @@
 
 A **modular, open-source Linux setup and hardening toolkit**, combining dotfiles, automation scripts, and a full
 **Security Dashboard (Qt GUI)** for proactive defense.
-Tested on **Ubuntu**. Debian is expected to work (the provisioner is apt-based), but is not covered by CI. On Arch and Manjaro the verification scripts, the TUI and some installers have a pacman path, but the provisioner (`audit`, `harden`, `fix`, and with `harden` `make install-stack` and the TUI's install entry) needs apt and stops. Fedora and openSUSE are not supported yet. See [Supported Distributions](docs/wiki/Supported-Distributions.md).
+Tested on **Ubuntu**. Debian is expected to work (the provisioner is apt-based), but is not covered by CI. On Arch and Manjaro the verification scripts, the TUI and some installers have a pacman path, but the provisioner (`audit`, `harden`, `fix`, and with `harden` `make install-stack` and the TUI's install entry) needs apt and stops. Fedora and openSUSE are not supported. See [Supported Distributions](docs/wiki/Supported-Distributions.md).
 
 > 🛡️ One command to secure your Linux system: provision, audit, detect, and recover. The GUI asks for your consent, after showing what will change, before any root change.
 
-> **Status:** development is paused after release 1.0.0 (2026-12-25); no further work is planned for now. What the release holds, and its known issues, are in the [CHANGELOG](CHANGELOG.md).
+> **Status:** development is paused after release 1.0.0 (2026-12-25); no further work is planned for now. What the release holds, and its known issues, are in the [CHANGELOG](CHANGELOG.md). There is no support: the software is used at one's own risk, see [SECURITY.md](SECURITY.md).
 
 ---
 
