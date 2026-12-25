@@ -177,6 +177,29 @@ on to initialise an AIDE database. The Falco rules check
 (`tests/bats/falco_rules_valid.bats`) stays skipped in CI; Falco is not
 installed there.
 
+## Acceptance run
+
+The acceptance run measures the roadmap's criteria (issue #79) the way a
+user meets them: the commands as this wiki gives them, on a fresh machine,
+with the outcome checked by the system's own tools (`ufw`, `sshd -T`,
+`sysctl`, `systemctl`, `auditctl`, `busctl`, ...), without stubs. Its cases
+are in `tests/acceptance/`; the table of every criterion, the case that
+measures it and what a hosted runner cannot show is
+[tests/acceptance/README.md](../../tests/acceptance/README.md).
+
+It runs only in GitHub Actions, in the workflow `Acceptance`
+(`.github/workflows/acceptance.yml`), each job on a fresh GitHub-hosted
+runner: on a pull request that changes `tests/acceptance/` or the workflow,
+and when started by hand (`workflow_dispatch`:
+`gh workflow run acceptance.yml --ref <branch>`), for example on the commit
+of a release. It is not a required check.
+
+Never run it on a workstation or any machine you want to keep: it hardens
+the machine for real (firewall, sshd, PAM, sysctl, packages, systemd units).
+Every file of it refuses to run outside a GitHub-hosted runner started by
+that workflow, and no Makefile target, `make test` or `make test-bats`
+runs it.
+
 ## GUI development
 
 - Entry point: `gui/app.py` (`linux-setup-gui` script from `pyproject.toml`)
