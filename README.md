@@ -100,7 +100,7 @@ Features:
 * ⚙️ Settings dialog (user + system level)
 * 📄 Open the latest Markdown report
 
-> Requires **Python ≥3.9, <3.14** and Qt runtime (`PySide6`, `dbus-next`, `qasync`).
+> Requires **Python ≥3.10, <3.14** and Qt runtime (`PySide6`, `dbus-next`, `qasync`).
 
 ---
 

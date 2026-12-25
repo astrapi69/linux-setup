@@ -8,8 +8,9 @@ readme = "README.md"
 packages = [{ include = "gui" }, { include = "backend" }]
 
 [tool.poetry.dependencies]
-# Cap Python to satisfy PySide6 markers
-python = ">=3.9,<3.14"
+# The lower bound is what PySide6 6.12 asks for (the Python of Ubuntu 22.04);
+# the upper bound caps Python to satisfy the markers of the GUI stack.
+python = ">=3.10,<3.14"
 
 [tool.poetry.group.gui.dependencies]
 # Qt GUI stack
