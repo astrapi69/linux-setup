@@ -27,7 +27,7 @@ from .storage import runs, settings
 SERVICE = "org.astrapi.LinuxSetup1"
 OBJ_PATH = "/org/astrapi/LinuxSetup1"
 IFACE = "org.astrapi.LinuxSetup1"
-VERSION = "0.1.0"
+VERSION = "1.0.0"
 PLAN_CHANGED = "org.astrapi.LinuxSetup1.Error.PlanChanged"
 IN_PROGRESS = "org.astrapi.LinuxSetup1.Error.InProgress"
 INVALID_ARGS = "org.freedesktop.DBus.Error.InvalidArgs"

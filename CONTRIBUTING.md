@@ -24,7 +24,7 @@ security hardening scripts, a D-Bus backend, and a GUI for Linux systems.
 
 ### Python
 
-- Python code must be compatible with Python 3.9+.
+- Python code must be compatible with Python 3.10+.
 - Tests are written with `pytest`.
 
 ## Testing

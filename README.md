@@ -6,6 +6,8 @@ Tested on **Ubuntu**. Debian is expected to work (the provisioner is apt-based),
 
 > 🛡️ One command to secure your Linux system: provision, audit, detect, and recover. The GUI asks for your consent, after showing what will change, before any root change.
 
+> **Status:** development is paused after release 1.0.0 (2026-12-25); no further work is planned for now. What the release holds, and its known issues, are in the [CHANGELOG](CHANGELOG.md).
+
 ---
 
 ## 📦 Project Structure
@@ -94,11 +96,11 @@ Features:
 
 * 🔍 Audit, process check, AIDE check, compliance scan — findings as severity cards
 * 🛠️ Apply fixes / harden with the consent flow (harden bound to the previewed plan)
-* 🔄 Backups browser: inspect and restore the backups of the SSH, sysctl, Fail2ban and audit rule files (a restored SSH file is validated with `sshd -t`); other backups are restored with the CLI
+* 🔄 Backups browser: inspect and restore the backups of every file `rollback.sh` restores (a restored SSH file is validated with `sshd -t`)
 * ⚙️ Settings dialog (user + system level)
 * 📄 Open the latest Markdown report
 
-> Requires **Python ≥3.9, <3.14** and Qt runtime (`PySide6`, `dbus-next`, `qasync`).
+> Requires **Python ≥3.10, <3.14** and Qt runtime (`PySide6`, `dbus-next`, `qasync`).
 
 ---
 
