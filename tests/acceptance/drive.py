@@ -244,8 +244,11 @@ def cmd_check_units(args):
             problems.append(f"{unit}: systemctl cat failed: {res.stderr.strip()}")
             continue
         for line in res.stdout.splitlines():
-            if line.startswith("# /"):
-                # The unit file and its drop-ins define what runs.
+            if line.startswith("# /") and os.path.isfile(line[2:].strip()):
+                # The unit file and its drop-ins define what runs. systemctl
+                # cat heads each with "# " and its path; a comment of the
+                # unit that begins with a path ("# /usr after every harden
+                # ...", linux-setupd.service) names no file and is not one.
                 frag = line[2:].strip()
                 executed.append((unit, "unit file", frag))
                 continue
@@ -326,6 +329,10 @@ def cmd_aide_trees(args):
 # The wiki marks a cell without the capability with a dash (U+2014).
 DASH = "\u2014"
 NONE_CELL = re.compile("^(" + DASH + r"|-|none\b)")
+# In a CLI cell: a capital letter stands for a value (`--profile P`), and a
+# dotted lower-case word is a setting's key (`config set profile.default P`).
+PLACEHOLDER = re.compile(r"[A-Z]")
+SETTING_KEY = re.compile(r"[a-z_]+(?:\.[a-z_]+)+")
 
 
 def matrix_rows(page):
@@ -380,18 +387,38 @@ def cmd_matrix(args):
                 if not ok:
                     problems.append(f"line {number}: scripts/{script} does not exist")
             continue
+        named = []  # the subcommands this cell has named so far
         for code in codes:
             words = code.replace("/", " ").split()
+            if words[0].startswith("--"):
+                # An option in backticks of its own (`--profile P`) belongs
+                # to the subcommands the cell names before it.
+                if not named:
+                    problems.append(f"line {number}: option {words[0]} with no subcommand before it")
+                for sub in named:
+                    if words[0] not in helptext(sub)[1]:
+                        problems.append(f"line {number}: {words[0]} not in linux-setup {sub} --help")
+                    report.append(f"line {number} {capability}: linux-setup {sub} {words[0]}")
+                continue
             sub = words[0]
             if not re.search(rf"\b{re.escape(sub)}\b", top):
                 problems.append(f"line {number}: subcommand {sub} not in linux-setup --help")
                 continue
+            named.append(sub)
             src, text = helptext(sub)
             if src != 0:
                 problems.append(f"line {number}: linux-setup {sub} --help exited with {src}")
             for w in words[1:]:
                 w = w.strip("[]<>")
-                if not w or w == "id" or w == "…":
+                if not w or w == "id" or w == "…" or PLACEHOLDER.fullmatch(w):
+                    continue
+                if SETTING_KEY.fullmatch(w):
+                    # A setting's key (`config set profile.default P`): the
+                    # CLI knows it when `config get` answers for it.
+                    got = subprocess.run([args.cli, "config", "get", w], capture_output=True, text=True)
+                    if got.returncode != 0:
+                        problems.append(f"line {number}: linux-setup config get {w} exited with "
+                                        f"{got.returncode}: {got.stderr.strip()}")
                     continue
                 if w not in text:
                     problems.append(f"line {number}: {w} not in linux-setup {sub} --help")
@@ -427,8 +454,13 @@ def matrix_gui_controls(page):
     is said in parentheses and without the words that say where they are."""
     controls = []
     for _number, _cap, _cli, gui, _tui in matrix_rows(page):
-        for item in gui.split(","):
-            name = re.sub(r"\([^)]*\)", "", item).strip()
+        # What stands in parentheses says more about an item, and may hold
+        # commas of its own; what follows a colon says what the control
+        # before it holds ("Settings dialog: Default profile (desktop,
+        # server, minimal), used by ..."): matrix_gui_dialog_fields reads it.
+        cell = re.sub(r"\([^)]*\)", "", gui).split(":", 1)[0]
+        for item in cell.split(","):
+            name = item.strip()
             name = re.sub(r"\s+(browser|dialog|per finding)$", "", name)
             if not name or name.startswith(DASH):
                 continue
@@ -436,9 +468,27 @@ def matrix_gui_controls(page):
     return controls
 
 
+def matrix_gui_dialog_fields(page):
+    """What the GUI column says a dialog holds: "control<TAB>field" for a
+    cell "Settings dialog: Default profile (...), used by ..."."""
+    fields = []
+    for _number, _cap, _cli, gui, _tui in matrix_rows(page):
+        cell = re.sub(r"\([^)]*\)", "", gui)
+        if ":" not in cell:
+            continue
+        control, rest = cell.split(":", 1)
+        control = re.sub(r"\s+(browser|dialog|per finding)$", "", control.strip())
+        field = rest.split(",", 1)[0].strip()
+        if control and field:
+            fields.append(f"{control}\t{field}")
+    return fields
+
+
 def cmd_matrix_entries(args):
-    """Print the TUI entries or the GUI controls the matrix names, one per line."""
-    items = matrix_tui_entries(args.page) if args.column == "tui" else matrix_gui_controls(args.page)
+    """Print the TUI entries, the GUI controls or the fields of the GUI's
+    dialogs that the matrix names, one per line."""
+    items = {"tui": matrix_tui_entries, "gui": matrix_gui_controls,
+             "gui-fields": matrix_gui_dialog_fields}[args.column](args.page)
     for item in items:
         sys.stdout.write(item + "\n")
     return 0 if items else 1
@@ -571,10 +621,15 @@ def cmd_tui(args):
     for _ in range(MENU_KEYS):
         os.write(master, b"\x1bOB")
         read_for(0.2)
-    menu = "".join(screen)
     for _ in range(MENU_KEYS):
         os.write(master, b"\x1bOA")
         read_for(0.2)
+    # Read after both passes. When the list scrolls by a row, the terminal
+    # library writes only the cells that differ from the entry that stood
+    # there: restore came as "estore" where rollback had stood (run
+    # 51751534365). On the way back up each entry of the lower part is
+    # selected in its row, which writes the row anew with the whole tag.
+    menu = "".join(screen)
     for entry in args.entry:
         result["entries"][entry] = drawn(entry, menu)
     result["tags_not_drawn"] = [t for t in tags if not drawn(t, menu)]
@@ -633,6 +688,7 @@ def cmd_gui(args):
     from PySide6 import QtCore, QtWidgets
 
     import gui.app
+    import traceback
 
     out = {"scenario": args.scenario, "steps": [], "errors": [], "message_boxes": []}
     state = {"step": "wait_window", "since": time.time(), "window": None}
@@ -640,6 +696,29 @@ def cmd_gui(args):
 
     def note(text):
         out["steps"].append(f"{time.time() - started:6.1f}s {text}")
+
+    def later(call, what, *keep):
+        # Run call from the event loop, as a click of the user arrives. What
+        # it raises is recorded under its name here: an error that leaves a
+        # Qt callback unhandled surfaces at some later Qt call, without a
+        # word about where it came from (run 51751534365, AC-4.14: "Error
+        # calling Python override of QObject::timerEvent(): Internal C++
+        # object (QPushButton) already deleted").
+        # keep holds the Python objects the call's own object was read from
+        # (the dialog of a button) until the call has run. A box that Qt
+        # creates itself (QMessageBox.question) has a Python object only
+        # while the tick holds one; the assumption here, which the next run
+        # shows right or wrong, is that the button read from it stops being
+        # usable from Python when that object goes.
+        def run():
+            try:
+                call()
+            except Exception as e:
+                out["errors"].append(f"{what}: {type(e).__name__}: {e}")
+            del keep_alive[:]
+
+        keep_alive = list(keep)
+        QtCore.QTimer.singleShot(0, run)
 
     def window():
         for w in QtWidgets.QApplication.topLevelWidgets():
@@ -699,7 +778,7 @@ def cmd_gui(args):
                 out["errors"].append(f"button {text} still disabled after 60 s")
                 next_block()
             return False
-        QtCore.QTimer.singleShot(0, b.click)
+        later(b.click, f"click on {text}")
         return True
 
     def tick():
@@ -707,6 +786,7 @@ def cmd_gui(args):
             _tick()
         except Exception as e:  # recorded, then the run ends
             out["errors"].append(f"{type(e).__name__}: {e}")
+            out["traceback"] = traceback.format_exc()
             finish()
 
     def _tick():
@@ -722,9 +802,9 @@ def cmd_gui(args):
             out["message_boxes"].append(f"{modal.windowTitle()}: {modal.text()}")
             ok = modal.button(QtWidgets.QMessageBox.StandardButton.Ok)
             if ok is not None:
-                QtCore.QTimer.singleShot(0, ok.click)
+                later(ok.click, "OK of a message box", modal)
             else:
-                QtCore.QTimer.singleShot(0, modal.reject)
+                later(modal.reject, "reject of a dialog")
             return
         if step == "wait_window":
             w = window()
@@ -761,7 +841,7 @@ def cmd_gui(args):
                     out["errors"].append("consent dialog without Cancel")
                     next_block()
                     return
-                QtCore.QTimer.singleShot(0, cancel.click)
+                later(cancel.click, "Cancel of the consent dialog", modal, box)
                 go("wait_cancelled")
             elif elapsed() > 120:
                 out["errors"].append("no consent dialog within 120 s; status: " + status_text(state["window"]))
@@ -786,15 +866,18 @@ def cmd_gui(args):
                          if s.minimum() == 5 and s.maximum() == 3600]
                 if len(spins) != 1:
                     out["errors"].append(f"{len(spins)} refresh interval fields in Settings")
-                    QtCore.QTimer.singleShot(0, modal.reject)
+                    later(modal.reject, "reject of a dialog")
                     next_block()
                     return
+                # The fields the dialog names, for what the matrix says it holds.
+                out["settings_labels"] = sorted(
+                    {lb.text() for lb in modal.findChildren(QtWidgets.QLabel) if lb.text()})
                 spins[0].setValue(args.refresh)
                 out["settings_set"] = args.refresh
                 save = None
                 for box in modal.findChildren(QtWidgets.QDialogButtonBox):
                     save = box.button(QtWidgets.QDialogButtonBox.StandardButton.Save)
-                QtCore.QTimer.singleShot(0, save.click)
+                later(save.click, "Save of the Settings dialog", modal, box)
                 go("wait_settings_closed")
             elif elapsed() > 30:
                 out["errors"].append("no Settings dialog within 30 s")
@@ -822,15 +905,15 @@ def cmd_gui(args):
                 yes = modal.button(QtWidgets.QMessageBox.StandardButton.Yes)
                 if yes is None:
                     out["errors"].append("read-only preview without Yes")
-                    QtCore.QTimer.singleShot(0, modal.reject)
+                    later(modal.reject, "reject of a dialog")
                     next_block()
                     return
-                QtCore.QTimer.singleShot(0, yes.click)
+                later(yes.click, "Yes of the read-only preview", modal)
                 go("wait_audit")
             elif isinstance(modal, QtWidgets.QMessageBox):
                 # Another box: recorded and closed as the catch-all does.
                 out["message_boxes"].append(f"{modal.windowTitle()}: {modal.text()}")
-                QtCore.QTimer.singleShot(0, modal.reject)
+                later(modal.reject, "reject of a dialog")
             elif elapsed() > 30:
                 out["errors"].append("no read-only preview within 30 s; status: " + status_text(state["window"]))
                 go("wait_audit")
@@ -1002,7 +1085,7 @@ def main(argv=None):
     p.set_defaults(func=cmd_matrix)
 
     p = sub.add_parser("matrix-entries")
-    p.add_argument("--column", choices=["tui", "gui"], required=True)
+    p.add_argument("--column", choices=["tui", "gui", "gui-fields"], required=True)
     p.add_argument("--page", default=str(REPO_ROOT / "docs" / "wiki" / "CLI-&-Script-Reference.md"))
     p.set_defaults(func=cmd_matrix_entries)
 

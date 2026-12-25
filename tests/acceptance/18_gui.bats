@@ -81,6 +81,20 @@ teardown_file() {
     fi
   done < "$ACC_DIR/state/gui-controls"
   jq -c '.buttons' "$ACC_DIR/state/gui-basic.json"
+  # What the matrix says a dialog holds ("Settings dialog: Default profile")
+  # is a field of the Settings dialog, which the basic run opened.
+  local field
+  python3 -I "$ACC_DRIVE" matrix-entries --column gui-fields > "$ACC_DIR/state/gui-fields"
+  while IFS=$'\t' read -r c field; do
+    if [ "$c" != "Settings" ]; then
+      echo "the matrix names a field of $c, a dialog the run did not open" >&2
+      missing=$((missing + 1))
+    elif ! jq -e --arg f "$field" '.settings_labels | index($f) != null' "$ACC_DIR/state/gui-basic.json" > /dev/null; then
+      echo "no field $field in the Settings dialog" >&2
+      missing=$((missing + 1))
+    fi
+  done < "$ACC_DIR/state/gui-fields"
+  jq -c '.settings_labels' "$ACC_DIR/state/gui-basic.json"
   [ "$missing" -eq 0 ]
 }
 
