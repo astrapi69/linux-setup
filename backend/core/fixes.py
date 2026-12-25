@@ -10,7 +10,14 @@ FIXES = {
     "ssh.password_auth_enabled": {
         "description": (
             "Disables SSH password authentication (PasswordAuthentication no) "
-            "in /etc/ssh/sshd_config. A backup is created first; the config is "
+            "in /etc/ssh/sshd_config. First it asks scripts/check-ssh-key-login.sh "
+            "whether you can log in over SSH with a key. Without a yes it changes "
+            "nothing and is reported as not applied, with the check's answer: "
+            "password login off would end SSH access for whoever has no working "
+            "key login. Applied on its own on a terminal (sudo linux-setup fix "
+            "ssh.password_auth_enabled), it then shows that answer and is applied "
+            "only when you agree to it; Apply All Fixes and --yes never agree for "
+            "you. With a yes, a backup is created first; the config is "
             "validated with sshd -t and restored on failure. sshd -t needs the "
             "directory /run/sshd, which the SSH service creates when it starts: "
             "when it is missing, the fix creates it first (owner root, mode "

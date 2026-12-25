@@ -246,6 +246,17 @@ is_profile_name() {
   [[ ${#name} -le 64 ]]
 }
 
+# is_user_name <value>: true when the value is a user name as passwd holds
+# it: no whitespace, ":", "/" or ",", which would break the passwd entry,
+# the line of a plan or a command printed for the admin. The same test as
+# is_user_name in check-ssh-key-login.sh, which runs on its own and keeps
+# its copy (tests/python/test_check_ssh_key_login.py binds the two); the
+# ranges are read in the C locale, as the check reads them.
+is_user_name() {
+  local LC_ALL=C
+  [[ "$1" =~ ^[A-Za-z0-9._][A-Za-z0-9._@-]*[$]?$ ]]
+}
+
 # is_mail_address <value>: true when the value is one e-mail address in the
 # form mail.recipient takes: ASCII letters, digits, ".", "_", "+" and "-"
 # before exactly one "@", the first a letter or digit and no empty part
@@ -500,6 +511,41 @@ install_root_dir() {
     sudo install -d -m "$1" -o root -g root "$2"
   fi
 }
+
+# --- What AIDE watches, and the lock of its baseline (issue #151).
+
+# aide_watched_trees <aide.conf>: the trees the configuration adds to the
+# database, one per line, each once: the path of every regular rule ("/"
+# then the path, then the attributes) and every equals rule ("=/..."). A
+# rule's path is a regular expression matched from the start of a path
+# (aide.conf(5) of AIDE 0.19.2, RULES); one that holds a character with a
+# meaning in a regular expression other than "." stands for the directory
+# before that character. Only trees that exist are printed. Negative rules
+# ("!", "-") are left out: a tree that holds one is searched whole.
+aide_watched_trees() {
+  local conf="$1" path special='[][\^$*+?(){}|]'
+  awk '/^=?\// { p = $1; sub(/^=/, "", p); print p }' "$conf" 2>/dev/null |
+    while IFS= read -r path; do
+      if [[ "$path" =~ $special ]]; then
+        path="${path%%"${BASH_REMATCH[0]}"*}"
+        path="${path%/*}"
+      fi
+      path="${path%/}"
+      [[ -n "$path" ]] || path=/
+      if [[ -e "$path" || -L "$path" ]]; then
+        printf '%s\n' "$path"
+      fi
+    done | awk '!seen[$0]++'
+}
+
+# The lock that keeps a renewal of the AIDE baseline (install-aide.sh) and
+# an AIDE check (check-aide.sh) apart, below /run, which aide.conf excludes.
+# AIDE 0.19.2 locks only the files it writes (src/be.c, be_init: fcntl
+# F_SETLK on a database or report opened for writing), and a check writes
+# neither, so a check could otherwise run while a renewal replaces the
+# baseline and clears the last report. flock(1) is part of util-linux.
+# LS_AIDE_LOCK is the seam of the path.
+AIDE_LOCK="${LS_AIDE_LOCK:-/run/linux-setup-aide.lock}"
 
 # write_defaults_file <repo> <log_dir> [<profile>]: write
 # /etc/default/linux-setup, the EnvironmentFile= of security-check.service,

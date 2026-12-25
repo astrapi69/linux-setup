@@ -59,7 +59,7 @@ CLI=(python3 -I "$REPO_ROOT/backend/linux_setup_cli.py")
 TUI_PROFILE="desktop"
 
 # What the question before harden says about SSH, in this one place.
-HARDEN_SSH_NOTE="The SSH baseline switches off password login and root login over SSH: on a machine you reach over SSH, key login as a user other than root must work first."
+HARDEN_SSH_NOTE="The SSH baseline switches off password login and root login over SSH. harden applies it only where scripts/check-ssh-key-login.sh confirms key login over SSH for you (the user behind sudo); otherwise it leaves SSH as it is and reports why. The check cannot see your client: on a machine you reach over SSH, make sure your key login works first."
 
 # Helpers
 run_cmd() {

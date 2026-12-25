@@ -359,13 +359,19 @@ class LinuxSetupService(ServiceInterface):
     @method()
     async def Preview(self, profile: 's') -> 's':
         # The plan for the consent flow (issue #86). It changes nothing, but
-        # the plan mode runs as root, so it asks for the read action.
+        # the plan mode runs as root, so it asks for the read action, before
+        # anything else runs: the key login check below starts only for an
+        # authorized caller. The plan is made for the caller, as Harden
+        # makes it and runs harden: whether the SSH baseline is applied
+        # depends on that user.
         profile = _profile_arg(profile)
         await self._authorize("Preview")
         # One plan at a time: a Preview while another one runs is refused.
         with self._guard("preview"), self._record("preview", buffered=True) as run:
+            caller_env = await self._caller_env()
             plan = _checked_plan(
-                await self._in_thread(feeding, run.output.write, run_plan, profile))
+                await self._in_thread(feeding, run.output.write, run_plan, profile,
+                                      extra_env=caller_env))
         sender = auth.current_sender.get()
         if sender is not None:
             if _is_plan(plan):
@@ -452,9 +458,12 @@ class LinuxSetupService(ServiceInterface):
             # computed again too (issue #221).
             with self._record("harden") as run:
                 # Consent binding (issue #86): apply only the exact previewed plan.
+                # The plan is made for the caller, as Preview made it.
                 sender = auth.current_sender.get()
                 expected = self._preview_hashes.get(sender) if sender else None
-                plan = _checked_plan(await self._in_thread(run_plan, profile))
+                caller_env = await self._caller_env()
+                plan = _checked_plan(
+                    await self._in_thread(run_plan, profile, extra_env=caller_env))
                 if not _is_plan(plan):
                     raise DBusError(
                         PLAN_CHANGED,
@@ -471,8 +480,7 @@ class LinuxSetupService(ServiceInterface):
                 # not restart the service it runs in (that would end the script),
                 # so it is told who started it, and the daemon restarts itself
                 # once the caller has its answer.
-                env = await self._caller_env()
-                env["LS_DAEMON_RUN"] = "1"
+                env = dict(caller_env, LS_DAEMON_RUN="1")
                 ok, meta = await self._in_thread(run_provision, "harden", profile=profile,
                                                  extra_env=env, on_log=run.set_log)
         except BaseException:

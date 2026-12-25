@@ -13,10 +13,13 @@ set -euo pipefail
 #
 # provision-security.sh harden calls it twice: --no-baseline in the middle
 # of the run, --renew at its end, after the last step that writes below the
-# watched trees (/etc, /usr, ...). Run --renew by hand after package updates
-# you have looked at: sudo bash scripts/install-aide.sh --renew
-# LS_AIDE_DB, LS_AIDE_CONF, LS_AIDE_SYSTEM_REPORT and
-# LS_AIDE_PRE_RENEW_REPORT override the paths (test seams).
+# watched trees (/etc, /usr, ...), when the run changed something there or
+# there is no baseline yet. Run --renew by hand after package updates you
+# have looked at: sudo bash scripts/install-aide.sh --renew (it always
+# renews; started without root, it starts itself again through sudo).
+# LS_AIDE_DB, LS_AIDE_CONF, LS_AIDE_SYSTEM_REPORT,
+# LS_AIDE_PRE_RENEW_REPORT and LS_AIDE_LOCK override the paths (test
+# seams).
 
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
@@ -92,7 +95,36 @@ renew_baseline() {
   log "AIDE baseline renewed: $AIDE_DB"
 }
 
+# take_aide_lock: hold AIDE_LOCK (common.sh) until this script ends, so that
+# no AIDE check (check-aide.sh) runs while the baseline is renewed: a check
+# then would compare the files with the baseline that is being replaced,
+# and its report could follow the renewal's empty one. A check that runs
+# when the renewal starts is waited for, at most LS_AIDE_LOCK_WAIT seconds
+# (default 3600); the renewal then fails and the old baseline stays.
+AIDE_LOCK_WAIT="${LS_AIDE_LOCK_WAIT:-3600}"
+[[ "$AIDE_LOCK_WAIT" =~ ^[0-9]+$ ]] || AIDE_LOCK_WAIT=3600
+take_aide_lock() {
+  if ! command -v flock >/dev/null 2>&1; then
+    warn "flock (util-linux) not found: the renewal runs without the lock that keeps an AIDE check out"
+    return 0
+  fi
+  exec 9>"$AIDE_LOCK"
+  if flock -n 9; then
+    return 0
+  fi
+  log "An AIDE check runs right now; the renewal waits for it to end (at most $AIDE_LOCK_WAIT seconds)"
+  if ! flock -w "$AIDE_LOCK_WAIT" 9; then
+    err "AIDE renewal not done: the AIDE check did not end within $AIDE_LOCK_WAIT seconds; the old baseline stays"
+    return 1
+  fi
+}
+
 if [[ "$MODE" == "renew" ]]; then
+  # The lock lies below /run, where only root writes.
+  if [[ ${EUID:-$(id -u)} -ne 0 ]]; then
+    exec sudo bash "${BASH_SOURCE[0]}" --renew
+  fi
+  take_aide_lock
   renew_baseline
   exit 0
 fi

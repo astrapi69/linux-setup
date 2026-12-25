@@ -135,7 +135,11 @@ Applies every **fixable** finding currently shown, sequentially:
 consent dialog lists them → polkit → each fix runs in turn, its output
 in the output log while it runs and the status line naming which fix of
 how many, and is reported as applied or not applied; the firewall fix
-backs up the UFW files it changes, as harden does.
+backs up the UFW files it changes, as harden does. The SSH password fix
+(`ssh.password_auth_enabled`) is applied only when the key login check
+confirms that you can log in over SSH with a key; otherwise it is left
+out, and its line in the outcome gives the check's answer and how to
+apply it deliberately. Apply All Fixes never agrees to it for you.
 If none are fixable, an info dialog explains that
 informational findings have no automatic fix.
 
@@ -160,7 +164,15 @@ Opens the settings dialog — see the full field reference below.
   `ssh.password_auth_enabled`, `firewall.disabled`, `lynis.KRNL-5830`.
   Each fix asks consent first; the consent dialog says what it changes
   and whether it makes a backup. While the fix runs, its output appears in
-  the output log.
+  the output log. The SSH password fix asks the key login
+  check before it changes anything: without a yes it is not applied, and
+  the message gives the check's answer, what applying it would mean
+  (password login over SSH switched off although no working key login was
+  found, so that a machine reached only over SSH can no longer be entered)
+  and that only `sudo linux-setup fix ssh.password_auth_enabled` on a
+  terminal can apply it all the same, after you agree to that text. The
+  dashboard cannot give that consent: the daemon's `Fix` takes the fix id
+  only.
 - All other findings (process, sysctl, SSH baseline, updates, AppArmor,
   USBGuard, AIDE, compliance) are informational — remediation via the
   [Hardening Guide](Hardening-Guide.md) or harden.
@@ -283,15 +295,19 @@ CLI equivalent: `linux-setup config list|get|set` (user-level).
    shown before that authentication.
    An action can carry a note in words, shown on its own line: the SSH
    baseline's drop-in says that it switches off password login and root
-   login over SSH, and that key login as a user other than root must work
-   before applying.
+   login over SSH, and whether harden applies it. The daemon makes the
+   preview for the caller and checks key login over SSH for that user
+   (`scripts/check-ssh-key-login.sh`): the entry shows the drop-in with
+   what the check found, or the action `unchanged` with the reason and
+   what to do, when harden will leave SSH as it is.
 2. **Report + consent** — the plan is shown; nothing is applied before an
    explicit click on *Apply changes*.
 3. **Authentication** — `Harden` asks polkit for
    `org.astrapi.linux-setup.manage` (`auth_admin_keep`). The authorization
    for read from step 1 does not hold for it.
 4. **Plan binding** — the daemon remembers the previewed plan hash per
-   caller; `Harden` refuses if the plan changed since consent. Only a plan
+   caller; `Harden` refuses if the plan changed since consent, also when
+   the answer about key login over SSH changed. Only a plan
    binds: a preview that returned an error keeps no binding (and ends an
    earlier one), and `Harden` refuses when it cannot compute the plan.
 5. **Outcome report** — after the run: what was applied, status, findings.

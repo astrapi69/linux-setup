@@ -127,13 +127,18 @@ def _report_path():
     return os.path.join(user_home, "linux-setup-report", "latest.md")
 
 
-def run_plan(profile: str = "desktop"):
+def run_plan(profile: str = "desktop", extra_env=None):
     """Read-only preview of what harden would do (issue #86).
 
     Runs provision-security.sh plan (no root needed) and returns the
     parsed action plan. A profile that is not a profile name raises
     ValueError before anything runs (check_profile_name); otherwise this
     never raises, errors come back as {"error": ...}.
+
+    extra_env is added to the plan's environment, as run_provision adds it
+    to the run's: the daemon passes its caller as SUDO_USER, so that the
+    plan asks whether that user can log in over SSH with a key, as the
+    harden run it previews does.
     """
     check_profile_name(profile)
     script = pathlib.Path(__file__).resolve().parents[1] / "scripts" / "provision-security.sh"
@@ -142,6 +147,8 @@ def run_plan(profile: str = "desktop"):
     fd, plan_path = tempfile.mkstemp(suffix=".json", prefix="linux-setup-plan-")
     os.close(fd)
     env = os.environ.copy()
+    if extra_env:
+        env.update(extra_env)
     env["LS_PLAN_OUT"] = plan_path
     try:
         proc = _capture(["bash", str(script), "plan", "--profile", profile], 120, env=env)
@@ -506,6 +513,12 @@ def run_provision(mode: str, profile: str = "", quick: bool=False, extra_env=Non
                 run_json.get("fix_error") or FIX_NOT_REPORTED)
             if run_json.get("fix_note"):
                 meta["fix_note"] = run_json["fix_note"]
+            # A fix left out for want of consent (the SSH password fix when
+            # key login over SSH is not confirmed) names the text a person
+            # agrees to before it is applied all the same.
+            consent_text = run_json.get("fix_consent")
+            if not applied and isinstance(consent_text, str) and consent_text:
+                meta["fix_consent"] = consent_text
         meta["fix_applied"] = applied
         meta["ok"] = applied
         if problem:

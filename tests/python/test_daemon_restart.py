@@ -36,7 +36,7 @@ def events(monkeypatch):
         return True, dict(META, mode=mode)
 
     monkeypatch.setattr(auth, "require_authorization", allow)
-    monkeypatch.setattr(linux_setupd, "run_plan", lambda profile: PLAN)
+    monkeypatch.setattr(linux_setupd, "run_plan", lambda profile, **kwargs: PLAN)
     monkeypatch.setattr(linux_setupd, "run_provision", run_provision)
     monkeypatch.setattr(linux_setupd, "_restart_self", lambda: recorded.append(("restart",)))
     monkeypatch.setattr(linux_setupd, "RESTART_DELAY_SEC", 0)

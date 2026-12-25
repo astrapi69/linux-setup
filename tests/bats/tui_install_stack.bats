@@ -132,6 +132,8 @@ run_tui() {
   [ "$status" -eq 0 ]
   [[ "$output" == *"provision-security.sh harden --profile desktop"* ]]
   [[ "$output" == *"password login and root login over SSH"* ]]
+  [[ "$output" == *"harden applies it only where scripts/check-ssh-key-login.sh confirms key login over SSH for you"* ]]
+  [[ "$output" == *"otherwise it leaves SSH as it is"* ]]
   [[ "$output" == *"the plan of the preview"* ]]
 }
 

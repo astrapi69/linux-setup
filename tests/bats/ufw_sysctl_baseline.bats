@@ -26,6 +26,11 @@ setup() {
   : > "$CALLS"
   UFW_CONF="$STUB/ufw-sysctl.conf"
   BACKUPS="$STUB/backups"
+  # UFW's ufw.conf (LS_UFW_CONF), which harden reads for an active firewall:
+  # it does not start at boot, so harden enables an active firewall as well.
+  # The runner's /etc/ufw/ufw.conf is not read.
+  UFW_MAIN_CONF="$STUB/ufw.conf"
+  printf 'ENABLED=no\n' > "$UFW_MAIN_CONF"
   cat > "$UFW_CONF" <<'EOF'
 #
 # Configuration file for setting network variables. Please note these settings
@@ -99,8 +104,8 @@ teardown() {
 # into the temp directory, and leaves the path of that run's JSON in
 # $RUN_JSON, taken from the run's own output.
 provision() {
-  run sudo env PATH="$STUB:$PATH" LS_UFW_SYSCTL_CONF="$UFW_CONF" LS_BACKUP_DIR="$BACKUPS" \
-    bash "$REPO_ROOT/scripts/provision-security.sh" "$@"
+  run sudo env PATH="$STUB:$PATH" LS_UFW_SYSCTL_CONF="$UFW_CONF" LS_UFW_CONF="$UFW_MAIN_CONF" \
+    LS_BACKUP_DIR="$BACKUPS" bash "$REPO_ROOT/scripts/provision-security.sh" "$@"
   [ "$status" -eq 0 ]
   RUN_JSON="$(printf '%s\n' "$output" | grep -oE '/var/log/linux-setup/provision-security_[0-9_-]+\.json' | tail -n 1)"
   [ -n "$RUN_JSON" ]
@@ -201,8 +206,11 @@ ufw_backups() {
 @test "the baseline is applied again after the UFW step, for a firewall that was already active" {
   # ufw-init start does nothing when the firewall is already started
   # (ufw-init-functions, ufw_start: "Firewall already started"), so the
-  # file is not read again; the baseline must be re-applied by harden.
+  # file is not read again; the baseline must be re-applied by harden. The
+  # firewall is active but does not start at boot (ENABLED=no in ufw.conf),
+  # so harden enables it.
   touch "$STUB/ufw.active"
+  grep -qx 'ENABLED=no' "$UFW_MAIN_CONF"
   provision harden
   local enable last
   enable="$(line_of '^ufw --force enable')"
