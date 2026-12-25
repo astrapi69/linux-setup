@@ -11,9 +11,9 @@ The first release. Until now linux-setup was used from a checkout and had no tag
 2026-12-19 that stood in this file named a release that never took place, and this entry replaces it. The
 release holds the provisioning script (`audit`, `harden`, `fix`, `plan`), the verification scripts, the
 D-Bus daemon, the GUI, the CLI, the TUI and the systemd units. The groups below describe it against the
-development state before it, the section 0.1.0 below; of the parts that existed then in a first form (the
-GUI, the CLI, the TUI, the daemon, the daily check), Added names what is new in them. Development is paused
-after this release, see the README.
+section 0.1.0 below, and so include the changes that the branch `main` already held before this release;
+of the parts that existed then in a first form (the GUI, the CLI, the TUI, the daemon), Added names what is
+new in them. Development is paused after this release, see the README.
 
 ### Breaking Changes
 
@@ -25,7 +25,7 @@ A system set up from an earlier checkout meets these changes of behaviour:
   the same as `make harden`, and the TUI's "Install Security Stack" runs harden with the profile picked in
   the TUI (desktop by default) after showing its plan; `scripts/install-security.sh` is removed. Until now
   these two entries installed a smaller stack without the sysctl and SSH baselines, AIDE and the daemon
-  (PR #208).
+  (PRs #208, #216).
 - **Harden runs no scanner**: `harden` no longer runs Lynis and chkrootkit. They belong to `audit`, and a
   harden run says so among its findings (`scan.not_run_in_harden`). `audit` runs chkrootkit, limited to 120
   seconds; `audit --quick`, which the GUI's Run Quick Audit uses, leaves it out (PRs #152, #171,
@@ -40,8 +40,9 @@ A system set up from an earlier checkout meets these changes of behaviour:
   `rollback.sh --restore`, `linux-setup rollback restore` and the GUI take the backup by its name as `--list`
   prints it (a file directly in the backup directory, not a link, not a path) and as the target one of the
   files linux-setup backs up; the backup must be one of that file. Anything else is refused before a file is
-  copied, with exit code 2: a refused name or target with one line on stderr that says why, a wrong call
-  with the usage. The first argument is the backup's name, no longer its path (PR #191).
+  copied, with exit code 2 (the GUI shows the refusal): a refused name or target with one line on stderr
+  that says why, a wrong call of `rollback.sh` with its usage, `linux-setup rollback restore` without BACKUP
+  and TARGET with one line. The first argument is the backup's name, no longer its path (PR #191).
 - **Profiles**: a profile is given by its name, the file name in `security/profiles` without `.conf`: 1 to 64
   ASCII letters, digits, `_` and `-`, the first a letter or digit. The script stops with "Not a profile
   name", the CLI exits 2, and the daemon's Preview, Audit and Harden answer with
@@ -50,8 +51,8 @@ A system set up from an earlier checkout meets these changes of behaviour:
   module `backend.linux_setupd` of the installed tree (the unit sets
   `WorkingDirectory=/usr/local/lib/linux-setup`); a manual start is
   `cd /usr/local/lib/linux-setup && sudo venv/bin/python -m backend.linux_setupd`. From a checkout without
-  poetry the GUI starts with `python -m gui.app` in the repository root. The entry point `linux-setup-gui`
-  and the start of the CLI as a file stay as they were (PR #172, issue #146).
+  poetry the GUI still starts with `python -m gui.app` in the repository root. The entry point
+  `linux-setup-gui` and the start of the CLI as a file stay as they were (PR #172, issue #146).
 - **Daemon, authorization**: the daemon asks polkit before every method except `Version` and `RunOutput`,
   for one of two actions. `org.astrapi.linux-setup.read` stands for the methods that read the state or run
   an audit or a check (`Preview`, `GetLatest`, `GetSettings`, `ListBackups`, `ReadBackup`, `Audit`,
@@ -70,8 +71,8 @@ A system set up from an earlier checkout meets these changes of behaviour:
   restore and the preview run in worker threads, so other calls (the last result, the settings) are answered
   meanwhile. A call that would start a second run of the same kind ends at once with the new error
   `org.astrapi.LinuxSetup1.Error.InProgress` and starts nothing, instead of queuing behind the first; Audit,
-  Harden, Fix, a restore and a change of the settings count as one kind, each check and the preview as a
-  kind of its own (PR #199).
+  Harden, Fix, a restore and a change of the settings count as one kind, each check, the preview and the
+  listing of the backups as a kind of its own (PR #199).
 - **Settings, mail recipient**: `mail.recipient` is empty (no mail) or one e-mail address (ASCII letters,
   digits, `.`, `_`, `+`, `-` before one `@`, then a host name; at most 64 characters before the `@` and 254
   in all). The daemon's `SetSettings` answers `InvalidArgs` before anything is saved. A stored value that is
@@ -116,9 +117,9 @@ A system set up from an earlier checkout meets these changes of behaviour:
   answer (yes, no or cannot tell) with its reason (PRs #187, #211).
 - **SSH, audit**: the audit reports `ssh.kbd_interactive_with_pam` when sshd allows keyboard-interactive
   login with `UsePAM yes`, which keeps password login over SSH possible even with `PasswordAuthentication
-  no`, and `ssh.config_unreadable` when the SSH server's configuration cannot be read. The audit and harden
-  read the effective configuration in one place, `sshd -T` first and `sshd -G` where sshd has it (PRs #202,
-  #228).
+  no`, and `ssh.config_unreadable` when the SSH server's configuration cannot be read. The audit,
+  harden's firewall step and the SSH password fix read the effective configuration in one place, `sshd -T`
+  first and `sshd -G` where sshd has it; the key login check reads it with `sshd -T` only (PRs #202, #228).
 - **Automatic updates**: unattended-upgrades installed and enabled, verified through apt-config (#67,
   PR #85).
 - **Falco**: `harden` installs the package, the local rules and the service (#68, PR #87). The audit and the
@@ -171,15 +172,15 @@ A system set up from an earlier checkout meets these changes of behaviour:
   replaces the previous one (PRs #232, #247).
 - **D-Bus daemon**: `harden` installs the daemon: its code and a venv of its own under
   `/usr/local/lib/linux-setup`, owned by root, the polkit policy, the bus configuration and the unit
-  `linux-setupd.service`, and restarts it; a harden the daemon itself runs restarts it only after the run
-  has delivered its result (#108, #120, PRs #114, #121, #158). Into the venv harden installs dbus-next in the
+  `linux-setupd.service`, and restarts it; when the daemon itself runs harden, the daemon restarts itself
+  only after the run has delivered its result (#108, #120, PRs #114, #121, #158). Into the venv harden installs dbus-next in the
   one version `packaging/daemon-requirements.txt` names (0.2.3), with `pip install --require-hashes
   --no-deps`; a venv that already holds it gets no install call (PRs #137, #178). The daemon checks what a
   script wrote against the model before it hands it on: a plan that does not match cannot be applied, and a
   run whose findings do not match is shown as "findings unknown", never as all clear (PR #243, issue #146).
 - **GUI**: new in the dashboard are Details on the finding cards, "Apply Fix" only on the findings that have
   a fix, "Apply All Fixes" and "Show All Details" (#128, PR #129), a backup browser that restores every file
-  `rollback.sh` restores (PRs #104, #223), and the buttons Check Processes, AIDE Check and Compliance Scan
+  `rollback.sh` restores (PRs #105, #223), and the buttons Check Processes, AIDE Check and Compliance Scan
   (#78, PRs #104, #105). "Run Full Audit" beside "Run Quick Audit" runs the audit with chkrootkit (PR #194).
 - **GUI, a run while it goes on**: the window shows a run's output and its state, for the audits, harden, a
   fix, the checks, the preview of Apply All Safe Fixes and a restore: the output log fills once a second,
@@ -194,22 +195,20 @@ A system set up from an earlier checkout meets these changes of behaviour:
   so an audit or harden run from the CLI or the TUI shows up without a click. Each is read when it is used,
   so a change counts without a restart (PRs #217, #240, #245, issue #88).
 - **CLI**: the new subcommands `plan`, `processes`, `aide`, `rollback`, `compliance` and `config` beside
-  `audit`, `harden`, `fix` and `latest`, and the entry point `linux-setup` (#78, #110, PRs #103, #118, #244).
+  `audit`, `harden`, `fix` and `latest`, and the entry point `linux-setup` (#78, #110, PRs #98, #101, #103,
+  #118, #244).
   `linux-setup aide` needs root (exit code 2 without) and ends with 0 for no differences, 1 for differences
   or a check that gave no result, 3 when AIDE is not installed, 4 while a renewal of the baseline runs.
   `processes --json` and `compliance --json` print only the JSON document on standard output (PR #235).
 - **TUI**: new entries, with which `scripts/linux-setup-ui.sh` reaches every capability of the capability
-  matrix: the plan for a profile you pick, install with that plan shown first, the full and the quick audit,
-  a targeted fix with the consent text the CLI shows, the AIDE check, the restore of a backup, the summary
-  of the last run and your settings (PRs #216, #229, #234). Tests keep the matrix's CLI and TUI columns
-  without a gap.
+  matrix: the plan for a profile you pick, the full and the quick audit, a targeted fix with the consent
+  text the CLI shows, the AIDE check, the restore of a backup, the summary of the last run and your
+  settings; install now shows that plan first (PRs #216, #229, #234). Tests keep the matrix's CLI and TUI
+  columns without a gap.
 - **Audit, state of the hardening**: `audit` and the look at the system a `harden` run ends with run the
   checks of the hardening itself (packages, services, sysctl, SSH, automatic updates, AppArmor, AIDE, the
   firewall) and list their findings with those of the process check, and in `audit` with those of Lynis
   (PRs #160, #165).
-- **Log retention**: `harden` installs a logrotate entry. The daily check logs are rotated weekly; the log,
-  JSON file and report of each `provision-security.sh` run are removed by the monthly rotation (PRs #154,
-  #188).
 - **Documentation**: the wiki lives in the repository under `docs/wiki/` (#53, PR #54), with a FAQ on
   scanner false positives, long scanner runs and mail (PRs #138, #139, #144, #175, #206), an "Architecture"
   section in `Development.md` (PR #243) and the same navigation on every page (PR #136).
@@ -223,8 +222,8 @@ A system set up from an earlier checkout meets these changes of behaviour:
   written only when they are missing or differ in content, owner or mode; UFW is enabled and its default
   policies are set only when they are not so already; a running Falco is restarted only when harden
   installed the package or changed the rules; `apt update` runs only when the package lists are six hours
-  old or older or missing, and once more when an install fails on lists that were not updated, and
-  `install-aide.sh` does the same; `rkhunter --propupd` runs only when packages changed since the last one
+  old or older or missing; when an install fails on lists that were not updated, it runs and the install is
+  tried once more, and `install-aide.sh` does the same; `rkhunter --propupd` runs only when packages changed since the last one
   or no property database exists. `plan` lists `apt update` and `rkhunter --propupd` as conditional steps
   (PRs #171, #233, issue #151).
 - **Harden, installed code**: scripts and units run from `/usr/local/lib/linux-setup`, owned by root, not
@@ -236,7 +235,10 @@ A system set up from an earlier checkout meets these changes of behaviour:
   JSON report (`/var/lib/linux-setup/reports/security_report.json`), and reports as findings a stopped
   security service (`service.not_running.<unit>`), a missing package (`package.missing.<package>`) and a
   firewall that is switched off (`firewall.disabled`); a masked unit stands in the report's list
-  `services.masked` and is not reported as stopped (#111, PRs #117, #154, #155, #164, #166).
+  `services.masked` and is not reported as stopped (#111, #112, PRs #117, #154, #155, #164, #166).
+- **Log retention**: `harden` installs the logrotate entry, which only `install-security.sh` installed
+  before. The daily check logs stay rotated weekly; the log, JSON file and report of each
+  `provision-security.sh` run are removed by a monthly rotation (PRs #154, #188).
 - **Report of a run**: root writes the run's report beside the run's log and JSON
   (`/var/log/linux-setup/provision-security_<ts>.md`). The copy `latest.md` in the home of the user who
   started the run, from a terminal or from the GUI, is written by a process of that user and is that user's
@@ -263,8 +265,9 @@ A system set up from an earlier checkout meets these changes of behaviour:
   `backend/core`, persistence in `backend/storage/` and the services in `backend/services.py`; `latest.json`
   and `latest.md` are written atomically. The move itself changed no text, message or setting key
   (PRs #177, #200, issue #146).
-- **Dependencies**: the lock file holds PySide6 6.12.1, the long-term-supported line of Qt, where it held
-  6.10.0, a line Qt no longer supports.
+- **Dependencies**: the lock file holds PySide6 6.12.1 where it held 6.10.0. Qt's list of supported
+  versions (https://doc.qt.io/qt-6/qt-releases.html, read 2026-12-25) names 6.12 as supported and 6.10 as
+  ended.
 - **Documentation**: the README, SECURITY.md, CONTRIBUTING.md and the wiki were read statement by statement
   against the code and corrected (#55, PRs #56, #57, #107, #193); the wiki's commands that read the daily
   check's log list `/var/log/linux-setup` as root (PR #234); comments and Makefile texts are in English,
@@ -302,8 +305,9 @@ A system set up from an earlier checkout meets these changes of behaviour:
   ended in `AccessDenied` on a real system (PR #237).
 - **Firewall and SSH port**: `harden` allowed only the OpenSSH profile (port 22) before it enabled UFW with
   "deny incoming". The ports now come from the SSH server's effective configuration, each gets its rule
-  first, and when a rule cannot be added or the ports are unknown, UFW's rules, policies and state are left
-  as they are, with the finding `firewall.ssh_rule_missing` (PRs #160, #228).
+  first, and when a rule cannot be added or the ports are unknown, UFW's policies and state are left as
+  they are, and so are its rules apart from those added before the failure, with the finding
+  `firewall.ssh_rule_missing` (PRs #160, #228).
 - **Firewall state**: every `harden` run recorded "UFW firewall enabled" without looking, and neither the
   audit nor the daily check asked UFW for its state. They record what `ufw status` says; the fix
   `firewall.disabled` counts as applied only when UFW is active afterwards (PRs #160, #166).
@@ -369,13 +373,14 @@ A system set up from an earlier checkout meets these changes of behaviour:
 - The daemon's interface XML declares a signal `RunCompleted` that the daemon never emits; the caller learns
   the end of its run from the reply of its call or from `RunOutput`, any other client from `GetLatest`.
 - GUI: the Apply Fix buttons of the finding cards stay enabled while a restore of a backup runs; a click is
-  refused by the daemon with `InProgress`, shown in place of the finding cards, and nothing is changed.
+  refused by the daemon with `InProgress`, shown in place of the finding cards, and nothing is changed, but
+  the buttons that start a run are enabled again while the restore runs.
 - GUI: an unexpected error inside the daemon is shown as the D-Bus library reports it, with the daemon's
   traceback in one line, not as a message written for the user.
 - `plan` does not list the creation of sshd's runtime directory `/run/sshd`, which harden makes when it is
-  missing, and it names only `apt update` and `rkhunter --propupd` as conditional: the other steps harden
-  leaves out when nothing is to change (enabling UFW, the Falco restart, the AIDE baseline) are listed as
-  if they always ran.
+  missing, nor the restart of a running Falco, and it names only `apt update` and `rkhunter --propupd` as
+  conditional: the other steps harden leaves out when nothing is to change (enabling UFW and setting its
+  default policies, the AIDE baseline) are listed as if they always ran.
 - CLI: a value that starts with a dash is taken as an option (`linux-setup config set profile.default -h`
   prints the help); write `--` before the key.
 - TUI: it does not start with the profile of the setting `profile.default` and uses desktop until a profile
