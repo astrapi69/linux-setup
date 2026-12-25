@@ -5,6 +5,9 @@ After=local-fs.target
 [Service]
 Type=oneshot
 ExecStart=/usr/bin/env bash /usr/local/lib/linux-setup/scripts/check-aide.sh
+# Exit 4: the check did not run because harden was renewing the baseline
+# (check-aide.sh); that is no failure of the unit.
+SuccessExitStatus=4
 User=root
 Nice=10
 IOSchedulingClass=idle

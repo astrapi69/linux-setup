@@ -190,3 +190,49 @@ in_root_shell() {
   install_root_dir 0750 "$ROOT_DIR/new"
   [ "$(sudo stat -c '%a %u %g' "$ROOT_DIR/new")" = "750 0 0" ]
 }
+
+# --- aide_watched_trees and the AIDE lock (issue #151): what harden
+# searches for changes of its own run before it renews the AIDE baseline.
+
+@test "aide_watched_trees names the trees of every regular rule of the tuned aide.conf, and no excluded tree lies below one" {
+  local conf="$REPO_ROOT/security/config/aide.conf" expected tree excluded
+  # Read here on its own: the paths of the lines that start with "/", those
+  # that exist, in their order.
+  expected="$(awk '/^\// { print $1 }' "$conf" | while IFS= read -r tree; do
+    if [ -e "$tree" ] || [ -L "$tree" ]; then echo "$tree"; fi
+  done)"
+  [ -n "$expected" ]
+  [ "$(aide_watched_trees "$conf")" = "$expected" ]
+  # The search for changes reads every watched tree whole: an excluded tree
+  # below one of them would make it see changes AIDE does not.
+  while IFS= read -r excluded; do
+    while IFS= read -r tree; do
+      echo "excluded $excluded, watched $tree"
+      [[ "$excluded" != "$tree" && "$excluded" != "$tree"/* ]]
+    done <<< "$expected"
+  done < <(awk '/^[!-]\// { sub(/^[!-]/, "", $1); print $1 }' "$conf")
+}
+
+@test "aide_watched_trees takes an equals rule, cuts a regular expression at the directory before it and leaves out what does not exist" {
+  local dir="$BATS_TEST_TMPDIR/root"
+  mkdir -p "$dir/plain" "$dir/regex/sub" "$dir/equals"
+  {
+    printf '# a comment\n'
+    printf '@@define X y\n'
+    printf '%s/plain Normal\n' "$dir"
+    printf '%s/regex/sub/(a|b)? Normal\n' "$dir"
+    printf '=%s/equals/ Normal\n' "$dir"
+    printf '%s/missing Normal\n' "$dir"
+    printf '!%s/plain/cache\n' "$dir"
+    printf '%s/plain Normal\n' "$dir"
+  } > "$BATS_TEST_TMPDIR/aide.conf"
+  run aide_watched_trees "$BATS_TEST_TMPDIR/aide.conf"
+  [ "$status" -eq 0 ]
+  [ "$output" = "$(printf '%s\n' "$dir/plain" "$dir/regex/sub" "$dir/equals")" ]
+}
+
+@test "check-aide.sh and install-aide.sh use the same AIDE lock" {
+  [ "$AIDE_LOCK" = "/run/linux-setup-aide.lock" ] || [ -n "${LS_AIDE_LOCK:-}" ]
+  grep -qF 'AIDE_LOCK="${LS_AIDE_LOCK:-/run/linux-setup-aide.lock}"' "$REPO_ROOT/scripts/check-aide.sh"
+  grep -qF 'AIDE_LOCK="${LS_AIDE_LOCK:-/run/linux-setup-aide.lock}"' "$REPO_ROOT/scripts/common.sh"
+}

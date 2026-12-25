@@ -8,7 +8,8 @@ set -euo pipefail
 #   bash scripts/check-aide.sh [--update] [--json-out PATH]
 #
 # AIDE_BIN overrides the aide binary (test seam).
-# Exit codes: 0 = no differences, 1 = differences found, 3 = aide missing.
+# Exit codes: 0 = no differences, 1 = differences found, 3 = aide missing,
+# 4 = not run: the baseline is being renewed (see the lock below).
 
 # Root runs (weekly timer) write system-wide so user-side verify/GUI can
 # read the results (issue #112); user runs keep the home path.
@@ -36,6 +37,21 @@ AIDE_BIN="${AIDE_BIN:-aide}"
 if ! command -v "$AIDE_BIN" >/dev/null 2>&1; then
   echo "aide not found; install it with scripts/install-aide.sh" >&2
   exit 3
+fi
+
+# A check as root does not run while install-aide.sh renews the baseline,
+# which harden does at its end: it holds this lock for that time (AIDE_LOCK
+# in common.sh, the same path; this script stands alone in the timer's
+# directory). The check does not wait for it, writes no report and leaves
+# the last one as it is (exit 4). install-aide.sh runs --update itself,
+# under its lock. LS_AIDE_LOCK is the seam of the path.
+AIDE_LOCK="${LS_AIDE_LOCK:-/run/linux-setup-aide.lock}"
+if [[ "$AIDE_ACTION" == "--check" && ${EUID:-$(id -u)} -eq 0 ]] && command -v flock >/dev/null 2>&1; then
+  exec 9>"$AIDE_LOCK"
+  if ! flock -n 9; then
+    echo "harden is renewing the AIDE baseline right now: this check did not run, and the last report stays; run it again when harden has finished" >&2
+    exit 4
+  fi
 fi
 
 # aide exits non-zero when differences are found; capture either way.

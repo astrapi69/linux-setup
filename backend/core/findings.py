@@ -1,7 +1,8 @@
 """What a finding and a check report are (issues #58, #146).
 
 Every producer writes a finding with the same five fields: the run of
-provision-security.sh (its own findings, Lynis' and the merged baseline
+provision-security.sh (its own findings, among them harden's
+ssh.baseline_not_applied with a detail, Lynis' and the merged baseline
 and process checks), verify-security-json.sh, verify-processes.sh,
 check-aide.sh and compliance-scan.sh. Some add fields of their own.
 Fields this model does not name are allowed: a producer may add one

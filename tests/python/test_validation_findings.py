@@ -73,6 +73,37 @@ def test_the_lynis_summary_finding_of_provision_security():
     assert finding_problems(finding) == []
 
 
+_SSH_BASELINE_FINDING = (
+    r"ssh_baseline_not_applied_finding\(\) \{\n"
+    r"  local detail=\"\$\{2:-([^\"$`\\}]*)\}\"\n"
+    r"  jq -n -c --arg title \"\$1\" --arg detail \"\$detail\" '(.*?)'\n\}")
+
+
+@pytest.mark.parametrize("title, detail_of", [
+    ("SSH baseline not applied, SSH left as it was: key login over SSH as alice "
+     "is not confirmed (no: alice has no usable public key in "
+     "/home/alice/.ssh/authorized_keys, /home/alice/.ssh/authorized_keys2).", "default"),
+    ("SSH baseline not applied, SSH left as it was: sshd -t refuses the configuration "
+     "with the drop-in, so harden removed the drop-in again and did not reload sshd.",
+     "refused"),
+], ids=["key-login-not-confirmed", "sshd-t-refuses"])
+def test_the_ssh_baseline_finding_of_provision_security(title, detail_of):
+    """harden left SSH as it was: key login over SSH is not confirmed, or
+    sshd -t refused the configuration before or with the drop-in."""
+    match = re.search(_SSH_BASELINE_FINDING, PROVISION, re.S)
+    assert match, "no ssh_baseline_not_applied_finding in provision-security.sh"
+    default, program = match.groups()
+    refused = re.findall(r'^SSH_BASELINE_REFUSED_DETAIL="([^"$`\\]*)"$', PROVISION, re.M)
+    assert len(refused) == 1
+    detail = default if detail_of == "default" else refused[0]
+    (finding,) = _jq("-n", "-c", "--arg", "title", title, "--arg", "detail", detail, program)
+    assert (finding["id"], finding["title"], finding["severity"], finding["status"],
+            finding["source"], finding["detail"]) == (
+        "ssh.baseline_not_applied", title, "high", "unfixed", "ssh", detail)
+    assert "did not reload sshd" in finding["detail"]
+    assert finding_problems(finding) == []
+
+
 def test_the_aide_renewal_finding_of_provision_security(tmp_path):
     program = _jq_program(r"jq -c --arg report \"\$report\" '(.*?)' \"\$report\"")
     report = tmp_path / "aide_pre_renew_report.json"
@@ -110,14 +141,19 @@ def test_the_findings_provision_security_builds_with_jq(names, program):
 
 
 def test_every_finding_provision_security_appends_is_run_above():
-    """A literal, a jq -n program, or "$finding": the AIDE renewal's, each of
-    Lynis' and each of the process check's (verify-processes.sh), whose
-    programs the tests above and below run."""
+    """A literal, a jq -n program, "$finding": the AIDE renewal's, each of
+    Lynis' and each of the process check's (verify-processes.sh), or the
+    SSH baseline's (ssh_baseline_not_applied_finding), whose programs the
+    tests above and below run."""
     appends = re.findall(r'json_append "findings" ', PROVISION)
     literals = re.findall(r"""json_append "findings" '(\{.*?\})'""", PROVISION)
     variables = re.findall(r'json_append "findings" "\$finding"\n', PROVISION)
+    ssh_baseline = re.findall(r'json_append "findings" "\$\(ssh_baseline_not_applied_finding ', PROVISION)
     assert len(variables) == 3
-    assert len(appends) == len(literals) + len(JQ_N_FINDINGS) + len(variables)
+    # Key login not confirmed; sshd -t refuses the configuration before the
+    # drop-in, or with it (the drop-in put back, or the new one removed).
+    assert len(ssh_baseline) == 4
+    assert len(appends) == len(literals) + len(JQ_N_FINDINGS) + len(variables) + len(ssh_baseline)
 
 
 # --- the check scripts --------------------------------------------------------

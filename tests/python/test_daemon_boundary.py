@@ -104,13 +104,13 @@ def _check_returns(monkeypatch, method, doc):
 # --- a document the model takes goes back as it is ------------------------------
 
 def test_a_plan_the_model_takes_goes_back_as_the_script_wrote_it(svc, monkeypatch):
-    monkeypatch.setattr(linux_setupd, "run_plan", lambda profile: PLAN)
+    monkeypatch.setattr(linux_setupd, "run_plan", lambda profile, **kwargs: PLAN)
     assert _call(svc, "Preview", "desktop") == PLAN
     assert CALLER in svc._preview_hashes
 
 
 def test_the_error_document_of_a_plan_goes_back_as_it_is(svc, monkeypatch):
-    monkeypatch.setattr(linux_setupd, "run_plan", lambda profile: PLAN_ERROR)
+    monkeypatch.setattr(linux_setupd, "run_plan", lambda profile, **kwargs: PLAN_ERROR)
     assert _call(svc, "Preview", "desktop") == PLAN_ERROR
     assert svc._preview_hashes == {}
 
@@ -177,7 +177,7 @@ def test_the_error_text_names_three_problems_and_counts_the_rest(svc, monkeypatc
 
 @pytest.mark.parametrize("doc,problem", list(REFUSED_PLANS.values()), ids=list(REFUSED_PLANS))
 def test_a_plan_the_model_refuses_is_neither_bound_nor_applied(svc, monkeypatch, doc, problem):
-    monkeypatch.setattr(linux_setupd, "run_plan", lambda profile: doc)
+    monkeypatch.setattr(linux_setupd, "run_plan", lambda profile, **kwargs: doc)
     applied = []
     monkeypatch.setattr(linux_setupd, "run_provision",
                         lambda *a, **k: applied.append(a) or (True, dict(RUN, mode="harden")))

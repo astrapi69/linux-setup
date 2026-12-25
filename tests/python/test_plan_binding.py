@@ -8,6 +8,9 @@ no plan could be computed.
 
 import asyncio
 import json
+import os
+import pwd
+import types
 
 import pytest
 from dbus_next.errors import DBusError
@@ -35,7 +38,7 @@ def _with_sender(sender):
 
 
 def test_harden_without_preview_is_refused(svc, monkeypatch):
-    monkeypatch.setattr(linux_setupd, "run_plan", lambda profile: PLAN_A)
+    monkeypatch.setattr(linux_setupd, "run_plan", lambda profile, **kwargs: PLAN_A)
 
     async def run():
         token = _with_sender(":1.10")
@@ -50,7 +53,7 @@ def test_harden_without_preview_is_refused(svc, monkeypatch):
 
 
 def test_harden_after_matching_preview_applies(svc, monkeypatch):
-    monkeypatch.setattr(linux_setupd, "run_plan", lambda profile: PLAN_A)
+    monkeypatch.setattr(linux_setupd, "run_plan", lambda profile, **kwargs: PLAN_A)
     calls = []
     monkeypatch.setattr(linux_setupd, "run_provision", lambda *a, **k: calls.append(a) or (True, META))
 
@@ -69,7 +72,7 @@ def test_harden_after_matching_preview_applies(svc, monkeypatch):
 
 def test_harden_refused_when_plan_changed_since_preview(svc, monkeypatch):
     plans = iter([PLAN_A, PLAN_B])
-    monkeypatch.setattr(linux_setupd, "run_plan", lambda profile: next(plans))
+    monkeypatch.setattr(linux_setupd, "run_plan", lambda profile, **kwargs: next(plans))
 
     async def run():
         token = _with_sender(":1.12")
@@ -85,7 +88,7 @@ def test_harden_refused_when_plan_changed_since_preview(svc, monkeypatch):
 
 
 def test_preview_hashes_are_per_caller(svc, monkeypatch):
-    monkeypatch.setattr(linux_setupd, "run_plan", lambda profile: PLAN_A)
+    monkeypatch.setattr(linux_setupd, "run_plan", lambda profile, **kwargs: PLAN_A)
 
     async def run():
         t1 = _with_sender(":1.20")
@@ -144,7 +147,7 @@ async def _harden_outcome(svc):
 
 @pytest.mark.parametrize("doc", list(NOT_A_PLAN.values()), ids=list(NOT_A_PLAN))
 def test_harden_after_a_preview_without_a_plan_is_refused(svc, monkeypatch, doc):
-    monkeypatch.setattr(linux_setupd, "run_plan", lambda profile: doc)
+    monkeypatch.setattr(linux_setupd, "run_plan", lambda profile, **kwargs: doc)
     calls = _record_provision(monkeypatch)
 
     async def run():
@@ -172,7 +175,7 @@ def test_harden_after_a_preview_without_a_plan_is_refused(svc, monkeypatch, doc)
 
 def test_harden_is_refused_when_no_plan_can_be_computed_at_harden_time(svc, monkeypatch):
     plans = iter([PLAN_A, ERROR_SCRIPT_FAILED])
-    monkeypatch.setattr(linux_setupd, "run_plan", lambda profile: next(plans))
+    monkeypatch.setattr(linux_setupd, "run_plan", lambda profile, **kwargs: next(plans))
     calls = _record_provision(monkeypatch)
 
     async def run():
@@ -191,7 +194,7 @@ def test_harden_is_refused_when_no_plan_can_be_computed_at_harden_time(svc, monk
 
 def test_a_preview_without_a_plan_ends_the_earlier_binding(svc, monkeypatch):
     plans = iter([PLAN_A, ERROR_SCRIPT_FAILED, PLAN_A])
-    monkeypatch.setattr(linux_setupd, "run_plan", lambda profile: next(plans))
+    monkeypatch.setattr(linux_setupd, "run_plan", lambda profile, **kwargs: next(plans))
     calls = _record_provision(monkeypatch)
 
     async def run():
@@ -210,4 +213,80 @@ def test_a_preview_without_a_plan_ends_the_earlier_binding(svc, monkeypatch):
     assert after_the_failed_preview is None
     # The plan agreed to before the failed preview is not applied.
     assert outcome[0] == linux_setupd.PLAN_CHANGED
+    assert calls == []
+
+
+# --- the plan is made for the caller ------------------------------------------
+# Whether harden applies the SSH baseline depends on the invoking user
+# (scripts/check-ssh-key-login.sh). Preview and Harden make the plan with the
+# caller's environment, the one harden then runs with, so an answer that
+# changed between them changes the plan and ends in PLAN_CHANGED.
+
+SSH_DROPIN = "/etc/ssh/sshd_config.d/00-linux-setup.conf"
+SSH_LEFT_AS_IT_IS = {"mode": "plan", "profile": "desktop", "actions": [
+    {"type": "config", "target": SSH_DROPIN, "action": "unchanged",
+     "detail": "/repo/security/config/ssh/00-linux-setup.conf",
+     "note": "Not applied: harden leaves SSH as it is, because key login over SSH as "
+             "alice is not confirmed (no: alice has no usable public key in "
+             "/home/alice/.ssh/authorized_keys, /home/alice/.ssh/authorized_keys2)."}]}
+SSH_APPLIED = {"mode": "plan", "profile": "desktop", "actions": [
+    {"type": "config", "target": SSH_DROPIN, "action": "create",
+     "detail": "/repo/security/config/ssh/00-linux-setup.conf",
+     "note": "Checked for this preview: alice can log in over SSH with a key from "
+             "/home/alice/.ssh/authorized_keys."}]}
+
+
+class _Bus:
+    """Answers GetConnectionUnixUserID with the uid of the test's user."""
+
+    async def call(self, message):
+        return types.SimpleNamespace(body=[os.getuid()])
+
+
+def test_preview_and_harden_make_the_plan_for_the_caller(monkeypatch):
+    async def allow(bus, action_id=auth.ACTION_ID):
+        return True
+
+    plan_envs, run_envs = [], []
+    monkeypatch.setattr(auth, "require_authorization", allow)
+    monkeypatch.setattr(linux_setupd, "run_plan",
+                        lambda profile, extra_env=None: plan_envs.append(extra_env) or PLAN_A)
+    monkeypatch.setattr(linux_setupd, "run_provision",
+                        lambda mode, **k: run_envs.append(k.get("extra_env")) or (True, META))
+    monkeypatch.setattr(linux_setupd, "_restart_self", lambda: None)
+    svc = linux_setupd.LinuxSetupService(bus=_Bus())
+
+    async def run():
+        token = _with_sender(":1.40")
+        try:
+            await svc.Preview.__wrapped__(svc, "desktop")
+            return await _harden_outcome(svc)
+        finally:
+            auth.current_sender.reset(token)
+
+    assert asyncio.run(run()) == ("applied", None)
+    caller = {"SUDO_USER": pwd.getpwuid(os.getuid()).pw_name, "HOME": "/root"}
+    assert plan_envs == [caller, caller]
+    assert run_envs == [dict(caller, LS_DAEMON_RUN="1")]
+
+
+@pytest.mark.parametrize("previewed, at_harden", [
+    (SSH_LEFT_AS_IT_IS, SSH_APPLIED), (SSH_APPLIED, SSH_LEFT_AS_IT_IS),
+], ids=["key-login-confirmed-since", "key-login-lost-since"])
+def test_harden_is_refused_when_the_key_login_answer_changed_since_preview(
+        svc, monkeypatch, previewed, at_harden):
+    plans = iter([previewed, at_harden])
+    monkeypatch.setattr(linux_setupd, "run_plan", lambda profile, **kwargs: next(plans))
+    calls = _record_provision(monkeypatch)
+
+    async def run():
+        token = _with_sender(":1.41")
+        try:
+            await svc.Preview.__wrapped__(svc, "desktop")
+            return await _harden_outcome(svc)
+        finally:
+            auth.current_sender.reset(token)
+
+    error, _ = asyncio.run(run())
+    assert error == linux_setupd.PLAN_CHANGED
     assert calls == []

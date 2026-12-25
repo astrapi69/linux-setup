@@ -8,13 +8,13 @@ that rule. The store keeps the values in a file.
 """
 
 import json
-import os
 from pathlib import Path
 
 from ..core.settings_schema import (
     SYSTEM_DEFAULTS, SYSTEM_SCHEMA, USER_DEFAULTS, USER_SCHEMA,
 )
 from ..validation.settings import MAIL_ADDRESS_ERROR, is_mail_address, setting_problems
+from .files import write_whole
 
 
 def _validate(key, value, schema):
@@ -67,11 +67,18 @@ class SettingsStore:
         self._values[key] = _validate(key, value, self.schema)
 
     def save(self):
+        """Put the values in the file whole and on disk (files.write_whole):
+        the new file is synced, renamed over the previous one and its
+        directory synced, so a power loss after save returns keeps them,
+        and the name is given only to a file whose data were synced first.
+        Where the directory cannot be synced (no os.O_DIRECTORY, or a file
+        system whose fsync of a directory fails with EINVAL or EBADF), save
+        returns without it. A save that fails, the error raised, keeps the
+        previous file and leaves nothing beside it; any other failed sync
+        of the directory is raised with the new file in place.
+        """
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = self.path.with_suffix(".tmp")
-        with open(tmp, "w", encoding="utf-8") as f:
-            json.dump(self._values, f, ensure_ascii=False, indent=2)
-        os.replace(tmp, self.path)
+        write_whole(self.path, json.dumps(self._values, ensure_ascii=False, indent=2))
 
     def as_dict(self):
         return dict(self._values)
