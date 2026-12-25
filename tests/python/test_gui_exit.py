@@ -6,7 +6,9 @@ at its next look, up to 0.1 s after the window closed. Qt's default ends
 the application as soon as the last window closes
 (QGuiApplication.quitOnLastWindowClosed). qasync's run_until_complete then
 finds run() unfinished and raises "Event loop stopped before Future
-completed.": the GUI ends with a traceback and exit status 1.
+completed.": the GUI ended with a traceback and exit status 1. main()
+therefore switches that default off, and the loop stops when run() has
+returned.
 
 PySide6 and qasync are not installed in CI, so this reads the source, as
 tests/python/test_gui_startup.py does.
@@ -49,8 +51,12 @@ def test_main_runs_the_coroutine_run_to_its_end():
     assert ast.unparse(runs[0].args[0]) == "run()"
 
 
-def test_main_leaves_qt_to_quit_when_the_last_window_closes():
-    # Today's behaviour: main() does not change Qt's default, so the
-    # application quits under run() when the window closes.
+def test_main_keeps_qt_from_quitting_when_the_last_window_closes():
+    # run() ends the program once the window is closed; main() switches
+    # Qt's default off before the loop runs, so the application does not
+    # quit under run().
     main = _main()
-    assert _calls(main, _application_name(main), "setQuitOnLastWindowClosed") == []
+    switches = _calls(main, _application_name(main), "setQuitOnLastWindowClosed")
+    assert [ast.unparse(call.args[0]) for call in switches] == ["False"]
+    run = _calls(main, "loop", "run_until_complete")[0]
+    assert switches[0].lineno < run.lineno

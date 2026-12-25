@@ -295,6 +295,8 @@ A system set up from an earlier checkout meets these changes of behaviour:
 - **GUI, start and dialogs**: the GUI ended with a qasync error when the daemon was not running, and when a
   dialog opened inside a running task; it now says how to install and start the daemon, and its dialogs
   open outside the tasks (#122, PRs #116, #123).
+- **GUI, closing the window**: `linux-setup-gui` could end with a qasync error and exit status 1 when its
+  window was closed. It now ends when the window is closed, without the error (PR #251).
 - **Daemon, polkit**: polkit was defined but never asked (#62, PR #82), and the daemon sent the subject of
   polkit's `CheckAuthorization` in a form the D-Bus library cannot send, so every call that asks polkit
   ended in `AccessDenied` on a real system (PR #237).
