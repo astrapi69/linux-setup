@@ -14,17 +14,17 @@ fi
 setopt LOCAL_OPTIONS
 unsetopt nounset
 
-# Double-source verhindern
+# Prevent double-sourcing
 if [[ -n "${LINUX_SETUP_PROFILE_SOURCED:-}" ]]; then
   return 0
 fi
 export LINUX_SETUP_PROFILE_SOURCED=1
 
-# ~/.profile laden (hier liegen cleanup & Co.)
+# Load ~/.profile (cleanup and its companions live there)
 if [[ -r "$HOME/.profile" ]]; then
   . "$HOME/.profile"
 fi
 
-# (Optional) zsh-spezifische Extras kannst du hier ergänzen:
+# (Optional) Add zsh-specific extras here:
 # autoload -Uz compinit && compinit -u
 # setopt auto_cd
