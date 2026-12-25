@@ -246,6 +246,17 @@ is_profile_name() {
   [[ ${#name} -le 64 ]]
 }
 
+# is_user_name <value>: true when the value is a user name as passwd holds
+# it: no whitespace, ":", "/" or ",", which would break the passwd entry,
+# the line of a plan or a command printed for the admin. The same test as
+# is_user_name in check-ssh-key-login.sh, which runs on its own and keeps
+# its copy (tests/python/test_check_ssh_key_login.py binds the two); the
+# ranges are read in the C locale, as the check reads them.
+is_user_name() {
+  local LC_ALL=C
+  [[ "$1" =~ ^[A-Za-z0-9._][A-Za-z0-9._@-]*[$]?$ ]]
+}
+
 # is_mail_address <value>: true when the value is one e-mail address in the
 # form mail.recipient takes: ASCII letters, digits, ".", "_", "+" and "-"
 # before exactly one "@", the first a letter or digit and no empty part

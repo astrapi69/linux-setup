@@ -185,11 +185,16 @@ as_root() {
     printf '#!/usr/bin/env bash\necho "%s $*" >> "%s"\nexit 0\n' "$cmd" "$CALLS" > "$STUB/$cmd"
     chmod +x "$STUB/$cmd"
   done
-  # sshd: -t passes, -T prints password login off, as after the fix.
+  # sshd: -t passes, -T prints password login off, as after the fix. -T -C,
+  # the question of the key login check (scripts/check-ssh-key-login.sh),
+  # prints a configuration that lets a user in with a key, as in
+  # ssh_baseline.bats.
   cat > "$STUB/sshd" <<EOF
 #!/usr/bin/env bash
 echo "sshd \$*" >> "$CALLS"
-if [ "\$1" = "-T" ]; then
+if [ "\$1" = "-T" ] && [ "\${2:-}" = "-C" ]; then
+  cat "$BATS_TEST_DIRNAME/fixtures/sshd-T-key-login.txt"
+elif [ "\$1" = "-T" ]; then
   printf 'permitrootlogin no\npasswordauthentication no\nmaxauthtries 3\nx11forwarding no\n'
 fi
 exit 0
@@ -217,11 +222,40 @@ EOF
   fi
 }
 
+# give_the_user_a_key: harden applies the SSH baseline only where the key
+# login check confirms key login over SSH for the invoking user, so the
+# harden cases give the user who runs them a key, as ssh_baseline.bats
+# does: getent names a home below $STUB for that user, a key made now goes
+# into its ~/.ssh/authorized_keys, and the sshd_config the check reads
+# (LS_SSHD_CONFIG, run_mode) lets keys in. The sshd stand-in of as_root
+# answers the check's sshd -T -C, and systemctl show answers for the SSH
+# unit (ssh_reload_host.bash).
+give_the_user_a_key() {
+  local user_name home
+  user_name="$(id -un)"
+  home="$STUB/home"
+  mkdir -m 0755 "$home"
+  cat > "$STUB/getent" <<EOF
+#!/usr/bin/env bash
+if [ "\$#" -eq 3 ] && [ "\$1" = passwd ] && [ "\$2" = -- ] && [ "\$3" = "$user_name" ]; then
+  printf '%s:x:%s:%s::%s:/bin/bash\n' "$user_name" "$(id -u)" "$(id -g)" "$home"
+  exit 0
+fi
+exec /usr/bin/getent "\$@"
+EOF
+  chmod +x "$STUB/getent"
+  ssh-keygen -q -t ed25519 -N "" -C "ssh-reload-unit-test" -f "$STUB/key"
+  install -d -m 0700 "$home/.ssh"
+  install -m 0600 "$STUB/key.pub" "$home/.ssh/authorized_keys"
+  printf 'PubkeyAuthentication yes\n' > "$STUB/sshd_config"
+}
+
 # run_mode <args>...: provision-security.sh as root with the stand-ins; the
 # path of this run's JSON in JSON, taken from the run's own output.
 run_mode() {
   run sudo env PATH="$STUB:$PATH" LS_BACKUP_DIR="$STUB/backups" \
     LS_SETTINGS_FILE="$STUB/settings.json" LS_SSHD_CONFIG_D="$STUB/sshd_config.d" \
+    LS_SSHD_CONFIG="$STUB/sshd_config" \
     bash "$REPO_ROOT/scripts/provision-security.sh" "$@"
   JSON="$(printf '%s\n' "$output" | grep -oE '/var/log/linux-setup/provision-security_[0-9_-]+\.json' | tail -n 1)"
   [ -n "$JSON" ]
@@ -240,8 +274,10 @@ key() {
 @test "harden reloads ssh.service after sshd -t where that unit runs sshd" {
   as_root
   ssh_host ssh-runs
+  give_the_user_a_key
   run_mode harden
   [ "$status" -eq 0 ]
+  [ "$(finding ssh.baseline_not_applied)" = "[]" ]
   sudo test -f "$DROPIN"
   [ "$(ssh_reloads "$CALLS")" = "systemctl reload ssh.service" ]
   local t_line reload_line
@@ -255,8 +291,10 @@ key() {
 @test "harden reloads sshd.service where that unit runs sshd" {
   as_root
   ssh_host sshd-runs
+  give_the_user_a_key
   run_mode harden
   [ "$status" -eq 0 ]
+  [ "$(finding ssh.baseline_not_applied)" = "[]" ]
   [ "$(ssh_reloads "$CALLS")" = "systemctl reload sshd.service" ]
   [ -z "$(ssh_unit_changes "$CALLS")" ]
   [ "$(finding ssh.baseline_not_reloaded)" = "[]" ]
@@ -265,8 +303,10 @@ key() {
 @test "harden installs the drop-in and reloads nothing where sshd does not run" {
   as_root
   ssh_host ssh-socket-only
+  give_the_user_a_key
   run_mode harden
   [ "$status" -eq 0 ]
+  [ "$(finding ssh.baseline_not_applied)" = "[]" ]
   sudo test -f "$DROPIN"
   [ -z "$(ssh_reloads "$CALLS")" ]
   [ -z "$(ssh_unit_changes "$CALLS")" ]
@@ -276,8 +316,10 @@ key() {
 @test "harden reports a reload of the SSH unit that fails as a warning and a finding and goes on" {
   as_root
   ssh_host ssh-reload-fails
+  give_the_user_a_key
   run_mode harden
   [ "$status" -eq 0 ]
+  [ "$(finding ssh.baseline_not_applied)" = "[]" ]
   sudo test -f "$DROPIN"
   [[ "$output" == *"The SSH unit could not be reloaded: the SSH baseline drop-in is installed but takes effect only when sshd is reloaded or restarted"* ]]
   local found

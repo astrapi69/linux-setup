@@ -60,6 +60,7 @@ title.
 | `check-aide.sh` | AIDE check → findings JSON |
 | `compliance-scan.sh` | oscap eval → findings JSON (`--parse-only` for existing results) |
 | `rollback.sh` | `--list` / `--restore` (sshd validated before reload) |
+| `check-ssh-key-login.sh [USER]` | Can USER (default: the invoking user) log in over SSH with a key? Changes nothing; prints one line, `yes: ...`, `no: ...` or `cannot tell: ...` with the reason; exit 0 for yes, 1 otherwise, 2 for a usage error. Needs root for `sshd -T`; reads the key files with USER's ids. Says yes only in the plain case, see the SSH baseline in the [Hardening Guide](Hardening-Guide.md). harden applies the SSH baseline only on yes |
 | `install-security-timer.sh` | The daily check alone (`make install-timer`); `harden` installs it too |
 | `install-falco.sh`, `install-aide.sh`, `install-openscap.sh`, `install-usbguard.sh` | Component installers (openscap/usbguard opt-in) |
 | `linux-setup-ui.sh` | TUI menu |
@@ -84,6 +85,21 @@ setup steps whose effect is still fresh, see
 `harden` is the one way linux-setup installs its security stack:
 `make harden`, `make install-stack` and the TUI's install entry run it.
 
+`harden` applies the SSH baseline only when `check-ssh-key-login.sh` says
+that the invoking user can log in over SSH with a key, asked before the run
+changes anything and again just before the SSH step, each time within 60
+seconds (an answer that does not come in time is "cannot tell"). Otherwise
+the run does not touch SSH and records the finding
+`ssh.baseline_not_applied` (high, unfixed, no automatic fix) with the user,
+the reason and what to do; the run goes on and exits 0. A drop-in of an
+earlier run stays in place and in force, and the finding says so. When
+`sshd -t` refuses the configuration before the drop-in, or with it, harden
+does not reload sshd, leaves the drop-in as it was before the run and
+records the same finding, saying which of the two `sshd -t` refused. Without
+an SSH server the same id is an info finding with status ok. The fix for
+`ssh.password_auth_enabled` below does not ask the check. See the SSH
+baseline in the [Hardening Guide](Hardening-Guide.md).
+
 ## JSON outputs
 
 | Report | Path |
@@ -104,7 +120,7 @@ services, packages, auditd, baseline, falco, settings).
 Only these findings have an automatic fix (GUI "Apply Fix" / "Apply All
 Fixes", CLI `fix <id>`); all others are informational:
 
-- `ssh.password_auth_enabled`: the baseline check reports it when the effective sshd configuration (`sshd -T`) allows password login. The fix sets `PasswordAuthentication no` in `/etc/ssh/sshd_config` after a backup, validates with `sshd -t` and reloads sshd only when `sshd -T` then reports `passwordauthentication no`. `sshd -t` needs the directory `/run/sshd`, which the SSH service creates when it starts: when it is missing, the fix creates it first (owner root, mode 0755) and never removes it. When another file of the sshd configuration, such as a drop-in in `/etc/ssh/sshd_config.d`, keeps password login on (sshd takes the first value it reads, and the drop-ins come first), sshd_config is restored, sshd is not reloaded and the fix is reported as not applied, naming that drop-in. sshd is reloaded through the SSH unit the host has, `ssh.service` or `sshd.service`, whichever runs; where neither runs, nothing is reloaded and sshd reads the change when it starts. A reload that fails restores sshd_config and reports the fix as not applied.
+- `ssh.password_auth_enabled`: the baseline check reports it when the effective sshd configuration (`sshd -T`) allows password login. The fix sets `PasswordAuthentication no` in `/etc/ssh/sshd_config` after a backup, validates with `sshd -t` and reloads sshd only when `sshd -T` then reports `passwordauthentication no`. `sshd -t` needs the directory `/run/sshd`, which the SSH service creates when it starts: when it is missing, the fix creates it first (owner root, mode 0755) and never removes it. When another file of the sshd configuration, such as a drop-in in `/etc/ssh/sshd_config.d`, keeps password login on (sshd takes the first value it reads, and the drop-ins come first), sshd_config is restored, sshd is not reloaded and the fix is reported as not applied, naming that drop-in. sshd is reloaded through the SSH unit the host has, `ssh.service` or `sshd.service`, whichever runs; where neither runs, nothing is reloaded and sshd reads the change when it starts. A reload that fails restores sshd_config and reports the fix as not applied. The fix does not ask `check-ssh-key-login.sh`: on a host reached over SSH only with a password it ends that access, so apply it only when key login over SSH works.
 - `firewall.disabled`: adds the UFW rule for the SSH server's port, then enables UFW; not applied when the rule cannot be added or UFW is not active afterwards. The port comes from the SSH server's effective configuration (`/run/sshd`, which `sshd -T` needs, is created first when it is missing); when sshd prints no configuration, the port is unknown, no rule is added and UFW is not enabled. Each UFW file the fix changes is backed up first, as in `harden`
 - `lynis.KRNL-5830` — notes that a reboot applies kernel patches
 

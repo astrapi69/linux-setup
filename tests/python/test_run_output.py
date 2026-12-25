@@ -250,7 +250,7 @@ class PlanGate:
         self.opened.set()
         self.entered = threading.Event()
 
-    def __call__(self, profile="desktop"):
+    def __call__(self, profile="desktop", extra_env=None):
         self.entered.set()
         self.opened.wait(WAIT)
         return PLAN

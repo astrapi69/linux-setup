@@ -9,18 +9,25 @@
 #   <dir>/units.reload-fails  the running units whose reload fails
 # A name without a dot is a service, as systemctl reads it (systemctl(1)).
 # The stand-in logs every call to <calls> and answers is-active, reload and
-# show -p LoadState --value as systemctl does on such a host: a reload of a
-# unit systemd does not know fails with the line systemctl printed on
+# show -p LoadState as systemctl does on such a host: a reload of a unit
+# systemd does not know fails with the line systemctl printed on
 # ubuntu-24.04 for sshd.service ("Failed to reload sshd.service: Unit
 # sshd.service not found."), a reload of a unit that does not run fails as
-# well. show prints the LoadState only, loaded or not-found, and nothing for
-# any other property. Every other command exits 0.
+# well. show -p LoadState --value prints loaded or not-found. show -p
+# LoadState without --value prints LoadState=loaded or LoadState=not-found;
+# asked for ExecStart as well, the question of the key login check
+# (scripts/check-ssh-key-login.sh), it answers for a loaded unit as
+# openssh-server's ssh.service does, as ssh_unit_stub.bash does: sshd -D
+# $SSHD_OPTS, with an EnvironmentFile (<dir>/default-ssh) that leaves
+# SSHD_OPTS empty. show prints nothing for any other property. Every other
+# command exits 0.
 
 ssh_reload_host() {
   local dir="$1" calls="$2"
   : > "$dir/units.loaded"
   : > "$dir/units.active"
   : > "$dir/units.reload-fails"
+  printf '# Options to pass to sshd\nSSHD_OPTS=\n' > "$dir/default-ssh"
   cat > "$dir/systemctl" <<EOF
 #!/usr/bin/env bash
 dir='$dir'
@@ -68,15 +75,28 @@ case "\$1" in
     ;;
   show)
     load_state=false
+    value=false
+    exec_start=false
     for a in "\$@"; do
-      case "\$a" in *LoadState*) load_state=true ;; esac
+      case "\$a" in
+        *LoadState*) load_state=true ;;
+        --value) value=true ;;
+        ExecStart) exec_start=true ;;
+      esac
       last="\$a"
     done
     \$load_state || exit 0
+    state=not-found
     if has units.loaded "\$(unit_of "\$last")"; then
-      echo loaded
-    else
-      echo not-found
+      state=loaded
+    fi
+    if \$value; then
+      echo "\$state"
+      exit 0
+    fi
+    echo "LoadState=\$state"
+    if \$exec_start && [ "\$state" = loaded ]; then
+      printf '%s\n' 'ExecStart={ path=/usr/sbin/sshd ; argv[]=/usr/sbin/sshd -D \$SSHD_OPTS ; ignore_errors=no ; start_time=[n/a] ; stop_time=[n/a] ; pid=0 ; code=(null) ; status=0/0 }' 'Environment=' "EnvironmentFiles=\$dir/default-ssh (ignore_errors=yes)"
     fi
     exit 0
     ;;

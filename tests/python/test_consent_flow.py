@@ -51,6 +51,30 @@ def test_run_plan_invokes_plan_mode_and_returns_json(monkeypatch, tmp_path):
     assert "server" in captured["cmd"]
 
 
+def test_run_plan_makes_the_plan_with_the_extra_environment(monkeypatch):
+    """The daemon passes its caller (SUDO_USER), as it does to run_provision;
+    the plan file stays the backend's own choice."""
+    captured = {}
+
+    def fake_run(cmd, **kwargs):
+        captured["env"] = kwargs["env"]
+        Path(kwargs["env"]["LS_PLAN_OUT"]).write_text(json.dumps(PLAN), encoding="utf-8")
+
+        class P:
+            returncode = 0
+            stderr = ""
+
+        return P()
+
+    monkeypatch.setattr(services.subprocess, "run", fake_run)
+    result = services.run_plan(
+        "server", extra_env={"SUDO_USER": "alice", "HOME": "/root", "LS_PLAN_OUT": "/elsewhere"})
+    assert result == PLAN
+    assert captured["env"]["SUDO_USER"] == "alice"
+    assert captured["env"]["HOME"] == "/root"
+    assert captured["env"]["LS_PLAN_OUT"] != "/elsewhere"
+
+
 def test_run_plan_reports_errors_without_raising(monkeypatch):
     def fake_run(cmd, **kwargs):
         class P:
@@ -73,7 +97,7 @@ def test_daemon_preview_delegates_to_run_plan(monkeypatch):
         return True
 
     monkeypatch.setattr(auth, "require_authorization", allow)
-    monkeypatch.setattr(linux_setupd, "run_plan", lambda profile: PLAN)
+    monkeypatch.setattr(linux_setupd, "run_plan", lambda profile, **kwargs: PLAN)
     svc = linux_setupd.LinuxSetupService(bus=None)
     import asyncio
 
@@ -98,8 +122,19 @@ def test_preview_computes_no_plan_without_the_read_authorization(monkeypatch):
         raise DBusError("org.freedesktop.DBus.Error.AccessDenied", "denied")
 
     monkeypatch.setattr(auth, "require_authorization", deny)
-    monkeypatch.setattr(linux_setupd, "run_plan", lambda profile: planned.append(profile) or PLAN)
+    # The plan runs scripts/check-ssh-key-login.sh for the caller: neither
+    # the caller's environment nor the plan, so no check, without the read
+    # authorization.
+    monkeypatch.setattr(linux_setupd, "run_plan",
+                        lambda profile, **kwargs: planned.append(profile) or PLAN)
     svc = linux_setupd.LinuxSetupService(bus=None)
+    looked_up = []
+
+    async def caller_env():
+        looked_up.append(True)
+        return {}
+
+    monkeypatch.setattr(svc, "_caller_env", caller_env)
     import asyncio
 
     async def run():
@@ -115,6 +150,7 @@ def test_preview_computes_no_plan_without_the_read_authorization(monkeypatch):
     assert asyncio.run(run()) == "org.freedesktop.DBus.Error.AccessDenied"
     assert asked == ["org.astrapi.linux-setup.read"]
     assert planned == []
+    assert looked_up == []
     assert svc._preview_hashes == {}
 
 

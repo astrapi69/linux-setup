@@ -18,8 +18,10 @@
 # the directory before they ask sshd
 # (ensure_sshd_runtime_dir, common.sh; the runs pass LS_SSHD_RUNTIME_DIR,
 # its test seam), so sshd -t judges the configuration and the port of the
-# SSH server comes from it. When sshd prints no configuration at all, the
-# port is unknown: UFW gets no rule and the firewall is left as it is.
+# SSH server comes from it. The one exception is harden's first question
+# to the key login check, asked before the run changes anything, as the
+# preview asks it. When sshd prints no configuration at all, the port is
+# unknown: UFW gets no rule and the firewall is left as it is.
 #
 # Runs as root on the disposable CI runner; skipped everywhere else,
 # because harden installs below /etc and /usr/local/lib and the SSH fix
@@ -146,15 +148,21 @@ key() {
   sudo jq -r --arg k "$1" 'if has($k) then .[$k] else "absent" end' "$RUN_JSON"
 }
 
-@test "harden creates the missing directory before sshd -t and allows the port the configuration names" {
+@test "harden creates the missing directory and allows the port the configuration names" {
   provision harden
   [ "$(sudo stat -c '%U %G %a' "$RUNDIR")" = "root root 755" ]
-  [ "$(first_call '^sshd ')" = "sshd -t dir=yes" ]
-  # The drop-in stays and sshd was reloaded: the stub systemctl says every
-  # unit runs, so through ssh.service (reload_ssh_unit, common.sh).
-  [ -e /etc/ssh/sshd_config.d/00-linux-setup.conf ]
-  run grep -x "systemctl reload ssh.service" "$CALLS"
-  [ "$status" -eq 0 ]
+  # The key login check is asked before the run changes anything, as the
+  # preview asks it: its sshd -T finds no directory, so the answer is
+  # "cannot tell" and harden leaves SSH as it is (no sshd -t, no drop-in,
+  # no reload). The directory is created in the SSH step all the same.
+  [[ "$(first_call '^sshd ')" == "sshd -T -C user="*" dir=no" ]]
+  [[ "$output" == *"SSH key login: cannot tell: sshd -T -C user="*" failed"* ]]
+  [ "$(finding ssh.baseline_not_applied | jq 'length')" -eq 1 ]
+  [ ! -e /etc/ssh/sshd_config.d/00-linux-setup.conf ]
+  run grep -E "^(sshd -t|systemctl reload (ssh|sshd)(\.service)?$)" "$CALLS"
+  [ "$status" -ne 0 ]
+  # The firewall step reads the ports with the directory there.
+  [ "$(first_call '^sshd -T dir=')" = "sshd -T dir=yes" ]
   local allow enable
   allow="$(line_of '^ufw allow 2222/tcp')"
   enable="$(line_of '^ufw --force enable')"

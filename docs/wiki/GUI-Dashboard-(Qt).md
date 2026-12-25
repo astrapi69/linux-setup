@@ -283,15 +283,19 @@ CLI equivalent: `linux-setup config list|get|set` (user-level).
    shown before that authentication.
    An action can carry a note in words, shown on its own line: the SSH
    baseline's drop-in says that it switches off password login and root
-   login over SSH, and that key login as a user other than root must work
-   before applying.
+   login over SSH, and whether harden applies it. The daemon makes the
+   preview for the caller and checks key login over SSH for that user
+   (`scripts/check-ssh-key-login.sh`): the entry shows the drop-in with
+   what the check found, or the action `unchanged` with the reason and
+   what to do, when harden will leave SSH as it is.
 2. **Report + consent** — the plan is shown; nothing is applied before an
    explicit click on *Apply changes*.
 3. **Authentication** — `Harden` asks polkit for
    `org.astrapi.linux-setup.manage` (`auth_admin_keep`). The authorization
    for read from step 1 does not hold for it.
 4. **Plan binding** — the daemon remembers the previewed plan hash per
-   caller; `Harden` refuses if the plan changed since consent. Only a plan
+   caller; `Harden` refuses if the plan changed since consent, also when
+   the answer about key login over SSH changed. Only a plan
    binds: a preview that returned an error keeps no binding (and ends an
    earlier one), and `Harden` refuses when it cannot compute the plan.
 5. **Outcome report** — after the run: what was applied, status, findings.
