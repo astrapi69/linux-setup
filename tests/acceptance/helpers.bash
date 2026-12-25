@@ -450,8 +450,13 @@ acc_quickstart_run() {
         # elsewhere; with it set, make test ran them against the machine
         # the Quick Start had just hardened (run 51594919241). So the
         # commands run without GITHUB_ACTIONS and CI, as on the reader's
-        # machine.
-        (cd "$REPO_ROOT" && DISPLAY=:99 env -u GITHUB_ACTIONS -u CI bash -c "$cmd") \
+        # machine. They run without this case's BATS_TEST_TIMEOUT too:
+        # handed on, it is the limit of every case of make test as well,
+        # and bats starts its countdown as a background child of the
+        # test's process, so a case that calls wait without a pid waits
+        # for the countdown and sits until the limit (rollback_backups.bats,
+        # run 51751534365).
+        (cd "$REPO_ROOT" && DISPLAY=:99 env -u GITHUB_ACTIONS -u CI -u BATS_TEST_TIMEOUT bash -c "$cmd") \
           > "$ACC_DIR/logs/quickstart-$name-$n.log" 2>&1 < /dev/null || rc=$?
         # verify-processes.sh exits 1 when it has findings ("Exit codes: 0 =
         # no findings, 1 = findings, 2 = usage/environment error", its
