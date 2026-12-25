@@ -13,7 +13,8 @@ release holds the provisioning script (`audit`, `harden`, `fix`, `plan`), the ve
 D-Bus daemon, the GUI, the CLI, the TUI and the systemd units. The groups below describe it against the
 section 0.1.0 below, and so include the changes that the branch `main` already held before this release;
 of the parts that existed then in a first form (the GUI, the CLI, the TUI, the daemon), Added names what is
-new in them. Development is paused after this release, see the README.
+new in them. Development is paused after this release, see the README, and there is no support, see
+SECURITY.md.
 
 ### Breaking Changes
 
@@ -272,6 +273,12 @@ A system set up from an earlier checkout meets these changes of behaviour:
   against the code and corrected (#55, PRs #56, #57, #107, #193); the wiki's commands that read the daily
   check's log list `/var/log/linux-setup` as root (PR #234); comments and Makefile texts are in English,
   and `bootstrap.sh` is the bootstrap of a development environment.
+- **Security policy**: `SECURITY.md` names no supported version any more and promises nothing: no answer
+  to a report, no fix, no disclosure process. Until now it named 1.0.x as supported and promised an answer
+  within five business days, status updates, a fix and a coordinated disclosure. A report can still be sent
+  in private. The software comes without warranty, as the license says, and is used at one's own risk; the
+  README says that there is no support, and the contributing pages that an issue or a pull request may stay
+  unanswered (PR #251).
 
 ### Removed
 
@@ -398,7 +405,7 @@ A system set up from an earlier checkout meets these changes of behaviour:
   nothing it answers "cannot tell" even where `sshd -G` would print the configuration.
 - On a host where the SSH baseline is applied, every harden still renews the AIDE baseline, because the
   install of the SSH drop-in counts as a change of the run.
-- `make test` ended with an error on a machine that harden had run on (measured once, after
+- `make test` ended with an error on a machine that harden had run on (measured twice, after
   `harden --profile desktop` on Ubuntu 24.04): cases of `plan_mode.bats`, `verify_firewall.bats` and
   `verify_processes.bats` failed there, while the same cases pass in CI. The Quick Start lists `make test`
   among its make targets, below its harden step.
