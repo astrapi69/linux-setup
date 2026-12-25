@@ -2,8 +2,9 @@
 # A second harden right after the first.
 # AC-2.15: "Idempotent and safe to re-run" (docs/wiki/Quick-Start.md): the
 #   second harden exits 0, leaves every file of the first run byte for byte
-#   as it was and adds no backup. The part "restarts no service that was
-#   running, except linux-setupd.service" is open (README).
+#   as it was, adds no backup and restarts no service that was running,
+#   except the one the wiki documents (linux-setupd.service, restarted by
+#   harden since issue #120, docs/wiki/GUI-Dashboard-(Qt).md).
 # AC-2.16: docs/wiki/Hardening-Guide.md, line 7 and "What harden skips, and
 #   what always runs fresh": each row of the table is one case, measured
 #   from the second run's own log and from the process table (drive.py
@@ -167,8 +168,23 @@ log_time() {
     <(sed -n '/^== backups$/,$p' "$ACC_DIR/state/harden-2-after.sha256")
 }
 
-# The restart part of AC-2.15 is open (README, AC-2.15 (restarts)); the
-# facts case above still records the services before and after.
+@test "AC-2.15: the second harden restarts no running service except linux-setupd.service" {
+  local unit before after restarted=() stopped=()
+  while read -r unit before; do
+    after="$(awk -v u="$unit" '$1 == u { print $2 }' "$ACC_DIR/state/services-2-after")"
+    if [ "$unit" = linux-setupd.service ]; then continue; fi
+    if [ -z "$after" ]; then
+      # Not running any more: a stop is no restart (a service that exits
+      # when idle does so on its own); listed for the record.
+      stopped+=("$unit")
+    elif [ "$after" != "$before" ]; then
+      restarted+=("$unit (ActiveEnterTimestampMonotonic $before, then $after)")
+    fi
+  done < "$ACC_DIR/state/services-2-before"
+  printf 'not running after the second harden: %s\n' "${stopped[*]:-none}"
+  printf 'restarted: %s\n' "${restarted[@]:-none}" >&2
+  [ "${#restarted[@]}" -eq 0 ]
+}
 
 @test "AC-2.16: the process table of the second run is complete enough to show the steps it runs" {
   # Positive control: harden runs apt install on every run (Hardening

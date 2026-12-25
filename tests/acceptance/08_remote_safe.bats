@@ -9,8 +9,8 @@
 #   everything on the loopback interface, so a connection to 127.0.0.1
 #   shows nothing). The namespace and the link were made, and the other
 #   port measured as reachable, before harden (03_ssh_before.bats).
-# AC-2.7, live (the running sshd offers no password login any more) is
-# open: see the README.
+# AC-2.7, live: the running sshd, not only sshd -T, offers no password
+#   login any more.
 
 setup_file() {
   load helpers
@@ -52,4 +52,17 @@ setup() {
   echo "connect to $ACC_HOST_IP:$ACC_LISTEN_PORT from the namespace: status $status, $output"
   [ "$status" -ne 0 ]
   sudo ufw status verbose
+}
+
+@test "AC-2.7: the running sshd offers no password login after harden" {
+  local before after
+  before="$(cat "$ACC_DIR/state/ssh-methods-before")"
+  after="$(acc_ssh_offered_methods)"
+  acc_note "- sshd offers after harden: $after (before: $before)"
+  echo "before: $before; after: $after"
+  # keyboard-interactive is not asserted: the drop-in leaves it as it is,
+  # and the check reports it as ssh.kbd_interactive_with_pam (Hardening
+  # Guide); its value is in the step summary.
+  [[ ",$after," != *,password,* ]]
+  [[ ",$after," == *,publickey,* ]]
 }
