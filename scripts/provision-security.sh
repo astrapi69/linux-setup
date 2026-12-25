@@ -111,6 +111,15 @@ if [[ "$MODE" != "plan" ]]; then
   echo '{}' > "$JSON_FILE"
 fi
 
+# The start of a harden run, before its first change: the end of the run
+# renews the AIDE baseline only when something AIDE watches changed after
+# it (aide_renewal_reason). A file in the temporary directory, which
+# aide.conf excludes.
+HARDEN_START_MARK=""
+if [[ "$MODE" == "harden" ]]; then
+  HARDEN_START_MARK="$(mktemp)"
+fi
+
 # Helper: set one top-level key of the run JSON to a string value. The key
 # must be a plain identifier (a letter or "_", then letters, digits or "_");
 # there is no dotted path. Any other key is refused with an error on stderr
@@ -775,6 +784,50 @@ record_aide_renewal() {
   fi
 }
 
+# aide_renewal_reason <mark>: print why the end of this harden renews the
+# AIDE baseline, or fail when nothing AIDE watches changed after <mark>,
+# the start of the run. A renewal accepts every change since the last
+# baseline, so a run that changed nothing leaves the baseline as it is, and
+# a change made outside harden stays for the next check to report. Reasons:
+# there is no baseline yet; dpkg's status file, which dpkg rewrites when a
+# package changes, is newer than <mark>; a file or directory below the trees
+# the installed aide.conf watches (aide_watched_trees, common.sh) had its
+# status changed after <mark> (find -cnewer, which also sees a change of
+# owner or mode); or that search failed, which counts as a change.
+# LS_AIDE_WATCHED_TREES (paths separated by spaces) replaces the trees of
+# aide.conf, LS_AIDE_DB and LS_AIDE_CONF are the seams of install-aide.sh.
+aide_renewal_reason() {
+  local mark="$1" db="${LS_AIDE_DB:-/var/lib/aide/aide.db}" conf="${LS_AIDE_CONF:-/etc/aide/aide.conf}"
+  local trees=() hit="" rc=0
+  if [[ ! -f "$db" ]]; then
+    printf 'there is no baseline yet (%s)\n' "$db"
+    return 0
+  fi
+  if [[ -n "$mark" && "$DPKG_STATUS" -nt "$mark" ]]; then
+    printf 'a package changed in this run (%s)\n' "$DPKG_STATUS"
+    return 0
+  fi
+  if [[ -n "${LS_AIDE_WATCHED_TREES:-}" ]]; then
+    read -r -a trees <<< "$LS_AIDE_WATCHED_TREES"
+  else
+    mapfile -t trees < <(aide_watched_trees "$conf")
+  fi
+  if [[ -z "$mark" || ! -e "$mark" || ${#trees[@]} -eq 0 ]]; then
+    printf 'what this run changed cannot be told (no start mark, or no watched tree in %s)\n' "$conf"
+    return 0
+  fi
+  hit="$(find "${trees[@]}" -cnewer "$mark" -print -quit 2>/dev/null)" || rc=$?
+  if [[ -n "$hit" ]]; then
+    printf '%s changed in this run\n' "$hit"
+    return 0
+  fi
+  if [[ "$rc" -ne 0 ]]; then
+    printf 'the search for changes below %s failed (find exit %s), which counts as a change\n' "${trees[*]}" "$rc"
+    return 0
+  fi
+  return 1
+}
+
 # code_tree_file <relative path> [<name pattern>...]: whether a file of a
 # code tree is installed: its name matches one of the patterns, or no
 # pattern is given.
@@ -1361,17 +1414,25 @@ EOF
   # report that the renewal clears. The Lynis audit and the process check
   # write only below /var/log and the report directory, which aide.conf
   # excludes or does not watch.
+  # A run that changed nothing AIDE watches keeps the baseline (issue #151,
+  # aide_renewal_reason).
   if [[ "$ENABLE_AIDE" == "true" ]]; then
-    log "Taking the AIDE baseline"
-    AIDE_RENEW_MARK="$(mktemp)"
-    if bash "${SCRIPT_DIR}/install-aide.sh" --renew; then
-      record_aide_renewal "$AIDE_RENEW_MARK"
+    if AIDE_RENEW_REASON="$(aide_renewal_reason "$HARDEN_START_MARK")"; then
+      log "Taking the AIDE baseline: $AIDE_RENEW_REASON"
+      AIDE_RENEW_MARK="$(mktemp)"
+      if bash "${SCRIPT_DIR}/install-aide.sh" --renew; then
+        record_aide_renewal "$AIDE_RENEW_MARK"
+      else
+        warn "AIDE baseline failed; the integrity check may report this run's own changes"
+      fi
+      rm -f "$AIDE_RENEW_MARK"
     else
-      warn "AIDE baseline failed; the integrity check may report this run's own changes"
+      log "AIDE baseline renewal skipped: this run changed nothing below the trees AIDE watches and no package; the baseline stays as it was"
+      json_append "findings" '{"id":"aide.baseline_kept","title":"AIDE baseline kept: this run changed nothing below the trees AIDE watches and no package","severity":"info","status":"ok","source":"aide"}'
     fi
-    rm -f "$AIDE_RENEW_MARK"
   fi
 fi
+[[ -z "$HARDEN_START_MARK" ]] || rm -f -- "$HARDEN_START_MARK"
 
 # --- Firewall state (read-only): an audit records it as harden does.
 if [[ "$MODE" == "audit" ]]; then
