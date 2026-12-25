@@ -32,7 +32,7 @@ description = "Backport of PEP 654 (exception groups)"
 optional = false
 python-versions = ">=3.7"
 groups = ["dev"]
-markers = "python_version < \"3.11\""
+markers = "python_version == \"3.10\""
 files = [
     {file = "exceptiongroup-1.3.2-py3-none-any.whl", hash = "sha256:41c6a70dfec22050d3d8b43386b059a4dc0bca3f3d40a40971cb206fff1785af"},
     {file = "exceptiongroup-1.3.2.tar.gz", hash = "sha256:ca82e69f0cb535fbde934885744b67669a3efddd50fe7bc00d3398839fcaddec"},
@@ -101,60 +101,100 @@ windows-terminal = ["colorama (>=0.4.6)"]
 
 [[package]]
 name = "pyside6"
-version = "6.10.0"
+version = "6.12.1"
 description = "Python bindings for the Qt cross-platform application and UI framework"
 optional = false
-python-versions = "<3.14,>=3.9"
+python-versions = "<3.16,>=3.10"
 groups = ["gui"]
 files = [
-    {file = "pyside6-6.10.0-cp39-abi3-macosx_13_0_universal2.whl", hash = "sha256:c2cbc5dc2a164e3c7c51b3435e24203e90e5edd518c865466afccbd2e5872bb0"},
-    {file = "pyside6-6.10.0-cp39-abi3-manylinux_2_34_x86_64.whl", hash = "sha256:ae8c3c8339cd7c3c9faa7cc5c52670dcc8662ccf4b63a6fed61c6345b90c4c01"},
-    {file = "pyside6-6.10.0-cp39-abi3-manylinux_2_39_aarch64.whl", hash = "sha256:9f402f883e640048fab246d36e298a5e16df9b18ba2e8c519877e472d3602820"},
-    {file = "pyside6-6.10.0-cp39-abi3-win_amd64.whl", hash = "sha256:70a8bcc73ea8d6baab70bba311eac77b9a1d31f658d0b418e15eb6ea36c97e6f"},
-    {file = "pyside6-6.10.0-cp39-abi3-win_arm64.whl", hash = "sha256:4b709bdeeb89d386059343a5a706fc185cee37b517bda44c7d6b64d5fdaf3339"},
+    {file = "pyside6-6.12.1-cp310-abi3-macosx_14_0_universal2.whl", hash = "sha256:19ece99d33e4094434288013abaaa6ddd64ee1ad26eea30b5ee095e86086228c"},
+    {file = "pyside6-6.12.1-cp310-abi3-manylinux_2_34_x86_64.whl", hash = "sha256:f118b4e8867da9213c8a802e32db86ffd4a282059d853f04729c43c78620add9"},
+    {file = "pyside6-6.12.1-cp310-abi3-manylinux_2_39_aarch64.whl", hash = "sha256:104cc9277345d1006763d4402b689864c7713083ab1832e6a2073d86f676a252"},
+    {file = "pyside6-6.12.1-cp310-abi3-win_amd64.whl", hash = "sha256:16e83d63c1d859e028c0073459119afeed041fd37d6d3bd04915460e1bdfedc6"},
+    {file = "pyside6-6.12.1-cp310-abi3-win_arm64.whl", hash = "sha256:33a31cc9c329853bc9321426c2f35b9b659e53449368a9ffef6b6025414696e8"},
 ]
 
 [package.dependencies]
-PySide6_Addons = "6.10.0"
-PySide6_Essentials = "6.10.0"
-shiboken6 = "6.10.0"
+PySide6_Addons = "6.12.1"
+PySide6_Essentials = "6.12.1"
+PySide6_Pdf = "6.12.1.140"
+PySide6_WebEngine = "6.12.1.140"
+tomli = {version = ">=2.0.1", markers = "python_version < \"3.11\""}
+
+[package.extras]
+full = ["PySide6_Examples (==6.12.1)", "shiboken6_generator (==6.12.1)"]
 
 [[package]]
 name = "pyside6-addons"
-version = "6.10.0"
+version = "6.12.1"
 description = "Python bindings for the Qt cross-platform application and UI framework (Addons)"
 optional = false
-python-versions = "<3.14,>=3.9"
+python-versions = "<3.16,>=3.10"
 groups = ["gui"]
 files = [
-    {file = "pyside6_addons-6.10.0-cp39-abi3-macosx_13_0_universal2.whl", hash = "sha256:88e61e21ee4643cdd9efb39ec52f4dc1ac74c0b45c5b7fa453d03c094f0a8a5c"},
-    {file = "pyside6_addons-6.10.0-cp39-abi3-manylinux_2_34_x86_64.whl", hash = "sha256:08d4ed46c4c9a353a9eb84134678f8fdd4ce17fb8cce2b3686172a7575025464"},
-    {file = "pyside6_addons-6.10.0-cp39-abi3-manylinux_2_39_aarch64.whl", hash = "sha256:15d32229d681be0bba1b936c4a300da43d01e1917ada5b57f9e03a387c245ab0"},
-    {file = "pyside6_addons-6.10.0-cp39-abi3-win_amd64.whl", hash = "sha256:99d93a32c17c5f6d797c3b90dd58f2a8bae13abde81e85802c34ceafaee11859"},
-    {file = "pyside6_addons-6.10.0-cp39-abi3-win_arm64.whl", hash = "sha256:92536427413f3b6557cf53f1a515cd766725ee46a170aff57ad2ff1dfce0ffb1"},
+    {file = "pyside6_addons-6.12.1-cp310-abi3-macosx_14_0_universal2.whl", hash = "sha256:347dced5ab927f49c2411570d05e96beb0b6f1a8877dc0e2e1f304169a70ef75"},
+    {file = "pyside6_addons-6.12.1-cp310-abi3-manylinux_2_34_x86_64.whl", hash = "sha256:c6a0f5f9a0b20ee3e90f0213ad91502d42d7537e462aa4f60b5ea4cd0c71acd3"},
+    {file = "pyside6_addons-6.12.1-cp310-abi3-manylinux_2_39_aarch64.whl", hash = "sha256:ef4a007254f95fb880a08f68cfe954a9aeb189e0c3483f0f5f0cd6fbea509369"},
+    {file = "pyside6_addons-6.12.1-cp310-abi3-win_amd64.whl", hash = "sha256:14c5264550e47d0a0647cee989bb1568021c37c8cec976c39a492a14e9ca2bb7"},
+    {file = "pyside6_addons-6.12.1-cp310-abi3-win_arm64.whl", hash = "sha256:dc18518ab46ee42508df1e4ac708897c7e4e72f7408d5bca0d4328826f980963"},
 ]
 
 [package.dependencies]
-PySide6_Essentials = "6.10.0"
-shiboken6 = "6.10.0"
+PySide6_Essentials = "6.12.1"
 
 [[package]]
 name = "pyside6-essentials"
-version = "6.10.0"
+version = "6.12.1"
 description = "Python bindings for the Qt cross-platform application and UI framework (Essentials)"
 optional = false
-python-versions = "<3.14,>=3.9"
+python-versions = "<3.16,>=3.10"
 groups = ["gui"]
 files = [
-    {file = "pyside6_essentials-6.10.0-cp39-abi3-macosx_13_0_universal2.whl", hash = "sha256:003e871effe1f3e5b876bde715c15a780d876682005a6e989d89f48b8b93e93a"},
-    {file = "pyside6_essentials-6.10.0-cp39-abi3-manylinux_2_34_x86_64.whl", hash = "sha256:1d5e013a8698e37ab8ef360e6960794eb5ef20832a8d562e649b8c5a0574b2d8"},
-    {file = "pyside6_essentials-6.10.0-cp39-abi3-manylinux_2_39_aarch64.whl", hash = "sha256:b1dd0864f0577a448fb44426b91cafff7ee7cccd1782ba66491e1c668033f998"},
-    {file = "pyside6_essentials-6.10.0-cp39-abi3-win_amd64.whl", hash = "sha256:fc167eb211dd1580e20ba90d299e74898e7a5a1306d832421e879641fc03b6fe"},
-    {file = "pyside6_essentials-6.10.0-cp39-abi3-win_arm64.whl", hash = "sha256:6dd0936394cb14da2fd8e869899f5e0925a738b1c8d74c2f22503720ea363fb1"},
+    {file = "pyside6_essentials-6.12.1-cp310-abi3-macosx_14_0_universal2.whl", hash = "sha256:57145211a3d42fef0e03053e2e95558e9f46e719a7144533b04d50820666c66c"},
+    {file = "pyside6_essentials-6.12.1-cp310-abi3-manylinux_2_34_x86_64.whl", hash = "sha256:a00502f8690532b30eb5a40fc2b9268cb43448c668030812f29b542c09f5cec2"},
+    {file = "pyside6_essentials-6.12.1-cp310-abi3-manylinux_2_39_aarch64.whl", hash = "sha256:4974e608791e40f5280a5f6f001151705be0a3f5624c789b953a54ca56939b55"},
+    {file = "pyside6_essentials-6.12.1-cp310-abi3-win_amd64.whl", hash = "sha256:b5b31abbf2d5c64e8b756d81b198744ef62b0a3c47f0e33ca87523fdd369a9ea"},
+    {file = "pyside6_essentials-6.12.1-cp310-abi3-win_arm64.whl", hash = "sha256:5a7896a4778b44305181a25770edd324d6177ca89a984ec8d2327285b8e2cbcd"},
 ]
 
 [package.dependencies]
-shiboken6 = "6.10.0"
+shiboken6 = "6.12.1"
+
+[[package]]
+name = "pyside6-pdf"
+version = "6.12.1.140"
+description = "Python bindings for the Qt cross-platform application and UI framework (Pdf)"
+optional = false
+python-versions = "<3.16,>=3.10"
+groups = ["gui"]
+files = [
+    {file = "pyside6_pdf-6.12.1.140-cp310-abi3-macosx_14_0_universal2.whl", hash = "sha256:14f3b9a39dcc99a46915eb49d145d134b056700031604c52af67e1a0f0a7ff37"},
+    {file = "pyside6_pdf-6.12.1.140-cp310-abi3-manylinux_2_34_x86_64.whl", hash = "sha256:e20fb5f050e7e9d18cbbf5bbd067d18d161085f84866d9103b911e08ca45296d"},
+    {file = "pyside6_pdf-6.12.1.140-cp310-abi3-manylinux_2_39_aarch64.whl", hash = "sha256:5a209b55a32887f79d32b1144554f1331df9cf7edc3fe969da47ccaf253e2278"},
+    {file = "pyside6_pdf-6.12.1.140-cp310-abi3-win_amd64.whl", hash = "sha256:e52e2bdac52639e09ad5067ef7b1e91f3a1dc992107658e1f500ff2b35bd4f75"},
+    {file = "pyside6_pdf-6.12.1.140-cp310-abi3-win_arm64.whl", hash = "sha256:b0950f50c5a92d58e101f48cdd2bc88de067e943e3c9a4104c9f185571432884"},
+]
+
+[package.dependencies]
+PySide6_Essentials = "6.12.1"
+
+[[package]]
+name = "pyside6-webengine"
+version = "6.12.1.140"
+description = "Python bindings for the Qt cross-platform application and UI framework (WebEngine)"
+optional = false
+python-versions = "<3.16,>=3.10"
+groups = ["gui"]
+files = [
+    {file = "pyside6_webengine-6.12.1.140-cp310-abi3-macosx_14_0_universal2.whl", hash = "sha256:6489c00197a56cac45544c4cb42c0ccc6acf5b9fc3aa10522b37e4d78c0635ca"},
+    {file = "pyside6_webengine-6.12.1.140-cp310-abi3-manylinux_2_34_x86_64.whl", hash = "sha256:f45705ea632c2d54fab512cb158b98e33a6fa7c682c31b5680191c3d67507572"},
+    {file = "pyside6_webengine-6.12.1.140-cp310-abi3-manylinux_2_39_aarch64.whl", hash = "sha256:f6e6b33617dfb28612bba2a24c78c5126748599dbdfd385b2fe8efa9d2bfc733"},
+    {file = "pyside6_webengine-6.12.1.140-cp310-abi3-win_amd64.whl", hash = "sha256:53e48784eb270d75e2f6551bcb7285a9774f2a645c75d9be1f001d45caea65b6"},
+    {file = "pyside6_webengine-6.12.1.140-cp310-abi3-win_arm64.whl", hash = "sha256:2c8d369b7cbb5e8edca61d68460746e5496cf07ff874b3c54f9abc5f6f08aacd"},
+]
+
+[package.dependencies]
+PySide6_Addons = "6.12.1"
 
 [[package]]
 name = "pytest"
@@ -197,17 +237,17 @@ typing = ["mypy (>=1.0)"]
 
 [[package]]
 name = "shiboken6"
-version = "6.10.0"
+version = "6.12.1"
 description = "Python/C++ bindings helper module"
 optional = false
-python-versions = "<3.14,>=3.9"
+python-versions = "<3.16,>=3.10"
 groups = ["gui"]
 files = [
-    {file = "shiboken6-6.10.0-cp39-abi3-macosx_13_0_universal2.whl", hash = "sha256:7a5f5f400ebfb3a13616030815708289c2154e701a60b9db7833b843e0bee543"},
-    {file = "shiboken6-6.10.0-cp39-abi3-manylinux_2_34_x86_64.whl", hash = "sha256:e612734da515d683696980107cdc0396a3ae0f07b059f0f422ec8a2333810234"},
-    {file = "shiboken6-6.10.0-cp39-abi3-manylinux_2_39_aarch64.whl", hash = "sha256:b01377e68d14132360efb0f4b7233006d26aa8ae9bb50edf00960c2a5f52d148"},
-    {file = "shiboken6-6.10.0-cp39-abi3-win_amd64.whl", hash = "sha256:0bc5631c1bf150cbef768a17f5f289aae1cb4db6c6b0c19b2421394e27783717"},
-    {file = "shiboken6-6.10.0-cp39-abi3-win_arm64.whl", hash = "sha256:dfc4beab5fec7dbbebbb418f3bf99af865d6953aa0795435563d4cbb82093b61"},
+    {file = "shiboken6-6.12.1-cp310-abi3-macosx_14_0_universal2.whl", hash = "sha256:65674daaf4722d392c7d01859bf26a38e878a7a7d9d49ae2a8eba49ff70df084"},
+    {file = "shiboken6-6.12.1-cp310-abi3-manylinux_2_34_x86_64.whl", hash = "sha256:d03e14ac31e1c14929ac3962120000165a14d87ffef518c6b06457786c1b6f03"},
+    {file = "shiboken6-6.12.1-cp310-abi3-manylinux_2_39_aarch64.whl", hash = "sha256:dfaa78c84515c0ca6c960092e0482e92792073020afaa986e6ac5d4e35fb4cab"},
+    {file = "shiboken6-6.12.1-cp310-abi3-win_amd64.whl", hash = "sha256:2f1946526681a6b18c5cb9bc3dd40c30d1eb1e074d5ae092ab05ecdd9b50b8ff"},
+    {file = "shiboken6-6.12.1-cp310-abi3-win_arm64.whl", hash = "sha256:91d3cc78364fb9c0c493d1d1bf5ea7815d74ddeac7241f714538006c9ff911d0"},
 ]
 
 [[package]]
@@ -216,8 +256,8 @@ version = "2.5.0"
 description = "A lil' TOML parser"
 optional = false
 python-versions = ">=3.8"
-groups = ["dev"]
-markers = "python_version < \"3.11\""
+groups = ["dev", "gui"]
+markers = "python_version == \"3.10\""
 files = [
     {file = "tomli-2.5.0-cp311-cp311-macosx_10_9_x86_64.whl", hash = "sha256:c4dc1c1781f2f716de763d1e9a7b34c6a894e167e291c7c5d16c72f7a9538545"},
     {file = "tomli-2.5.0-cp311-cp311-macosx_11_0_arm64.whl", hash = "sha256:eff8babca5a7999bc137acbc7482a8b7e17ffca5075ab41f5d770ab408c7bfef"},
@@ -293,7 +333,7 @@ description = "Backported and Experimental Type Hints for Python 3.9+"
 optional = false
 python-versions = ">=3.9"
 groups = ["dev"]
-markers = "python_version < \"3.11\""
+markers = "python_version == \"3.10\""
 files = [
     {file = "typing_extensions-4.16.0-py3-none-any.whl", hash = "sha256:481caa481374e813c1b176ada14e97f1f67a4539ce9cfeb3f350d78d6370c2e8"},
     {file = "typing_extensions-4.16.0.tar.gz", hash = "sha256:dc983d19a509c94dba722ee6abd33940f7c05a89e243c47e907eb4db6f1a43e5"},
@@ -301,5 +341,5 @@ files = [
 
 [metadata]
 lock-version = "2.1"
-python-versions = ">=3.9,<3.14"
-content-hash = "0d4e251da706cf4992ff5eee14760e6237c54da136ab6268a65e63305a4504a5"
+python-versions = ">=3.10,<3.14"
+content-hash = "2208ef77ad0373dab272c8426e9f5c9a2362e38b786d5bb4fe4f9c072e33b635"

@@ -1,36 +1,24 @@
 # Security Policy
 
-## Supported Versions
+## No support
 
-| Version | Supported          |
-| ------- | ------------------ |
-| 1.0.x   | :white_check_mark: |
-| < 1.0   | :x:                |
+Development of linux-setup is paused after release 1.0.0. No version is
+supported. Do not expect a security fix, an update or an answer to a report.
 
-## Reporting a Vulnerability
+The software is provided as is, without warranty of any kind, as the
+[LICENSE](LICENSE) says. It changes the configuration of the system it runs
+on, as root. Whoever uses it does so at their own risk: read what it does
+before you run it, and check its result yourself.
 
-The linux-setup project is a local system-hardening toolset. If you discover
-a security issue, please report it responsibly.
+## Reporting a security problem
 
-### How to report
-
-1. **Do not open a public GitHub issue** for security vulnerabilities.
-2. Send details to: security@astrapi69.dev (or open a private GitHub Security Advisory).
-3. Include:
-   - A clear description of the vulnerability
-   - Steps to reproduce (scripts, commands, configuration)
-   - Affected files and versions
-   - Potential impact and attack vector
-   - Suggested fix (if any)
-
-### What to expect
-
-- We will acknowledge your report within 5 business days.
-- We will investigate and provide status updates.
-- If confirmed, we will prepare a fix and publish a security advisory.
-- Public disclosure will be coordinated with you before release.
+Please report a security problem in private rather than in a public GitHub
+issue: to security@astrapi69.dev or through "Report a vulnerability" on the
+repository's Security tab. The report may stay unanswered and unfixed.
 
 ## Security Measures
+
+The state at release 1.0.0; nothing here is a promise for the future.
 
 - The provisioning, verification, check, rollback and TUI scripts use
   `set -euo pipefail`; the shared libraries leave it to their callers, and
@@ -84,8 +72,3 @@ a security issue, please report it responsibly.
   mails only to the configured recipient (no hardcoded address);
   linux-setup does not install it.
 - CI additionally runs CodeQL, gitleaks, GitGuardian and Socket security checks.
-
-## Disclosure Policy
-
-We follow coordinated disclosure. Fixes are released in the next regular
-release or as a security patch, depending on severity.

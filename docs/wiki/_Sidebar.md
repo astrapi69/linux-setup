@@ -25,6 +25,6 @@
 
 ---
 
-### 💬 Support & Community
+### 💬 FAQ & Contributing
 - [❓ FAQ & Troubleshooting](FAQ-&-Troubleshooting.md)
 - [💡 Contributing](Contributing.md)

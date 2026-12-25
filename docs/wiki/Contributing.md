@@ -1,5 +1,7 @@
 # 💡 Contributing
 
+> Development is paused after release 1.0.0: an issue or a pull request may stay unanswered.
+
 Contributions are welcome — please follow the working agreement:
 
 1. **Open an issue first** (English is the project language). Describe the
@@ -28,7 +30,8 @@ Contributions are welcome — please follow the working agreement:
 ## Security issues
 
 Please report vulnerabilities privately to the maintainer rather than in
-public issues.
+public issues; [SECURITY.md](../../SECURITY.md) names the two ways. No answer
+and no fix is promised.
 
 ---
 

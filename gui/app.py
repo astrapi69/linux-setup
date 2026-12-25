@@ -18,6 +18,11 @@ def main():
     signal.signal(signal.SIGINT, signal.SIG_DFL)
 
     app = QtWidgets.QApplication(sys.argv)
+    # run() ends the program: it returns once the window is closed, and the
+    # loop stops with it. By Qt's default the application would quit as soon
+    # as the last window closes, before run() has noticed, and qasync would
+    # raise "Event loop stopped before Future completed."
+    app.setQuitOnLastWindowClosed(False)
     loop = qasync.QEventLoop(app)
     asyncio.set_event_loop(loop)
 
