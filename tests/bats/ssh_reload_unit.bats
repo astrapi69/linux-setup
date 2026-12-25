@@ -11,9 +11,14 @@
 # systemctl is the stand-in of ssh_reload_host.bash. The cases of
 # reload_ssh_unit and of the rollback need no root. The cases of harden and
 # of the fix run as root on the disposable CI runner, as jail_reload.bats
-# and ssh_fix_effective.bats do, and are skipped everywhere else.
+# and ssh_fix_effective.bats do, and are skipped everywhere else. harden
+# applies the SSH baseline, and the fix switches password login off, only
+# where the key login check (scripts/check-ssh-key-login.sh) confirms key
+# login over SSH for the invoking user, so those cases give the user who
+# runs them a key (give_the_user_a_key_login, key_login_yes.bash).
 
 load ssh_reload_host
+load key_login_yes
 
 DROPIN=/etc/ssh/sshd_config.d/00-linux-setup.conf
 
@@ -222,32 +227,14 @@ EOF
   fi
 }
 
-# give_the_user_a_key: harden applies the SSH baseline only where the key
-# login check confirms key login over SSH for the invoking user, so the
-# harden cases give the user who runs them a key, as ssh_baseline.bats
-# does: getent names a home below $STUB for that user, a key made now goes
-# into its ~/.ssh/authorized_keys, and the sshd_config the check reads
-# (LS_SSHD_CONFIG, run_mode) lets keys in. The sshd stand-in of as_root
-# answers the check's sshd -T -C, and systemctl show answers for the SSH
-# unit (ssh_reload_host.bash).
+# give_the_user_a_key: the key login check's yes for the user who runs the
+# tests (give_the_user_a_key_login, key_login_yes.bash): a key below $STUB
+# and the sshd_config the check reads (LS_SSHD_CONFIG, run_mode). The sshd
+# stand-in of as_root answers the check's sshd -T -C, and the systemctl
+# stand-in answers its systemctl show for the SSH unit
+# (ssh_reload_host.bash), so write_systemctl_stub is not used here.
 give_the_user_a_key() {
-  local user_name home
-  user_name="$(id -un)"
-  home="$STUB/home"
-  mkdir -m 0755 "$home"
-  cat > "$STUB/getent" <<EOF
-#!/usr/bin/env bash
-if [ "\$#" -eq 3 ] && [ "\$1" = passwd ] && [ "\$2" = -- ] && [ "\$3" = "$user_name" ]; then
-  printf '%s:x:%s:%s::%s:/bin/bash\n' "$user_name" "$(id -u)" "$(id -g)" "$home"
-  exit 0
-fi
-exec /usr/bin/getent "\$@"
-EOF
-  chmod +x "$STUB/getent"
-  ssh-keygen -q -t ed25519 -N "" -C "ssh-reload-unit-test" -f "$STUB/key"
-  install -d -m 0700 "$home/.ssh"
-  install -m 0600 "$STUB/key.pub" "$home/.ssh/authorized_keys"
-  printf 'PubkeyAuthentication yes\n' > "$STUB/sshd_config"
+  give_the_user_a_key_login "$STUB"
 }
 
 # run_mode <args>...: provision-security.sh as root with the stand-ins; the
@@ -336,10 +323,12 @@ key() {
 }
 
 # fix_host <kind>: the host for the SSH fix, with an sshd_config that has
-# password login on.
+# password login on, and a user who can log in with a key, so that the fix
+# goes on.
 fix_host() {
   as_root
   ssh_host "$1"
+  give_the_user_a_key
   mkdir -p "$STUB/sshd_config.d"
   printf 'PasswordAuthentication yes\n' | sudo tee /etc/ssh/sshd_config >/dev/null
 }

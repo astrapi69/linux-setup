@@ -27,6 +27,8 @@
 # because harden installs below /etc and /usr/local/lib and the SSH fix
 # edits /etc/ssh/sshd_config, which setup saves and teardown puts back.
 
+load key_login_yes
+
 SSHD_FIXTURE='Include /etc/ssh/sshd_config.d/*.conf
 PasswordAuthentication yes'
 
@@ -71,7 +73,15 @@ case "\$1" in
       echo "Missing privilege separation directory: /run/sshd" >&2
       exit 255
     fi
-    if [ "\$1" = -T ]; then cat "$STUB/sshd.config"; fi
+    if [ "\$1" = -T ]; then
+      # The key login check asks with -C; with $STUB/key-login it gets a
+      # configuration that lets a user in with a key.
+      if [ "\${2:-}" = -C ] && [ -f "$STUB/key-login" ]; then
+        cat "$BATS_TEST_DIRNAME/fixtures/sshd-T-key-login.txt"
+      else
+        cat "$STUB/sshd.config"
+      fi
+    fi
     ;;
   -G) cat "$STUB/sshd.config" ;;
 esac
@@ -122,6 +132,7 @@ teardown() {
 provision() {
   run sudo env PATH="$STUB:$PATH" LS_SSHD_RUNTIME_DIR="$RUNDIR" \
     LS_SSHD_CONFIG_D="$STUB/sshd_config.d" LS_BACKUP_DIR="$STUB/backups" \
+    LS_SSHD_CONFIG="$STUB/sshd_config" \
     bash "${TREE:-$REPO_ROOT}/scripts/provision-security.sh" "$@"
   [ "$status" -eq 0 ]
   RUN_JSON="$(printf '%s\n' "$output" | grep -oE '/var/log/linux-setup/provision-security_[0-9_-]+\.json' | tail -n 1)"
@@ -204,11 +215,16 @@ key() {
   [ "$(sudo stat -c '%U %G %a' "$RUNDIR")" = "root root 700" ]
 }
 
-@test "the SSH fix creates the missing directory before sshd -t" {
+@test "the SSH fix creates the missing directory before the key login check and sshd -t" {
   printf '%s\n' "$SSHD_FIXTURE" | sudo tee /etc/ssh/sshd_config >/dev/null
+  # The fix asks the key login check first (key_login_yes.bash gives it a
+  # yes, with the stand-in systemctl of ssh_unit_stub.bash).
+  give_the_check_a_yes "$STUB" "$CALLS"
+  touch "$STUB/key-login"
   provision fix --fix ssh.password_auth_enabled
   [ "$(sudo stat -c '%U %G %a' "$RUNDIR")" = "root root 755" ]
-  [ "$(first_call '^sshd ')" = "sshd -t dir=yes" ]
+  [[ "$(first_call '^sshd ')" == "sshd -T -C user="*" dir=yes" ]]
+  [ "$(first_call '^sshd -t')" = "sshd -t dir=yes" ]
   [ "$(key fix_applied)" = "true" ]
   [ "$(key fix_note)" = "SSH password auth disabled" ]
   run sudo grep -x "PasswordAuthentication no" /etc/ssh/sshd_config

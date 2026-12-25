@@ -13,6 +13,15 @@ from backend.core.texts import format_applied, format_fix_plan, format_plan
 # What each targeted fix changes (issue #113), shown before consent.
 FIX_DESCRIPTIONS = {fix_id: fix["description"] for fix_id, fix in FIXES.items()}
 
+SSH_PASSWORD_FIX = "ssh.password_auth_enabled"
+# Apply All Fixes never agrees to the SSH password fix without key login:
+# the fix handler leaves it out then, and its result says why.
+APPLY_ALL_SSH_FIX_NOTE = (
+    f"{SSH_PASSWORD_FIX} is applied only when the key login check confirms "
+    "that you can log in over SSH with a key. Otherwise it is left out, and "
+    "its result gives the check's answer and how to apply it deliberately."
+)
+
 __all__ = [
     "FIX_DESCRIPTIONS",
     "format_applied",
@@ -34,7 +43,8 @@ def _backup_note(fix_id):
 def format_apply_all_plan(fixable):
     """Consent text for 'Apply All Fixes': each fix with whether it backs up
     first, from the fix catalog (backend/core/fixes.py); what each fix does
-    is in its own plan."""
+    is in its own plan. With the SSH password fix among them, the note that
+    Apply All Fixes never agrees to it without key login."""
     listing = "\n".join(
         f"- {f['id']}: {f.get('title', '')} ({_backup_note(f['id'])})" for f in fixable
     )
@@ -44,6 +54,8 @@ def format_apply_all_plan(fixable):
     )
     if any(FIXES.get(f["id"], {}).get("backup") for f in fixable):
         text += " Backups are kept in /var/backups/linux-setup."
+    if any(f.get("id") == SSH_PASSWORD_FIX for f in fixable):
+        text += f"\n\n{APPLY_ALL_SSH_FIX_NOTE}"
     return text
 
 

@@ -217,9 +217,9 @@ ssh_left_alone() {
   local detail
   detail="$(jq -r '.[0].detail' <<<"$kept")"
   [[ "$detail" == *"did not reload sshd"* ]]
-  # The fix for ssh.password_auth_enabled does not ask the check: the
-  # finding says so.
-  [[ "$detail" == *"The separate fix for ssh.password_auth_enabled still switches password login off without this check when it is applied."* ]]
+  # The fix for ssh.password_auth_enabled asks the same check: the finding
+  # says what it does without a yes.
+  [[ "$detail" == *"The separate fix for ssh.password_auth_enabled asks the same check and, without a yes, switches password login off only when it is applied on its own on a terminal and its consent text is agreed to."* ]]
 }
 
 # sshd -t refuses the configuration: "always", or "with-the-baseline" only

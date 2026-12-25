@@ -513,6 +513,12 @@ def run_provision(mode: str, profile: str = "", quick: bool=False, extra_env=Non
                 run_json.get("fix_error") or FIX_NOT_REPORTED)
             if run_json.get("fix_note"):
                 meta["fix_note"] = run_json["fix_note"]
+            # A fix left out for want of consent (the SSH password fix when
+            # key login over SSH is not confirmed) names the text a person
+            # agrees to before it is applied all the same.
+            consent_text = run_json.get("fix_consent")
+            if not applied and isinstance(consent_text, str) and consent_text:
+                meta["fix_consent"] = consent_text
         meta["fix_applied"] = applied
         meta["ok"] = applied
         if problem:

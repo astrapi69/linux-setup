@@ -146,20 +146,23 @@ baseline:
 - every account other than yours;
 - account expiry and PAM account rules.
 
-Two things change SSH without this check:
+A drop-in that an earlier harden run installed stays in place and in
+force when the check now says no or cannot tell; harden neither removes
+nor rewrites it, and the finding and the preview say so. To take it out,
+delete `/etc/ssh/sshd_config.d/00-linux-setup.conf` yourself and reload
+sshd: a drop-in that did not exist before has no backup to restore (see
+[Rollback & Recovery](Rollback-&-Recovery.md)).
 
-- A drop-in that an earlier harden run installed stays in place and in
-  force when the check now says no or cannot tell; harden neither removes
-  nor rewrites it, and the finding and the preview say so. To take it out,
-  delete `/etc/ssh/sshd_config.d/00-linux-setup.conf` yourself and reload
-  sshd: a drop-in that did not exist before has no backup to restore (see
-  [Rollback & Recovery](Rollback-&-Recovery.md)).
-- The fix for `ssh.password_auth_enabled` (*Apply Fix* in the dashboard,
-  `linux-setup fix ssh.password_auth_enabled`,
-  `scripts/provision-security.sh fix --fix ssh.password_auth_enabled`)
-  switches password login off when
-  you apply it, without asking the check. Apply it only when key login
-  works.
+The fix for `ssh.password_auth_enabled` (*Apply Fix* and *Apply All
+Fixes* in the dashboard, `linux-setup fix ssh.password_auth_enabled`,
+`scripts/provision-security.sh fix --fix ssh.password_auth_enabled`) asks
+the same check first. Without a yes it changes nothing and its result says
+"Left out", with the check's answer. Only `sudo linux-setup fix
+ssh.password_auth_enabled` on a terminal can apply it all the same: it
+shows that answer and that password login over SSH is then switched off
+although no working key login was found, so that a machine reached only
+over SSH can no longer be entered, and asks you. `--yes` and *Apply All
+Fixes* never agree for you.
 
 To have the baseline applied, make key login work for your user, check it,
 and run harden again:

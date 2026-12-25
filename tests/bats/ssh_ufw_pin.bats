@@ -3,7 +3,10 @@
 # RL-002 commit 2: flips the pin assertions to the correct behaviour —
 # allow OpenSSH before enabling UFW, and validate sshd before reload.
 # Stubbed PATH on the disposable CI runner; no real package manager,
-# firewall or systemd is touched.
+# firewall or systemd is touched. The SSH fix asks the key login check
+# first; key_login_yes.bash gives it a yes.
+
+load key_login_yes
 
 setup() {
   [ -n "${GITHUB_ACTIONS:-}" ] || skip "runs as root, only on the CI runner"
@@ -21,8 +24,9 @@ setup() {
   # sshd: logs its call; -T prints an effective configuration with password
   # login off, as sshd -T does after the SSH fix, which reloads sshd only
   # then.
-  printf '#!/usr/bin/env bash\necho "sshd $*" >> "%s"\nif [ "$1" = "-T" ]; then echo "passwordauthentication no"; fi\nexit 0\n' \
-    "$CALLS" > "$STUB/sshd"
+  # sshd -T -C answers the key login check the fix asks first.
+  printf '#!/usr/bin/env bash\necho "sshd $*" >> "%s"\nif [ "$1" = "-T" ] && [ "${2:-}" = "-C" ]; then cat "%s"; exit 0; fi\nif [ "$1" = "-T" ]; then echo "passwordauthentication no"; fi\nexit 0\n' \
+    "$CALLS" "$BATS_TEST_DIRNAME/fixtures/sshd-T-key-login.txt" > "$STUB/sshd"
   chmod +x "$STUB/sshd"
 }
 
@@ -31,7 +35,8 @@ teardown() {
 }
 
 run_provision() {
-  run sudo env PATH="$STUB:$PATH" bash "$REPO_ROOT/scripts/provision-security.sh" "$@"
+  run sudo env PATH="$STUB:$PATH" LS_SSHD_CONFIG="$STUB/sshd_config" \
+    bash "$REPO_ROOT/scripts/provision-security.sh" "$@"
 }
 
 @test "harden allows OpenSSH before enabling UFW" {
@@ -46,6 +51,7 @@ run_provision() {
 }
 
 @test "SSH fix validates sshd_config before reload" {
+  give_the_check_a_yes "$STUB" "$CALLS"
   run_provision fix --fix ssh.password_auth_enabled
   [ "$status" -eq 0 ]
   run grep -c "^sshd -t" "$CALLS"

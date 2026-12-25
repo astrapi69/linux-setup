@@ -97,7 +97,7 @@ earlier run stays in place and in force, and the finding says so. When
 does not reload sshd, leaves the drop-in as it was before the run and
 records the same finding, saying which of the two `sshd -t` refused. Without
 an SSH server the same id is an info finding with status ok. The fix for
-`ssh.password_auth_enabled` below does not ask the check. See the SSH
+`ssh.password_auth_enabled` below asks the same check. See the SSH
 baseline in the [Hardening Guide](Hardening-Guide.md).
 
 ## JSON outputs
@@ -120,7 +120,7 @@ services, packages, auditd, baseline, falco, settings).
 Only these findings have an automatic fix (GUI "Apply Fix" / "Apply All
 Fixes", CLI `fix <id>`); all others are informational:
 
-- `ssh.password_auth_enabled`: the baseline check reports it when the effective sshd configuration (`sshd -T`) allows password login. The fix sets `PasswordAuthentication no` in `/etc/ssh/sshd_config` after a backup, validates with `sshd -t` and reloads sshd only when `sshd -T` then reports `passwordauthentication no`. `sshd -t` needs the directory `/run/sshd`, which the SSH service creates when it starts: when it is missing, the fix creates it first (owner root, mode 0755) and never removes it. When another file of the sshd configuration, such as a drop-in in `/etc/ssh/sshd_config.d`, keeps password login on (sshd takes the first value it reads, and the drop-ins come first), sshd_config is restored, sshd is not reloaded and the fix is reported as not applied, naming that drop-in. sshd is reloaded through the SSH unit the host has, `ssh.service` or `sshd.service`, whichever runs; where neither runs, nothing is reloaded and sshd reads the change when it starts. A reload that fails restores sshd_config and reports the fix as not applied. The fix does not ask `check-ssh-key-login.sh`: on a host reached over SSH only with a password it ends that access, so apply it only when key login over SSH works.
+- `ssh.password_auth_enabled`: the baseline check reports it when the effective sshd configuration (`sshd -T`) allows password login. The fix sets `PasswordAuthentication no` in `/etc/ssh/sshd_config` after a backup, validates with `sshd -t` and reloads sshd only when `sshd -T` then reports `passwordauthentication no`. `sshd -t` needs the directory `/run/sshd`, which the SSH service creates when it starts: when it is missing, the fix creates it first (owner root, mode 0755) and never removes it. When another file of the sshd configuration, such as a drop-in in `/etc/ssh/sshd_config.d`, keeps password login on (sshd takes the first value it reads, and the drop-ins come first), sshd_config is restored, sshd is not reloaded and the fix is reported as not applied, naming that drop-in. sshd is reloaded through the SSH unit the host has, `ssh.service` or `sshd.service`, whichever runs; where neither runs, nothing is reloaded and sshd reads the change when it starts. A reload that fails restores sshd_config and reports the fix as not applied. On a host reached over SSH only with a password the fix ends that access, so it asks `check-ssh-key-login.sh` first, for the invoking user, as `harden` does. Without a yes it changes nothing and is reported as not applied ("Left out: ..."), with the check's answer, what applying it would mean and how to apply it deliberately; the run JSON then carries that text as `fix_consent`. The only way to apply it all the same is `sudo linux-setup fix ssh.password_auth_enabled` on a terminal: the CLI shows the text and asks again, and on yes runs the fix once more with the text it showed (in `LS_SSH_FIX_CONSENT`). The fix asks the check again then and is applied only when its answer still gives the same text; an answer that changed in between leaves it out again. *Apply All Fixes* and `--yes` never give this consent.
 - `firewall.disabled`: adds the UFW rule for the SSH server's port, then enables UFW; not applied when the rule cannot be added or UFW is not active afterwards. The port comes from the SSH server's effective configuration (`/run/sshd`, which `sshd -T` needs, is created first when it is missing); when sshd prints no configuration, the port is unknown, no rule is added and UFW is not enabled. Each UFW file the fix changes is backed up first, as in `harden`
 - `lynis.KRNL-5830` — notes that a reboot applies kernel patches
 
@@ -134,6 +134,14 @@ Fixes", CLI `fix <id>`); all others are informational:
   `--yes` they apply nothing and exit with code 2.
 - When the preview of `harden` failed, the error goes to stderr, nothing is
   asked or applied, and the exit code is 1.
+- `fix ssh.password_auth_enabled` where the key login check does not say
+  yes: the fix is left out, and on a terminal the CLI shows its consent
+  text (the check's answer, and that password login over SSH is switched
+  off although no working key login was found, so that a machine reached
+  only over SSH can no longer be entered) and asks
+  `Apply this fix all the same? [y/N]`, with or without `--yes`. Without a
+  terminal `--yes` does not give this consent: the fix stays left out, the
+  outcome report says how to apply it deliberately, and the exit code is 1.
 - After the run an outcome report is printed before the JSON meta.
 
 ➡️ For GUI usage, see [🖥️ GUI Dashboard (Qt)](GUI-Dashboard-(Qt).md)

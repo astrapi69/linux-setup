@@ -13,7 +13,10 @@
 # fix at a drop-in directory of the test, LS_BACKUP_DIR keeps the backup
 # in the test's own directory.
 # Runs as root on the disposable CI runner: the fix edits
-# /etc/ssh/sshd_config, which setup saves and teardown puts back.
+# /etc/ssh/sshd_config, which setup saves and teardown puts back. The fix
+# asks the key login check first; key_login_yes.bash gives it a yes.
+
+load key_login_yes
 
 SSHD_FIXTURE='Include /etc/ssh/sshd_config.d/*.conf
 PasswordAuthentication yes'
@@ -33,9 +36,14 @@ setup() {
   done
   printf '#!/usr/bin/env bash\necho "sudo $*" >> "%s"\nexec "$@"\n' "$CALLS" > "$STUB/sudo"
   chmod +x "$STUB/sudo"
+  give_the_check_a_yes "$STUB" "$CALLS"
   cat > "$STUB/sshd" <<EOF
 #!/usr/bin/env bash
 echo "sshd \$*" >> "$CALLS"
+if [ "\$1" = "-T" ] && [ "\${2:-}" = "-C" ]; then
+  cat "$BATS_TEST_DIRNAME/fixtures/sshd-T-key-login.txt"
+  exit 0
+fi
 for a in "\$@"; do
   case "\$a" in
     -t) exit "\$(cat "$STUB/sshd.t.rc" 2>/dev/null || echo 0)" ;;
@@ -70,6 +78,7 @@ teardown() {
 # written.
 run_fix() {
   run sudo env PATH="$STUB:$PATH" LS_SSHD_CONFIG_D="$DROPINS" LS_BACKUP_DIR="$STUB/backups" \
+    LS_SSHD_CONFIG="$STUB/sshd_config" \
     bash "$REPO_ROOT/scripts/provision-security.sh" fix --fix ssh.password_auth_enabled
   JSON="$(printf '%s\n' "$output" | grep -oE '/var/log/linux-setup/provision-security_[0-9_-]+\.json' | tail -n 1)"
 }

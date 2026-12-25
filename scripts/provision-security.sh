@@ -396,6 +396,17 @@ ssh_key_login_reason() {
   printf 'key login over SSH as %s is not confirmed (%s)' "${REPORT_USER:-root}" "$SSH_KEY_LOGIN_LINE"
 }
 
+# The fix for ssh.password_auth_enabled, when the check does not say yes:
+# the text a person agrees to before it is applied all the same, with the
+# check's answer of now, from SSH_KEY_LOGIN_LINE. It is the one consent text
+# of that fix: the run JSON carries it as fix_consent, the CLI shows it and
+# hands it back in LS_SSH_FIX_CONSENT, and the GUI shows it in the result.
+ssh_fix_consent_text() {
+  printf 'Key login over SSH as %s is not confirmed (%s). This fix switches password login over SSH off although no working key login was found: a machine reached only over SSH can then no longer be entered.' \
+    "${REPORT_USER:-root}" "$SSH_KEY_LOGIN_LINE"
+}
+SSH_FIX_DELIBERATELY="To apply it all the same, run sudo linux-setup fix ssh.password_auth_enabled on a terminal and agree to this text there."
+
 # What makes a later harden apply the baseline.
 ssh_key_login_advice() {
   if [[ -n "$REPORT_USER" ]]; then
@@ -413,7 +424,7 @@ SSH_BASELINE_REFUSED_DETAIL="The SSH baseline switches off password login and ro
 # with the title $1 and, when given, the detail $2 (otherwise the detail for
 # a key login over SSH that was not confirmed).
 ssh_baseline_not_applied_finding() {
-  local detail="${2:-The SSH baseline switches off password login and root login over SSH (PasswordAuthentication no, PermitRootLogin no). harden applies it only when scripts/check-ssh-key-login.sh confirms that the invoking user can log in over SSH with a key. This run did not confirm it, so harden did not apply the baseline: it wrote no drop-in, removed none and did not reload sshd. The separate fix for ssh.password_auth_enabled still switches password login off without this check when it is applied.}"
+  local detail="${2:-The SSH baseline switches off password login and root login over SSH (PasswordAuthentication no, PermitRootLogin no). harden applies it only when scripts/check-ssh-key-login.sh confirms that the invoking user can log in over SSH with a key. This run did not confirm it, so harden did not apply the baseline: it wrote no drop-in, removed none and did not reload sshd. The separate fix for ssh.password_auth_enabled asks the same check and, without a yes, switches password login off only when it is applied on its own on a terminal and its consent text is agreed to.}"
   jq -n -c --arg title "$1" --arg detail "$detail" '{id: "ssh.baseline_not_applied", title: $title, severity: "high", status: "unfixed", source: "ssh", detail: $detail}'
 }
 
@@ -1594,41 +1605,66 @@ if [[ "$MODE" == "fix" && -n "$TARGET" ]]; then
       ;;
     ssh.password_auth_enabled)
       log "Fix: Disabling SSH password authentication"
-      # The script runs as root here: its root check at the top ends every
-      # mode but plan for any other user. So nothing goes through sudo.
-      # sshd -t needs its privilege separation directory, which the SSH
-      # service creates when it starts (ensure_sshd_runtime_dir, common.sh).
+      # sshd -T of the key login check and sshd -t need the privilege
+      # separation directory, which the SSH service creates when it starts
+      # (ensure_sshd_runtime_dir, common.sh): created first, whatever the
+      # answer, so that the consent text of a first run and of the run that
+      # carries the consent come from the same state.
       ensure_sshd_runtime_dir
-      SSHD_BAK="$(backup_config /etc/ssh/sshd_config)"
-      sed -i 's/#\?PasswordAuthentication.*/PasswordAuthentication no/' /etc/ssh/sshd_config
-      if ! sshd -t; then
-        warn "sshd -t validation failed, keeping previous config"
-        restore_sshd_config "$SSHD_BAK"
-        json_add "fix_applied" "false"
-        json_add "fix_error" "sshd validation failed"
-      else
-        # Applied only when the effective configuration has password login
-        # off: a drop-in can keep it on whatever sshd_config says. sshd is
-        # reloaded only then, through the SSH unit the host has
-        # (reload_ssh_unit, common.sh); a reload that fails puts
-        # sshd_config back, as the other failures of the fix do.
-        SSHD_PW_AUTH="$(sshd_effective_password_auth)"
-        if [[ "$SSHD_PW_AUTH" == "no" ]]; then
-          if reload_ssh_unit; then
-            json_add "fix_applied" "true"
-            json_add "fix_note" "SSH password auth disabled"
-          else
-            warn "The SSH unit could not be reloaded; keeping previous config"
-            restore_sshd_config "$SSHD_BAK"
-            json_add "fix_applied" "false"
-            json_add "fix_error" "The SSH unit could not be reloaded (systemctl reload failed); sshd_config was put back"
-          fi
+      # Password login off ends SSH access for whoever has no working key
+      # login, so the fix asks check-ssh-key-login.sh first, as harden does
+      # for the baseline. On yes it goes on. Otherwise it changes nothing
+      # unless LS_SSH_FIX_CONSENT holds exactly the consent text for the
+      # answer of now (ssh_fix_consent_text): a person agreed to that very
+      # answer, through the CLI on a terminal. An answer that changed since
+      # then gives another text and leaves the fix out again.
+      SSH_FIX_GO=true
+      if ! ssh_key_login_check; then
+        SSH_FIX_CONSENT="$(ssh_fix_consent_text)"
+        if [[ "${LS_SSH_FIX_CONSENT:-}" == "$SSH_FIX_CONSENT" ]]; then
+          log "Key login over SSH is not confirmed; applying the fix with the consent given to: ${SSH_FIX_CONSENT}"
         else
-          SSHD_PW_ERROR="$(sshd_password_auth_error "$SSHD_PW_AUTH")"
-          warn "$SSHD_PW_ERROR; keeping previous config"
+          SSH_FIX_GO=false
+          warn "SSH password fix left out: $(ssh_key_login_reason)"
+          json_add "fix_applied" "false"
+          json_add "fix_error" "Left out: ${SSH_FIX_CONSENT} ${SSH_FIX_DELIBERATELY}"
+          json_add "fix_consent" "$SSH_FIX_CONSENT"
+        fi
+      fi
+      if [[ "$SSH_FIX_GO" == "true" ]]; then
+        # The script runs as root here: its root check at the top ends every
+        # mode but plan for any other user. So nothing goes through sudo.
+        SSHD_BAK="$(backup_config /etc/ssh/sshd_config)"
+        sed -i 's/#\?PasswordAuthentication.*/PasswordAuthentication no/' /etc/ssh/sshd_config
+        if ! sshd -t; then
+          warn "sshd -t validation failed, keeping previous config"
           restore_sshd_config "$SSHD_BAK"
           json_add "fix_applied" "false"
-          json_add "fix_error" "$SSHD_PW_ERROR"
+          json_add "fix_error" "sshd validation failed"
+        else
+          # Applied only when the effective configuration has password login
+          # off: a drop-in can keep it on whatever sshd_config says. sshd is
+          # reloaded only then, through the SSH unit the host has
+          # (reload_ssh_unit, common.sh); a reload that fails puts
+          # sshd_config back, as the other failures of the fix do.
+          SSHD_PW_AUTH="$(sshd_effective_password_auth)"
+          if [[ "$SSHD_PW_AUTH" == "no" ]]; then
+            if reload_ssh_unit; then
+              json_add "fix_applied" "true"
+              json_add "fix_note" "SSH password auth disabled"
+            else
+              warn "The SSH unit could not be reloaded; keeping previous config"
+              restore_sshd_config "$SSHD_BAK"
+              json_add "fix_applied" "false"
+              json_add "fix_error" "The SSH unit could not be reloaded (systemctl reload failed); sshd_config was put back"
+            fi
+          else
+            SSHD_PW_ERROR="$(sshd_password_auth_error "$SSHD_PW_AUTH")"
+            warn "$SSHD_PW_ERROR; keeping previous config"
+            restore_sshd_config "$SSHD_BAK"
+            json_add "fix_applied" "false"
+            json_add "fix_error" "$SSHD_PW_ERROR"
+          fi
         fi
       fi
       ;;
