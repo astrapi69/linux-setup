@@ -6,6 +6,8 @@ Tested on **Ubuntu**. Debian is expected to work (the provisioner is apt-based),
 
 > 🛡️ One command to secure your Linux system: provision, audit, detect, and recover. The GUI asks for your consent, after showing what will change, before any root change.
 
+> **Status:** development is paused after release 1.0.0 (2026-12-25); no further work is planned for now. What the release holds, and its known issues, are in the [CHANGELOG](CHANGELOG.md).
+
 ---
 
 ## 📦 Project Structure
