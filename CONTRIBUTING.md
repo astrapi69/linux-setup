@@ -3,6 +3,9 @@
 Thank you for considering contributing to linux-setup! This project provides
 security hardening scripts, a D-Bus backend, and a GUI for Linux systems.
 
+Development is paused after release 1.0.0 (see the [README](README.md)): an
+issue or a pull request may stay unanswered.
+
 ## Getting Started
 
 1. Fork the repository and clone your fork.
