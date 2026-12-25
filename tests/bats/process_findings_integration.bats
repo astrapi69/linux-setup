@@ -6,34 +6,36 @@
 # with a stubbed PATH; no real package manager or firewall is touched.
 
 setup() {
+  [ -n "${GITHUB_ACTIONS:-}" ] || skip "runs as root, only on the CI runner"
   REPO_ROOT="$(cd "$BATS_TEST_DIRNAME/../.." && pwd)"
   STUB="$(mktemp -d)"
   CALLS="$STUB/calls.log"
   : > "$CALLS"
   local cmd
-  for cmd in apt apt-get ufw systemctl rkhunter chkrootkit lynis sed sshd; do
+  for cmd in apt apt-get ufw systemctl rkhunter chkrootkit lynis sed sshd curl gpg; do
     printf '#!/usr/bin/env bash\necho "%s $*" >> "%s"\nexit 0\n' "$cmd" "$CALLS" > "$STUB/$cmd"
     chmod +x "$STUB/$cmd"
   done
   printf '#!/usr/bin/env bash\nexec "$@"\n' > "$STUB/sudo"
   chmod +x "$STUB/sudo"
 
-  # Stub verify-processes.sh: emits one fixed finding, exits 1 (findings present)
+  # Stub verify-processes.sh: emits one fixed finding, exits 1 (findings present).
+  # The path of the call log is written into the stand-in here: the script
+  # runs through sudo, which does not pass an exported variable on.
   PROC_STUB="$STUB/verify-processes-stub.sh"
-  cat > "$PROC_STUB" <<'EOF'
+  cat > "$PROC_STUB" <<EOF
 #!/usr/bin/env bash
-echo "verify-processes $*" >> "$CALLS_LOG"
+echo "verify-processes \$*" >> "$CALLS"
 out=""
-while [[ $# -gt 0 ]]; do
-  case "$1" in --json-out) out="$2"; shift 2 ;; *) shift ;; esac
+while [[ \$# -gt 0 ]]; do
+  case "\$1" in --json-out) out="\$2"; shift 2 ;; *) shift ;; esac
 done
-cat > "$out" <<'JSON'
+cat > "\$out" <<'JSON'
 {"source":"processes","checked":1,"findings":[{"id":"proc.tmp_exec","title":"Executable in world-writable directory","severity":"high","status":"unfixed","source":"processes","pid":"666","comm":"evil","exe":"/tmp/evil","detail":"fixture"}]}
 JSON
 exit 1
 EOF
   chmod +x "$PROC_STUB"
-  export CALLS_LOG="$CALLS"
 }
 
 teardown() {
@@ -45,8 +47,14 @@ run_provision() {
     bash "$REPO_ROOT/scripts/provision-security.sh" "$@"
 }
 
-latest_json() {
-  ls -t /var/log/linux-setup/provision-security_*.json | head -1
+# The JSON of the run that just finished, taken from that run's own output
+# (it logs "JSON:   <path>") and not from the newest file in the shared log
+# directory, which another test may have written.
+run_json() {
+  local j
+  j="$(printf '%s\n' "$output" | grep -oE '/var/log/linux-setup/provision-security_[0-9_-]+\.json' | tail -n 1)"
+  [ -n "$j" ]
+  printf '%s\n' "$j"
 }
 
 report_md() {
@@ -61,8 +69,9 @@ report_md() {
   run_provision audit
   [ "$status" -eq 0 ]
   local j
-  j="$(latest_json)"
-  run jq -r '[.findings[] | select(.source == "processes")] | length' "$j"
+  j="$(run_json)"
+  run sudo jq -r '[.findings[] | select(.source == "processes")] | length' "$j"
+  [ "$status" -eq 0 ]
   [ "$output" -ge 1 ]
 }
 
@@ -90,18 +99,29 @@ report_md() {
   [ "$status" -eq 0 ]
 }
 
+@test "audit mode runs the process check" {
+  run_provision audit
+  [ "$status" -eq 0 ]
+  run grep -c "^verify-processes " "$CALLS"
+  [ "$status" -eq 0 ]
+  [ "$output" -eq 1 ]
+}
+
 @test "fix mode does not run the process check" {
   run_provision fix --fix firewall.disabled
   [ "$status" -eq 0 ]
-  ! grep -q "verify-processes" "$CALLS"
+  # The case above shows that a call of the stand-in reaches this log.
+  run grep -q "verify-processes" "$CALLS"
+  [ "$status" -eq 1 ]
 }
 
 @test "harden mode completes with process findings merged" {
   run_provision harden
   [ "$status" -eq 0 ]
   local j
-  j="$(latest_json)"
-  run jq -r '[.findings[] | select(.source == "processes")] | length' "$j"
+  j="$(run_json)"
+  run sudo jq -r '[.findings[] | select(.source == "processes")] | length' "$j"
+  [ "$status" -eq 0 ]
   [ "$output" -ge 1 ]
 }
 
@@ -109,17 +129,20 @@ report_md() {
   run_provision harden
   [ "$status" -eq 0 ]
   local j
-  j="$(latest_json)"
-  run jq -r '.findings | type' "$j"
+  j="$(run_json)"
+  run sudo jq -r '.findings | type' "$j"
+  [ "$status" -eq 0 ]
   [ "$output" = "array" ]
-  run jq -r '[.findings[] | select(.source == "ufw")] | length' "$j"
+  run sudo jq -r '[.findings[] | select(.source == "ufw")] | length' "$j"
+  [ "$status" -eq 0 ]
   [ "$output" -ge 1 ]
 }
 
 @test "process findings keep the shared schema fields" {
   run_provision audit
   local j
-  j="$(latest_json)"
-  run jq -r '[.findings[] | select(.source == "processes")][0] | has("id") and has("title") and has("severity") and has("status")' "$j"
+  j="$(run_json)"
+  run sudo jq -r '[.findings[] | select(.source == "processes")][0] | has("id") and has("title") and has("severity") and has("status")' "$j"
+  [ "$status" -eq 0 ]
   [ "$output" = "true" ]
 }

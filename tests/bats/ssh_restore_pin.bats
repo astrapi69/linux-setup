@@ -4,9 +4,13 @@
 # TDD: written before the fix. The date stub returns a NEW timestamp on
 # every call, deterministically simulating the second-boundary crossing
 # that breaks the restore in the buggy version.
-# Runs under sudo on the disposable CI runner with a stubbed PATH.
+# Runs under sudo on the disposable CI runner with a stubbed PATH. The fix
+# asks the key login check first; key_login_yes.bash gives it a yes.
+
+load key_login_yes
 
 setup() {
+  [ -n "${GITHUB_ACTIONS:-}" ] || skip "runs as root, only on the CI runner"
   REPO_ROOT="$(cd "$BATS_TEST_DIRNAME/../.." && pwd)"
   STUB="$(mktemp -d)"
   CALLS="$STUB/calls.log"
@@ -18,11 +22,17 @@ setup() {
   done
   printf '#!/usr/bin/env bash\nexec "$@"\n' > "$STUB/sudo"
   chmod +x "$STUB/sudo"
+  give_the_check_a_yes "$STUB" "$CALLS"
 
-  # sshd -t always fails validation; other calls are logged
+  # sshd -t always fails validation; -T -C answers the key login check;
+  # other calls are logged
   cat > "$STUB/sshd" <<EOF
 #!/usr/bin/env bash
 echo "sshd \$*" >> "$CALLS"
+if [ "\$1" = "-T" ] && [ "\${2:-}" = "-C" ]; then
+  cat "$BATS_TEST_DIRNAME/fixtures/sshd-T-key-login.txt"
+  exit 0
+fi
 for a in "\$@"; do [ "\$a" = "-t" ] && exit 1; done
 exit 0
 EOF
@@ -51,6 +61,9 @@ EOF
 }
 
 teardown() {
+  # ORIG is set only after setup saved the real sshd_config; without it
+  # nothing was changed and nothing may be restored.
+  [ -n "${ORIG:-}" ] || return 0
   sudo cp -a "$ORIG" /etc/ssh/sshd_config
   sudo rm -f /etc/ssh/sshd_config.bak.2026-01-01_*
   sudo rm -f /var/backups/linux-setup/sshd_config_2026-01-01_*
@@ -58,11 +71,18 @@ teardown() {
 }
 
 run_provision() {
-  run sudo env PATH="$STUB:$PATH" bash "$REPO_ROOT/scripts/provision-security.sh" "$@"
+  run sudo env PATH="$STUB:$PATH" LS_SSHD_CONFIG="$STUB/sshd_config" \
+    bash "$REPO_ROOT/scripts/provision-security.sh" "$@"
 }
 
-latest_json() {
-  ls -t /var/log/linux-setup/provision-security_*.json | head -1
+# The JSON of the run that just finished, taken from that run's own output
+# (it logs "JSON:   <path>") and not from the newest file in the shared log
+# directory, which another test may have written.
+run_json() {
+  local j
+  j="$(printf '%s\n' "$output" | grep -oE '/var/log/linux-setup/provision-security_[0-9_-]+\.json' | tail -n 1)"
+  [ -n "$j" ]
+  printf '%s\n' "$j"
 }
 
 @test "SSH fix restores the original config when validation fails across a second boundary" {
@@ -76,15 +96,17 @@ latest_json() {
   run_provision fix --fix ssh.password_auth_enabled
   [ "$status" -eq 0 ]
   local j
-  j="$(latest_json)"
-  run jq -r '.fix_applied' "$j"
+  j="$(run_json)"
+  run sudo jq -r '.fix_applied' "$j"
+  [ "$status" -eq 0 ]
   [ "$output" = "false" ]
-  run jq -r '.fix_error' "$j"
+  run sudo jq -r '.fix_error' "$j"
+  [ "$status" -eq 0 ]
   [ "$output" = "sshd validation failed" ]
 }
 
 @test "SSH fix does not reload sshd when validation fails" {
   run_provision fix --fix ssh.password_auth_enabled
   [ "$status" -eq 0 ]
-  ! grep -q "systemctl reload sshd" "$CALLS"
+  ! grep -qE "^systemctl reload (ssh|sshd)(\.service)?$" "$CALLS"
 }

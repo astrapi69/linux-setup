@@ -6,15 +6,19 @@
 # manager, firewall or systemd is touched.
 
 setup() {
+  [ -n "${GITHUB_ACTIONS:-}" ] || skip "runs as root, only on the CI runner"
   REPO_ROOT="$(cd "$BATS_TEST_DIRNAME/../.." && pwd)"
   STUB="$(mktemp -d)"
   CALLS="$STUB/calls.log"
   : > "$CALLS"
   local cmd
-  for cmd in apt apt-get ufw systemctl rkhunter chkrootkit lynis sed sshd; do
+  for cmd in apt apt-get ufw systemctl rkhunter chkrootkit lynis sed sshd curl gpg; do
     printf '#!/usr/bin/env bash\necho "%s $*" >> "%s"\nexit 0\n' "$cmd" "$CALLS" > "$STUB/$cmd"
     chmod +x "$STUB/$cmd"
   done
+  # sshd -T prints a configuration that names no port, so the firewall fix
+  # knows the port of the SSH server (22) and goes on to enable UFW.
+  printf '#!/usr/bin/env bash\necho "sshd $*" >> "%s"\nif [ "$1" = -T ]; then echo "permitrootlogin no"; fi\nexit 0\n' "$CALLS" > "$STUB/sshd"
   printf '#!/usr/bin/env bash\nexec "$@"\n' > "$STUB/sudo"
   chmod +x "$STUB/sudo"
 }

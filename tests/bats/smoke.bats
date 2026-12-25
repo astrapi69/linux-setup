@@ -7,9 +7,13 @@ setup() {
 }
 
 @test "every tracked shell script passes bash -n" {
+  local scripts s
+  scripts="$(git -C "$REPO_ROOT" ls-files '*.sh')"
+  # An empty list runs the loop zero times and passes without checking anything.
+  [ -n "$scripts" ]
   while IFS= read -r s; do
     bash -n "$REPO_ROOT/$s"
-  done < <(git -C "$REPO_ROOT" ls-files '*.sh')
+  done <<<"$scripts"
 }
 
 @test "common.sh pm() detects apt on the Ubuntu runner" {

@@ -8,15 +8,11 @@ old -> new and require explicit confirmation before SetSettings
 
 import asyncio
 import json
-import sys
-from pathlib import Path
 
-from PySide6 import QtWidgets
+from PySide6 import QtWidgets, QtCore
 
-# backend/ is not a package; make its settings module importable.
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "backend"))
-import settings as settings_store  # noqa: E402
-from . import settings_logic  # noqa: E402
+from . import settings_logic
+from .backend_client import user_settings_store
 
 
 class SettingsDialog(QtWidgets.QDialog):
@@ -25,8 +21,10 @@ class SettingsDialog(QtWidgets.QDialog):
         self.client = client
         self.setWindowTitle("Settings")
         self.resize(560, 480)
-        self.user = settings_store.user_store()
-        self.system_values = {}
+        self.user = user_settings_store()
+        # None until the daemon returned the system settings; while it is
+        # None the System tab shows no values and saves nothing.
+        self.system_values = None
 
         layout = QtWidgets.QVBoxLayout(self)
         self.tabs = QtWidgets.QTabWidget()
@@ -39,7 +37,7 @@ class SettingsDialog(QtWidgets.QDialog):
             QtWidgets.QDialogButtonBox.StandardButton.Save
             | QtWidgets.QDialogButtonBox.StandardButton.Cancel
         )
-        buttons.accepted.connect(lambda: asyncio.create_task(self.save()))
+        buttons.accepted.connect(self.save)
         buttons.rejected.connect(self.reject)
         layout.addWidget(buttons)
 
@@ -76,12 +74,16 @@ class SettingsDialog(QtWidgets.QDialog):
     def _build_system_tab(self):
         tab = QtWidgets.QWidget()
         form = QtWidgets.QFormLayout(tab)
+        self.w_system_state = QtWidgets.QLabel(settings_logic.SYSTEM_LOADING)
+        self.w_system_state.setWordWrap(True)
+        form.addRow(self.w_system_state)
         self.w_updates = QtWidgets.QCheckBox("Automatic security updates")
         form.addRow(self.w_updates)
         self.w_timer = QtWidgets.QComboBox()
         self.w_timer.addItems(["daily-07:00", "weekly-sun-03:00"])
         form.addRow("Timer schedule", self.w_timer)
         self.w_mail = QtWidgets.QLineEdit()
+        self.w_mail.setPlaceholderText(settings_logic.MAIL_RECIPIENT_HINT)
         form.addRow("Mail recipient", self.w_mail)
         self.w_allowlist = QtWidgets.QPlainTextEdit()
         self.w_allowlist.setPlaceholderText("One exe path or comm per line")
@@ -92,13 +94,25 @@ class SettingsDialog(QtWidgets.QDialog):
         note = QtWidgets.QLabel("System changes need consent + authentication.")
         note.setWordWrap(True)
         form.addRow(note)
+        # The fields take input only once the current values are shown.
+        self._system_fields = (self.w_updates, self.w_timer, self.w_mail,
+                               self.w_allowlist, self.w_listeners)
+        for field in self._system_fields:
+            field.setEnabled(False)
         self.tabs.addTab(tab, "System")
 
     async def _load_system(self):
         try:
-            self.system_values = await self.client.get_settings()
-        except Exception:
-            self.system_values = dict(settings_store.SYSTEM_DEFAULTS)
+            values = await self.client.get_settings()
+        except Exception as e:
+            # A refused or cancelled authentication arrives here as a D-Bus
+            # error: say so instead of showing values that were not read.
+            self.w_system_state.setText(settings_logic.system_load_failed(e))
+            return
+        self.system_values = values
+        self.w_system_state.setVisible(False)
+        for field in self._system_fields:
+            field.setEnabled(True)
         self.w_updates.setChecked(self.system_values.get("updates.auto", True))
         self.w_timer.setCurrentText(self.system_values.get("timer.schedule", "daily-07:00"))
         self.w_mail.setText(self.system_values.get("mail.recipient", ""))
@@ -118,7 +132,9 @@ class SettingsDialog(QtWidgets.QDialog):
             "listeners.expected": settings_logic.parse_allowlist(self.w_listeners.toPlainText()),
         }
 
-    async def save(self):
+    def save(self):
+        # Sync context: the modal consent dialog must not run inside an
+        # async task (qasync reentrancy crash, issue #122).
         # User-level: save directly (no root involved).
         self.user.set("profile.default", self.w_profile.currentText())
         self.user.set("gui.refresh_interval_sec", self.w_refresh.value())
@@ -130,24 +146,32 @@ class SettingsDialog(QtWidgets.QDialog):
         # System-level: consent with old -> new, then polkit-guarded writes.
         new_system = self._collect_system()
         changes = settings_logic.changed_keys(self.system_values, new_system)
-        if changes:
-            summary = "\n".join(
-                f"{k}: {json.dumps(old)} -> {json.dumps(new)}" for k, old, new in changes
-            )
-            box = QtWidgets.QMessageBox(self)
-            box.setWindowTitle("Confirm system settings changes")
-            box.setText("These system settings will change (authentication required):")
-            box.setDetailedText(summary)
-            box.setStandardButtons(
-                QtWidgets.QMessageBox.StandardButton.Ok
-                | QtWidgets.QMessageBox.StandardButton.Cancel
-            )
-            if box.exec() != QtWidgets.QMessageBox.StandardButton.Ok:
+        if not changes:
+            self.accept()
+            return
+        summary = "\n".join(
+            f"{k}: {json.dumps(old)} -> {json.dumps(new)}" for k, old, new in changes
+        )
+        box = QtWidgets.QMessageBox(self)
+        box.setWindowTitle("Confirm system settings changes")
+        box.setText("These system settings will change (authentication required):")
+        box.setDetailedText(summary)
+        box.setStandardButtons(
+            QtWidgets.QMessageBox.StandardButton.Ok
+            | QtWidgets.QMessageBox.StandardButton.Cancel
+        )
+        if box.exec() != QtWidgets.QMessageBox.StandardButton.Ok:
+            return
+        asyncio.create_task(self._apply_system(changes))
+
+    async def _apply_system(self, changes):
+        for key, _old, new in changes:
+            try:
+                self.system_values = await self.client.set_settings(key, new)
+            except Exception as e:
+                QtCore.QTimer.singleShot(0, lambda k=key, err=e: self._settings_error(k, err))
                 return
-            for key, _old, new in changes:
-                try:
-                    self.system_values = await self.client.set_settings(key, new)
-                except Exception as e:
-                    QtWidgets.QMessageBox.warning(self, "Settings", f"Failed to set {key}: {e}")
-                    return
         self.accept()
+
+    def _settings_error(self, key, err):
+        QtWidgets.QMessageBox.warning(self, "Settings", f"Failed to set {key}: {err}")

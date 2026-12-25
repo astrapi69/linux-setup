@@ -10,6 +10,8 @@ setup() {
 }
 
 @test "install-jq.sh exits 0 when jq is already installed" {
+  # Without the stubs the script installs jq through sudo apt when it is missing.
+  [ -n "${GITHUB_ACTIONS:-}" ] || skip "may install a package as root, only on the CI runner"
   cd "$REPO_ROOT/scripts"
   run bash ./install-jq.sh
   [ "$status" -eq 0 ]
@@ -28,4 +30,27 @@ setup() {
   run env PATH="$STUB:$PATH" bash ./install-jq.sh
   rm -rf "$STUB"
   [ "$status" -eq 0 ]
+}
+
+@test "install-jq.sh runs from any working directory" {
+  # The wiki's one-off installers start it from the checkout's root:
+  # bash scripts/install-jq.sh. Stubs as in the case above.
+  STUB="$(mktemp -d)"
+  printf '#!/usr/bin/env bash\n[ -f "%s/installed" ] && exit 0\nexit 1\n' "$STUB" > "$STUB/dpkg"
+  printf '#!/usr/bin/env bash\necho "apt-get $*" >> "%s/calls.log"\nif [ "${1:-}" = "install" ]; then touch "%s/installed"; fi\nexit 0\n' "$STUB" "$STUB" > "$STUB/apt-get"
+  printf '#!/usr/bin/env bash\nexec "$@"\n' > "$STUB/sudo"
+  chmod +x "$STUB/dpkg" "$STUB/apt-get" "$STUB/sudo"
+  local dir
+  for dir in "$REPO_ROOT" "$STUB"; do
+    rm -f "$STUB/installed" "$STUB/calls.log"
+    cd "$dir"
+    run env PATH="$STUB:$PATH" bash "$REPO_ROOT/scripts/install-jq.sh"
+    echo "working directory: $dir"
+    printf '%s\n' "$output"
+    [ "$status" -eq 0 ]
+    [[ "$output" != *"not found"* ]]
+    grep -qx 'apt-get install -y jq' "$STUB/calls.log"
+  done
+  cd "$REPO_ROOT"
+  rm -rf "$STUB"
 }

@@ -1,5 +1,13 @@
 # process-allowlist — known-good exceptions for scripts/verify-processes.sh
 # One entry per line: exact executable path or process comm name.
+# A path (starts with "/") matches that executable exactly. A name stands
+# for the program of that file name installed in a directory only root can
+# write (for example /usr/bin, or /opt/<app>/bin owned by root): it matches
+# a process whose name is the executable's file name (its first 15 bytes)
+# and whose executable lies in such a directory. For anything else, a tool
+# in your home directory, a script run by an interpreter, a program that
+# runs under another name than its file, give the executable's path; for a
+# script that is the interpreter's path, which covers every script it runs.
 # Lines starting with '#' and blank lines are ignored.
 #
 # Examples:

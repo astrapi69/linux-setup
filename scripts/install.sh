@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # scripts/install.sh — core installer
 # Safe for zsh: do NOT source ~/.profile directly in .zshrc.
-# ~/.profile bleibt die zentrale Datei (gen-profile.sh schreibt dort rein).
+# ~/.profile remains the central file (gen-profile.sh writes into it).
 
 set -euo pipefail
 
@@ -43,7 +43,7 @@ remove_bad_zsh_profile_source() {
 
 log "🚀 Running linux-setup installer"
 
-# Optional: Profil generieren (schreibt nach ~/.profile)
+# Optional: generate the profile (writes to ~/.profile)
 if [[ -x "$SCRIPT_DIR/gen-profile.sh" ]]; then
   "$SCRIPT_DIR/gen-profile.sh" || true
 fi
@@ -51,7 +51,7 @@ fi
 SHELL_NAME="$(basename "${SHELL:-}")"
 log "ℹ️ Detected shell: ${SHELL_NAME:-unknown}"
 
-# Sicherstellen, dass unser init_zsh.sh existiert
+# Make sure our init_zsh.sh exists
 INIT_ZSH="$SCRIPT_DIR/init_zsh.sh"
 if [[ ! -f "$INIT_ZSH" ]]; then
   cat > "$INIT_ZSH" <<'EOF'
@@ -75,7 +75,7 @@ case "$SHELL_NAME" in
     ZRC="$HOME/.zshrc"
     remove_bad_zsh_profile_source
 
-    # Unser init_zsh.sh NACH oh-my-zsh laden (Marker; Reihenfolge beachten!)
+    # Load our init_zsh.sh AFTER oh-my-zsh (marker; mind the order!)
     append_once "$ZRC" "# linux-setup: init_zsh" \
 '# linux-setup: init_zsh (must come AFTER oh-my-zsh)
 if [ -f "$HOME/linux-setup/scripts/init_zsh.sh" ]; then

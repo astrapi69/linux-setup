@@ -1,6 +1,6 @@
 # ⚡ Quick Start Guide — *Harden Your Linux in 5 Minutes*
 
-> **Goal:** Turn any fresh Linux install into a secure, auditable system with a single command.
+> **Goal:** Turn a fresh Ubuntu or Debian install into a secure, auditable system with a single command.
 
 ---
 
@@ -13,76 +13,82 @@ cd linux-setup
 
 ---
 
-## ⚙️ Step 2 — Run the Provisioner
+## 🔎 Step 2 — Preview (optional, no root)
 
-This command installs and configures the full security baseline (idempotent and safe to re-run):
+See what harden would do before touching anything:
 
 ```bash
-sudo bash scripts/provision-security.sh
+bash scripts/provision-security.sh plan --profile desktop
+```
+
+---
+
+## ⚙️ Step 3 — Run the Provisioner
+
+Idempotent and safe to re-run; the config files listed in
+[Rollback & Recovery](Rollback-&-Recovery.md) are backed up before they change:
+
+```bash
+sudo bash scripts/provision-security.sh harden --profile desktop
 ```
 
 It automatically sets up:
 
-* 🔥 **Firewall (UFW)** — Deny incoming, allow outgoing
-* 🚫 **Fail2ban** — Blocks SSH brute-force attempts
-* 🧠 **Lynis, RKHunter, Chkrootkit** — System audit & malware checks
-* 🧾 **auditd** — Kernel-level audit logging
-* ⏱️ **Systemd timer** — Daily verification at 07:00
+* 🔥 **UFW** — deny incoming, OpenSSH allowed before enabling; outgoing per profile
+* 🚫 **Fail2ban** — SSH brute-force protection (24h bans)
+* 🧮 **sysctl + SSH baselines** — following dev-sec os/ssh-hardening
+* 📦 **unattended-upgrades** — automatic security updates
+* 🛡️ **AppArmor** — installed and enabled
+* 🦅 **Falco** — runtime detection with local rules
+* 📁 **AIDE** — file integrity baseline + weekly check timer
+* 🧠 **Lynis, rkhunter, chkrootkit, auditd** — audit & malware tooling
+* ⏱️ **Canonical timer** — daily verification at 07:00 (root-owned scripts)
 
-> ⚠️ Currently apt-based only (Debian, Ubuntu). Arch/Manjaro, Fedora and openSUSE are listed in the wiki but the provisioner is not yet ported to them.
+Profiles: `desktop` (default), `server` (egress deny + allowlist), `minimal`
+(no Falco/AIDE). The provisioner is apt-based (Debian/Ubuntu); other
+distros: see [Supported Distributions](Supported-Distributions.md).
+
+Dependencies: the provisioner installs its own hard dependencies
+(`jq`, `python3-venv`, `curl`, `gnupg`) and fails fast with a clear
+message if `jq`/`python3` cannot be provided (issue #124).
 
 All actions are logged under `/var/log/linux-setup/`.
 
 ---
 
-## 📄 Step 3 — View the Security Report
-
-After the first run:
+## 📄 Step 4 — View the Security Report
 
 ```bash
 xdg-open ~/linux-setup-report/latest.md
 ```
 
-Or check the JSON result (for automation or CI):
-
-```bash
-cat /var/log/linux-setup/provision-security_*.json | jq .
-```
-
-> 🆕 If your report opens to `/root/...`, update to the latest version — reports now save automatically to your own home folder.
+Machine-readable: `jq '.findings[]' /var/log/linux-setup/provision-security_*.json`
 
 ---
 
-## 🧭 Step 4 — Manage & Verify
-
-### 🔹 TUI (Text Menu)
-
-```bash
-bash scripts/linux-setup-ui.sh
-```
-
-→ Run audits, apply fixes, inspect logs interactively.
-
-### 🔹 GUI Dashboard
+## 🖥️ Step 5 — GUI (optional)
 
 ```bash
 poetry install --with gui
 poetry run linux-setup-gui
 ```
 
-→ Visualize findings and apply safe fixes (requires PySide6, Python 3.9–3.13).
+The GUI runs unprivileged; root changes require preview + consent + polkit.
+See [GUI Dashboard](GUI-Dashboard-(Qt).md).
 
-> ⚠️ `python gui/app.py` does not work directly because the package uses relative imports. Use the Poetry entry point above.
+---
+
+## 🧰 Handy make targets
+
+```bash
+make test              # bats + python tests
+make lint              # shellcheck + shfmt + syntax
+make audit             # read-only audit
+make verify-processes  # process snapshot check
+make rollback-list     # config backups
+make help              # all targets
+```
 
 ---
 
-## ✅ That’s It!
-
-You now have a **secure, auditable, and monitored Linux system** — hardened by default, verified daily.
-Continue with:
-
-* [🛡️ Hardening Guide](docs/wiki/Hardening-Guide) — What gets configured
-* [🔒 Security Verification, Falco & TUI](docs/wiki/Security-Verification) — Detailed usage
-* [🖥️ GUI Dashboard (Qt)](docs/wiki/GUI-Dashboard-(Qt)) — Visual control
-
----
+🧭 **Navigation:** ⬅️ [Previous: Home](Home.md) · 🏠 [Home](Home.md) · ➡️ [Next: Security Verification](Security-Verification.md)

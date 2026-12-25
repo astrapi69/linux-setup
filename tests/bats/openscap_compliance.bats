@@ -57,6 +57,11 @@ teardown() {
   CALLS="$FIXTURE/calls.log"
   cat > "$STUB/oscap" <<EOF
 #!/usr/bin/env bash
+# real shape of \`oscap info --profiles DS\`: "<profile id>:<title>" per line
+if [ "\$1" = "info" ]; then
+  echo "xccdf_org.ssgproject.content_profile_cis_level1_server:CIS Level 1 - Server"
+  exit 0
+fi
 echo "oscap \$*" >> "$CALLS"
 # emit a results file where --results points
 prev=""
@@ -72,7 +77,8 @@ EOF
     --datastream "$FIXTURE/ssg-ds.xml" --profile cis --json-out "$OUT"
   [ "$status" -eq 1 ]
   grep -q "oscap xccdf eval" "$CALLS"
-  grep -q -- "--profile cis" "$CALLS"
+  # the short name cis resolves to a profile id that the datastream lists
+  grep -q -- "--profile xccdf_org.ssgproject.content_profile_cis_level1_server " "$CALLS"
 }
 
 @test "verify-security-json merges the last compliance report" {
@@ -89,4 +95,20 @@ EOF
 
 @test "install-openscap.sh exists and is executable" {
   [ -x "$REPO_ROOT/scripts/install-openscap.sh" ]
+}
+
+@test "compliance-scan emits a JSON error document when no datastream exists" {
+  printf '#!/usr/bin/env bash\nexit 0\n' > "$FIXTURE/oscap"
+  chmod +x "$FIXTURE/oscap"
+  OUT="$FIXTURE/report.json"
+  run env PATH="$FIXTURE:$PATH" bash "$REPO_ROOT/scripts/compliance-scan.sh" --json-out "$OUT"
+  [ "$status" -eq 3 ]
+  jq -e '.error and (.findings | length == 0)' "$OUT"
+  [[ "$(jq -r '.error' "$OUT")" == *"datastream"* ]]
+}
+
+@test "install-openscap no longer downloads a datastream release asset" {
+  # the project's releases publish archives, no per-distribution ds.xml
+  run grep -q "releases/latest/download" "$REPO_ROOT/scripts/install-openscap.sh"
+  [ "$status" -ne 0 ]
 }

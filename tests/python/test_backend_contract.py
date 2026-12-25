@@ -7,13 +7,9 @@ like the real one, so no real provisioning runs here.
 
 import json
 import os
-import sys
-from pathlib import Path
 
-REPO_ROOT = Path(__file__).resolve().parents[2]
-sys.path.insert(0, str(REPO_ROOT / "backend"))
-
-import linux_setup_backend as backend  # noqa: E402
+from backend import services as backend
+from backend.storage import reports as report_store, runs as run_files, state as state_store
 
 FINDINGS_DOC = {
     "findings": [
@@ -29,13 +25,13 @@ FINDINGS_DOC = {
 
 
 def _isolate_dirs(tmp_path, monkeypatch):
-    monkeypatch.setattr(backend, "LOG_BASE", str(tmp_path / "log"))
-    monkeypatch.setattr(backend, "REPORT_DIR", str(tmp_path / "reports"))
-    monkeypatch.setattr(backend, "STATE_DIR", str(tmp_path / "state"))
+    monkeypatch.setattr(run_files, "LOG_BASE", str(tmp_path / "log"))
+    monkeypatch.setattr(report_store, "REPORT_DIR", str(tmp_path / "reports"))
+    monkeypatch.setattr(state_store, "STATE_DIR", str(tmp_path / "state"))
 
 
 def _stub_tree(tmp_path, monkeypatch):
-    fake_backend = tmp_path / "backend" / "linux_setup_backend.py"
+    fake_backend = tmp_path / "backend" / "services.py"
     fake_backend.parent.mkdir(parents=True, exist_ok=True)
     fake_backend.write_text("", encoding="utf-8")
     scripts = tmp_path / "scripts"
@@ -44,7 +40,7 @@ def _stub_tree(tmp_path, monkeypatch):
     stub.write_text(
         "#!/usr/bin/env bash\n"
         'mkdir -p "$LS_TEST_LOG_BASE"\n'
-        "cat > \"$LS_TEST_LOG_BASE/provision-security_9999-01-01_000000.json\" <<'JSON'\n"
+        "cat > \"$LS_TEST_LOG_BASE/provision-security_$LS_RUN_STAMP.json\" <<'JSON'\n"
         + json.dumps(FINDINGS_DOC)
         + "\nJSON\nexit 0\n",
         encoding="utf-8",

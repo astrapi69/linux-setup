@@ -106,14 +106,14 @@ findings_with_id() {
 }
 
 @test "allowlist suppresses findings by comm" {
-  make_proc 401 special /home/user/special 0 1
+  make_proc 401 special /etc/special 0 1
   printf '%s\n' "special" > "$FIXTURE/allow"
   run_verify --allowlist "$FIXTURE/allow"
   [ "$(jq '.findings | length' "$OUT")" -eq 0 ]
 }
 
 @test "allowlist ignores comments and blank lines" {
-  make_proc 402 special /home/user/special 0 1
+  make_proc 402 special /etc/special 0 1
   printf '# comment\n\nspecial\n' > "$FIXTURE/allow"
   run_verify --allowlist "$FIXTURE/allow"
   [ "$(jq '.findings | length' "$OUT")" -eq 0 ]
@@ -197,4 +197,201 @@ EOF
   run bash "$SCRIPT" --json-out "$OUT" --no-package-check --no-listener-check
   [ "$status" -le 1 ]
   jq -e '.findings | type == "array"' "$OUT"
+}
+
+# --- Names and paths are read and reported exactly --------------------------
+# A process name or an executable path can hold any byte but NUL. Each is
+# read whole, nothing cut from its end, and reported escaped; a control
+# character in it is a finding of its own, and the process's other
+# findings are reported as well.
+
+# field_of <id> <field>: the field of the one finding with that id.
+field_of() {
+  jq -r --arg id "$1" --arg f "$2" '.findings[] | select(.id == $id) | .[$f]' "$OUT"
+}
+
+@test "a tab in a process name keeps the process's findings" {
+  make_proc 800 $'ev\til' /tmp/evil 1000 1
+  run_verify
+  [ "$status" -eq 1 ]
+  [ "$(findings_with_id proc.tmp_exec)" -eq 1 ]
+  [ "$(findings_with_id proc.control_characters)" -eq 1 ]
+  [ "$(field_of proc.tmp_exec comm)" = 'ev\til' ]
+  [ "$(field_of proc.control_characters severity)" = "high" ]
+}
+
+@test "a newline in an executable path keeps the process's findings" {
+  make_proc 801 evil $'/tmp/ev\nil' 1000 1
+  run_verify
+  [ "$status" -eq 1 ]
+  [ "$(findings_with_id proc.tmp_exec)" -eq 1 ]
+  [ "$(findings_with_id proc.control_characters)" -eq 1 ]
+  [ "$(field_of proc.tmp_exec exe)" = '/tmp/ev\nil' ]
+}
+
+@test "a process name is read with its own trailing newline" {
+  make_proc 802 $'special\n' /usr/bin/special 1000 1
+  run_verify
+  [ "$status" -eq 1 ]
+  [ "$(jq '.findings | length' "$OUT")" -eq 1 ]
+  [ "$(field_of proc.control_characters comm)" = 'special\n' ]
+}
+
+@test "an escape character in a process name is reported escaped" {
+  make_proc 803 $'\033[1mok' /usr/bin/ok 1000 1
+  run_verify
+  [ "$status" -eq 1 ]
+  [ "$(jq '.findings | length' "$OUT")" -eq 1 ]
+  [ "$(field_of proc.control_characters comm)" = '\x1b[1mok' ]
+}
+
+@test "a path that is not UTF-8 is reported escaped" {
+  make_proc 804 evil $'/tmp/ev\377il' 1000 1
+  run_verify
+  [ "$status" -eq 1 ]
+  [ "$(findings_with_id proc.tmp_exec)" -eq 1 ]
+  [ "$(findings_with_id proc.control_characters)" -eq 0 ]
+  [ "$(field_of proc.tmp_exec exe)" = '/tmp/ev\xffil' ]
+}
+
+@test "a control character next to a byte that is not UTF-8 is found" {
+  make_proc 805 evil $'/tmp/\377\tx' 1000 1
+  run_verify
+  [ "$status" -eq 1 ]
+  [ "$(findings_with_id proc.tmp_exec)" -eq 1 ]
+  [ "$(findings_with_id proc.control_characters)" -eq 1 ]
+  [ "$(field_of proc.control_characters exe)" = '/tmp/\xff\tx' ]
+}
+
+# --- Allowlisted names and expected listeners -------------------------------
+# An allowlist entry that is a name, and an expected listener, stand for the
+# program of that file name installed in a directory only root can write:
+# the process name is the executable's file name as the kernel keeps it
+# (its first 15 bytes), and the executable's directory and every directory
+# above it are writable by root only. An entry that starts with "/" is a
+# path and matches the executable exactly.
+
+# make_ss <line>: an ss on PATH that prints one listening socket.
+make_ss() {
+  mkdir -p "$FIXTURE/bin"
+  printf '%s\n' "$1" > "$FIXTURE/ss.out"
+  printf '#!/bin/sh\ncat "%s"\n' "$FIXTURE/ss.out" > "$FIXTURE/bin/ss"
+  chmod +x "$FIXTURE/bin/ss"
+}
+
+run_verify_listeners() {
+  PATH="$FIXTURE/bin:$PATH" run bash "$SCRIPT" --proc-root "$PROC" \
+    --json-out "$OUT" --no-package-check "$@"
+}
+
+@test "an allowlisted name holds only for an executable in a directory only root can write" {
+  mkdir -p "$FIXTURE/home"
+  make_proc 810 special "$FIXTURE/home/special" 0 1
+  printf '%s\n' "special" > "$FIXTURE/allow"
+  run_verify --allowlist "$FIXTURE/allow"
+  [ "$status" -eq 1 ]
+  [ "$(findings_with_id proc.root_unexpected)" -eq 1 ]
+}
+
+@test "an allowlisted name holds only for the executable of that file name" {
+  make_proc 815 special /etc/other 0 1
+  printf '%s\n' "special" > "$FIXTURE/allow"
+  run_verify --allowlist "$FIXTURE/allow"
+  [ "$status" -eq 1 ]
+  [ "$(findings_with_id proc.root_unexpected)" -eq 1 ]
+}
+
+@test "an allowlisted name is compared with the file name byte by byte" {
+  # Ten two-byte characters: 20 bytes. The kernel keeps the first 15 bytes
+  # as the process name, so the whole file name is never the name of a
+  # process that runs this file, although it has fewer than 15 characters.
+  local a=$'\303\244' long
+  long="$a$a$a$a$a$a$a$a$a$a"
+  make_proc 816 "$long" "/etc/$long" 0 1
+  printf '%s\n' "$long" > "$FIXTURE/allow"
+  run_verify --allowlist "$FIXTURE/allow"
+  [ "$status" -eq 1 ]
+  [ "$(findings_with_id proc.root_unexpected)" -eq 1 ]
+}
+
+@test "an allowlisted name holds for a file name cut to its first 15 bytes" {
+  local a=$'\303\244' long cut
+  long="$a$a$a$a$a$a$a$a$a$a"
+  cut="$a$a$a$a$a$a$a"$'\303'
+  make_proc 817 "$cut" "/etc/$long" 0 1
+  printf '%s\n' "$cut" > "$FIXTURE/allow"
+  run_verify --allowlist "$FIXTURE/allow"
+  [ "$status" -eq 0 ]
+  [ "$(jq '.findings | length' "$OUT")" -eq 0 ]
+}
+
+@test "an allowlisted name holds for a deleted executable of that file name" {
+  make_proc 818 special '/etc/special (deleted)' 0 1
+  printf '%s\n' "special" > "$FIXTURE/allow"
+  run_verify --allowlist "$FIXTURE/allow"
+  [ "$status" -eq 0 ]
+  [ "$(jq '.findings | length' "$OUT")" -eq 0 ]
+}
+
+@test "an expected listener holds only for an executable in a directory only root can write" {
+  mkdir -p "$FIXTURE/home"
+  make_proc 811 sshd "$FIXTURE/home/sshd" 1000 1
+  make_ss 'tcp LISTEN 0 128 0.0.0.0:2222 0.0.0.0:* users:(("sshd",pid=811,fd=3))'
+  run_verify_listeners
+  [ "$(findings_with_id proc.unexpected_listener)" -eq 1 ]
+}
+
+@test "an expected listener holds only for the executable of that file name" {
+  make_proc 819 sshd /usr/bin/env 0 1
+  make_ss 'tcp LISTEN 0 128 0.0.0.0:2222 0.0.0.0:* users:(("sshd",pid=819,fd=3))'
+  run_verify_listeners
+  [ "$(findings_with_id proc.unexpected_listener)" -eq 1 ]
+}
+
+@test "an expected listener holds for a file name cut to its first 15 bytes" {
+  # systemd-resolved runs as systemd-resolve: 16 bytes cut to 15.
+  make_proc 820 systemd-resolve /usr/lib/systemd/systemd-resolved 991 1
+  make_ss 'udp UNCONN 0 0 127.0.0.53%lo:53 0.0.0.0:* users:(("systemd-resolve",pid=820,fd=14))'
+  run_verify_listeners
+  [ "$(findings_with_id proc.unexpected_listener)" -eq 0 ]
+}
+
+@test "an expected listener holds for a deleted executable of that file name" {
+  make_proc 821 sshd '/usr/sbin/sshd (deleted)' 0 1
+  make_ss 'tcp LISTEN 0 128 0.0.0.0:22 0.0.0.0:* users:(("sshd",pid=821,fd=3))'
+  run_verify_listeners
+  [ "$(findings_with_id proc.unexpected_listener)" -eq 0 ]
+}
+
+@test "an allowlisted name holds for a listener only for an executable in a directory only root can write" {
+  mkdir -p "$FIXTURE/home"
+  make_proc 812 myd "$FIXTURE/home/myd" 1000 1
+  make_ss 'tcp LISTEN 0 128 0.0.0.0:7000 0.0.0.0:* users:(("myd",pid=812,fd=3))'
+  printf '%s\n' "myd" > "$FIXTURE/allow"
+  run_verify_listeners --allowlist "$FIXTURE/allow"
+  [ "$(findings_with_id proc.unexpected_listener)" -eq 1 ]
+}
+
+@test "an allowlisted name holds for a listener only for the executable of that file name" {
+  make_proc 822 myd /usr/bin/env 1000 1
+  make_ss 'tcp LISTEN 0 128 0.0.0.0:7000 0.0.0.0:* users:(("myd",pid=822,fd=3))'
+  printf '%s\n' "myd" > "$FIXTURE/allow"
+  run_verify_listeners --allowlist "$FIXTURE/allow"
+  [ "$(findings_with_id proc.unexpected_listener)" -eq 1 ]
+}
+
+@test "an allowlisted name holds for a listener running the file of that name in a directory only root can write" {
+  make_proc 813 myd /usr/bin/myd 1000 1
+  make_ss 'tcp LISTEN 0 128 0.0.0.0:7000 0.0.0.0:* users:(("myd",pid=813,fd=3))'
+  printf '%s\n' "myd" > "$FIXTURE/allow"
+  run_verify_listeners --allowlist "$FIXTURE/allow"
+  [ "$(findings_with_id proc.unexpected_listener)" -eq 0 ]
+}
+
+@test "an allowlisted path matches a listener's executable" {
+  make_proc 814 myd /usr/bin/myd 1000 1
+  make_ss 'tcp LISTEN 0 128 0.0.0.0:7000 0.0.0.0:* users:(("myd",pid=814,fd=3))'
+  printf '%s\n' "/usr/bin/myd" > "$FIXTURE/allow"
+  run_verify_listeners --allowlist "$FIXTURE/allow"
+  [ "$(findings_with_id proc.unexpected_listener)" -eq 0 ]
 }

@@ -18,13 +18,34 @@ def main():
     signal.signal(signal.SIGINT, signal.SIG_DFL)
 
     app = QtWidgets.QApplication(sys.argv)
+    # run() ends the program: it returns once the window is closed, and the
+    # loop stops with it. By Qt's default the application would quit as soon
+    # as the last window closes, before run() has noticed, and qasync would
+    # raise "Event loop stopped before Future completed."
+    app.setQuitOnLastWindowClosed(False)
     loop = qasync.QEventLoop(app)
     asyncio.set_event_loop(loop)
 
     client = BackendClient()
 
     async def run():
-        await client.connect()
+        try:
+            await client.connect()
+        except Exception as e:
+            QtWidgets.QMessageBox.critical(
+                None,
+                "linux-setup GUI",
+                "Cannot connect to the linux-setup daemon "
+                "(org.astrapi.LinuxSetup1) on the system bus.\n\n"
+                f"Reason: {e}\n\n"
+                "The daemon is installed and started by:\n"
+                "  sudo bash scripts/provision-security.sh harden\n\n"
+                "Or start it manually from the installed tree (as root,\n"
+                "dbus-next required):\n"
+                "  cd /usr/local/lib/linux-setup && "
+                "sudo venv/bin/python -m backend.linux_setupd",
+            )
+            return
         window = MainWindow(client)
         window.show()
         while window.isVisible():

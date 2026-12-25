@@ -129,7 +129,7 @@ else
 fi
 
 # Enable service if systemd unit exists
-if systemctl list-unit-files | grep -q '^fail2ban\.service'; then
+if grep -q '^fail2ban\.service' < <(systemctl list-unit-files); then
   info "Enabling and starting fail2ban service..."
   sudo systemctl enable --now fail2ban.service
 else

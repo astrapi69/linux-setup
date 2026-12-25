@@ -1,0 +1,4 @@
+drwxr-xr-x root/root         0 2025-05-01 10:00 ./
+drwxr-xr-x root/root         0 2025-05-01 10:00 ./usr/share/xml/scap/ssg/content/
+-rw-r--r-- root/root  30120000 2025-05-01 10:00 ./usr/share/xml/scap/ssg/content/ssg-debian11-ds.xml
+-rw-r--r-- root/root  31450000 2025-05-01 10:00 ./usr/share/xml/scap/ssg/content/ssg-debian12-ds.xml
